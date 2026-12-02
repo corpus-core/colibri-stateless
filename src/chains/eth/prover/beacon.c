@@ -530,6 +530,12 @@ static c4_status_t get_el_header_and_branch(prover_ctx_t* ctx, el_header_and_bra
     return C4_SUCCESS;
   }
 
+  // Building the execution header (patricia tries over all transactions and withdrawals) and the merkle
+  // branch through the beacon body is the most expensive part of handling a block that is not cached yet,
+  // so it runs in a worker thread. The result is stored in the request-local state cache below, which
+  // makes the next pass in the event loop cheap.
+  REQUEST_WORKER_THREAD(ctx);
+
   if (fork < C4_FORK_GLOAS) {
     // generate the el_header and branch
     ssz_ob_t            body      = ssz_get(&data_block, "body");
@@ -749,6 +755,10 @@ c4_status_t c4_beacon_get_block_for_eth(prover_ctx_t* ctx, json_t block, eth_blo
   // Store the block before marking it, so a later hash lookup does not inherit the tag.
   beacon_block->checkpoint = C4_BLOCK_CHECKPOINT_NONE;
 #ifdef PROVER_CACHE
+  // Updating the caches invalidates entries of the global prover cache and writes to the global tx cache,
+  // which are owned by the event loop. If we are in a worker thread (it just built the execution header),
+  // we hand back to the event loop: its next pass finds the header in the state cache and continues here.
+  if (ctx->flags & C4_PROVER_FLAG_UV_WORKER_ACTIVE) return C4_PENDING;
   c4_beacon_cache_update_blockdata(ctx, beacon_block, strncmp(block.start, "\"latest\"", 8) == 0, beacon_block->beacon.data_block_root);
 #endif
   beacon_block->checkpoint = c4_prover_block_checkpoint(ctx->version, block);

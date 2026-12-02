@@ -320,14 +320,16 @@ static void    cached_zero_hash(int depth, uint8_t* out) {
     memset(out, 0, 32);
     return;
   }
-  while (inited_zero_hashed < depth + 1) {
-    if (inited_zero_hashed == 0) {
-      bytes32_t zeros = {0};
-      sha256_merkle(bytes(zeros, 32), bytes(zeros, 32), ZERO_HASHES[inited_zero_hashed]);
-    }
-    else
-      sha256_merkle(bytes(ZERO_HASHES[inited_zero_hashed - 1], 32), bytes(ZERO_HASHES[inited_zero_hashed - 1], 32), ZERO_HASHES[inited_zero_hashed]);
-    inited_zero_hashed++;
+  // The table is filled completely on first use and the flag is set only afterwards. Merkleization runs in
+  // several threads on the server: two threads may fill the table at the same time, but they write identical
+  // values and each one only reads entries it has written itself, so no lock is needed. (The previous
+  // incremental version advanced a shared counter, which two threads could bump past an entry not yet filled.)
+  if (!inited_zero_hashed) {
+    bytes32_t zeros = {0};
+    sha256_merkle(bytes(zeros, 32), bytes(zeros, 32), ZERO_HASHES[0]);
+    for (int i = 1; i < MAX_DEPTH; i++)
+      sha256_merkle(bytes(ZERO_HASHES[i - 1], 32), bytes(ZERO_HASHES[i - 1], 32), ZERO_HASHES[i]);
+    inited_zero_hashed = 1;
   }
 
   memcpy(out, ZERO_HASHES[depth], 32);

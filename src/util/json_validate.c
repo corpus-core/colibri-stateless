@@ -295,9 +295,18 @@ const char* json_validate_cached(json_t val, const char* def, const char* error_
 
   if (h == 0) h = 1; // 0 marks an empty slot
   uint64_t* slot = json_validate_cache + (h & (JSON_VALIDATE_CACHE_COUNT - 1));
-  if (*slot == h) return NULL; // cache hit → already validated
 
+  // The table is read and written from worker threads as well. Each slot is a single 64-bit value which is
+  // only ever compared with the full hash, so no lock is needed: plain atomic loads and stores are enough,
+  // and a lost update just means one more validation. (Without the builtins an aligned 64-bit access is used.)
+#if defined(__GNUC__) && !defined(__EMSCRIPTEN__)
+  if (__atomic_load_n(slot, __ATOMIC_RELAXED) == h) return NULL; // cache hit → already validated
+  const char* err = json_validate(val, def, error_prefix);
+  if (!err) __atomic_store_n(slot, h, __ATOMIC_RELAXED);
+#else
+  if (*slot == h) return NULL; // cache hit → already validated
   const char* err = json_validate(val, def, error_prefix);
   if (!err) *slot = h;
+#endif
   return err;
 }
