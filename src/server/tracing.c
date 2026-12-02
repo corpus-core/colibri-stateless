@@ -72,6 +72,9 @@ static CURLM*            g_trace_multi = NULL;
 static trace_poll_ctx_t* g_trace_polls = NULL;
 static uv_timer_t        g_trace_curl_timer;
 static bool              g_trace_curl_timer_initialized = false;
+// Last observed Tempo export health. Log only when this flips, so a down
+// endpoint does not warn once per batch.
+static bool g_tempo_unreachable = false;
 
 static void c4_trace_handle_curl_events();
 
@@ -189,17 +192,25 @@ static void c4_trace_handle_curl_events() {
     // Inspect result and HTTP status for diagnostics
     long http_code = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &http_code);
-    if (msg->data.result != CURLE_OK || http_code < 200 || http_code >= 300) {
-      const char* err              = curl_easy_strerror(msg->data.result);
-      char        snippet_raw[201] = {0};
-      if (ctx && ctx->resp.data.data && ctx->resp.data.len > 0) {
-        size_t n = ctx->resp.data.len > 200 ? 200 : ctx->resp.data.len;
-        memcpy(snippet_raw, ctx->resp.data.data, n);
-        snippet_raw[n] = '\0';
+    bool failed = msg->data.result != CURLE_OK || http_code < 200 || http_code >= 300;
+    if (failed) {
+      if (!g_tempo_unreachable) {
+        g_tempo_unreachable          = true;
+        const char* err              = curl_easy_strerror(msg->data.result);
+        char        snippet_raw[201] = {0};
+        if (ctx && ctx->resp.data.data && ctx->resp.data.len > 0) {
+          size_t n = ctx->resp.data.len > 200 ? 200 : ctx->resp.data.len;
+          memcpy(snippet_raw, ctx->resp.data.data, n);
+          snippet_raw[n] = '\0';
+        }
+        log_warn("Tracing export: Tempo unreachable, HTTP %d, CURL %d (%s) resp=\"%S\"",
+                 (uint32_t) http_code, (int) msg->data.result, err ? err : "",
+                 snippet_raw);
       }
-      log_warn("Tracing export: HTTP %ld, CURL %d (%s) resp=\"%S\"",
-               http_code, (int) msg->data.result, err ? err : "",
-               snippet_raw);
+    }
+    else if (g_tempo_unreachable) {
+      g_tempo_unreachable = false;
+      log_info("Tracing export: Tempo reachable again");
     }
     curl_multi_remove_handle(g_trace_multi, easy);
     curl_easy_cleanup(easy);
