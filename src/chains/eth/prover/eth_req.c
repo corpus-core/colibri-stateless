@@ -316,6 +316,11 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
     buffer_free(&buffer);
     if (c4_state_is_pending(data_request)) return C4_PENDING;
     if (!data_request->error && data_request->response.data) {
+      // A large response that was not validated yet has just arrived: don't parse it in the event loop.
+      // We only noticed that it is there and switch to a worker thread, where the caller parses and
+      // validates it (every caller sets `validated` afterwards, so this is requested only once per response).
+      if (!data_request->validated && data_request->response.len > C4_PROVER_WORKER_MIN_RESPONSE_SIZE) REQUEST_WORKER_THREAD(ctx);
+
       // Responses can be large (block receipts > 800kB) and this function runs on every prover pass,
       // so we walk the top-level properties exactly once and pick up `error` and `result` on the way
       // instead of scanning the whole body for json_parse and again for each json_get.

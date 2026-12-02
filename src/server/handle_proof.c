@@ -258,8 +258,9 @@ static void respond(request_t* req, bytes_t result, int status, char* content_ty
 // --- executed in worker-thread ---
 static void c4_prover_execute_worker(uv_work_t* req) {
   proof_work_t* work = (proof_work_t*) req->data;
+  work->ctx->flags |= C4_PROVER_FLAG_UV_WORKER_ACTIVE;
   c4_prover_execute(work->ctx);
-  work->ctx->flags &= ~C4_PROVER_FLAG_UV_WORKER_REQUIRED;
+  work->ctx->flags &= ~(C4_PROVER_FLAG_UV_WORKER_REQUIRED | C4_PROVER_FLAG_UV_WORKER_ACTIVE);
 }
 
 static void c4_prover_execute_after(uv_work_t* req, int status) {
@@ -418,6 +419,9 @@ void c4_prover_handle_request(request_t* req) {
   if (c4_check_retry_request(req) || c4_check_worker_request(req)) return;
 
   prover_ctx_t* ctx = (prover_ctx_t*) req->ctx;
+  // Safety net: event loop and worker hand the request back and forth until it is done. A prover which keeps
+  // returning C4_PENDING without requesting data would do this forever, so we stop after an absurd number of passes.
+  if (req->prover_step > 2000 && !ctx->state.error && !ctx->proof.data) c4_state_add_error(&ctx->state, "Internal prover error: no progress");
   const char*   req_path =
       (req && req->client && req->client->request.path) ? req->client->request.path : "";
   bytes_t req_payload =
@@ -454,8 +458,13 @@ void c4_prover_handle_request(request_t* req) {
     }
 
     case C4_PENDING:
-      if (c4_state_get_pending_request(&ctx->state)) // there are pending requests, let's take care of them first
+      if (c4_state_get_pending_request(&ctx->state)) { // there are pending requests, let's take care of them first
+        // A worker may have been requested in this pass as well, but once the data arrived the next pass has to
+        // start in the event loop again: only there the global prover cache is accessible, so cache lookups for
+        // the new data must happen before a worker continues. That pass requests the worker again if needed.
+        ctx->flags &= ~C4_PROVER_FLAG_UV_WORKER_REQUIRED;
         c4_start_curl_requests(req, &ctx->state);
+      }
       else if (ctx->flags & C4_PROVER_FLAG_UV_WORKER_REQUIRED) // worker is required, retry and handle it in the beginning of the next loop
         c4_prover_handle_request(req);
       else {

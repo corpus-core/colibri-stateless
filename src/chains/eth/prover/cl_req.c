@@ -353,6 +353,9 @@ static c4_status_t cl_validate_signed_beacon_block(prover_ctx_t* ctx, ssz_ob_t* 
   signed_block->def = eth_ssz_type_for_fork(ETH_SSZ_SIGNED_BEACON_BLOCK_CONTAINER, fork, ctx->chain_id);
   if (!signed_block->def) THROW_ERROR("Invalid fork id!");
   if (req && req->validated) return C4_SUCCESS;
+  // walking the whole block to validate it is cpu-bound, so a block that just arrived is validated in a
+  // worker thread (only with `req`, because `validated` is what stops us from requesting the worker again).
+  if (req && signed_block->bytes.len > C4_PROVER_WORKER_MIN_RESPONSE_SIZE) REQUEST_WORKER_THREAD(ctx);
   if (!ssz_is_valid(*signed_block, true, &ctx->state)) return C4_ERROR;
   if (req) req->validated = true;
   return C4_SUCCESS;
