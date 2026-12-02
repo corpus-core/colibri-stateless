@@ -212,20 +212,176 @@ c4_status_t eth_debug_trace_call(prover_ctx_t* ctx, json_t tx, json_t* trace, ui
   return C4_SUCCESS;
 }
 
+// Synthetic sender balance injected into `eth_createAccessList` state overrides
+// when the caller leaves `from` unset or sets it to the zero address.
+// Nitro/Geth populate the request's gas limit with `MaxUint64/2` and apply the
+// fee-oracle default price, so even a non-empty zero-address balance can still
+// fail `buyGas` with `insufficient funds for gas * price + value`. `2^256 - 1`
+// covers any product the balance check could compute; the override is sent to
+// the upstream RPC only and never reaches the proof builder or the verifier.
+#define ETH_ZERO_SENDER_BALANCE_HEX \
+  "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+// Decides whether `tx` would be submitted by the zero address. Upstream
+// schema validation (`JSON_TX_CALL_FIELDS`) requires `from` to be a canonical
+// 42-char hex string, so we match the 20-byte decoded form of the zero
+// address. Shorter or uppercase-`0X` prefixed inputs are rejected by the
+// validator before reaching this function and never flip the branch here.
+//
+// Missing or JSON-null `from` also returns true, because the JSON-RPC default
+// sender is the zero address. A non-string `from` returns false defensively:
+// the validator rejects it, so reaching this branch indicates a caller that
+// bypassed validation, and we would rather send the original body than
+// silently inject an override on unexpected input.
+//
+// Malformed hex that decodes to zero bytes (`decoded.len == 0`) also returns
+// true. That path is unreachable through the validator but keeps the function
+// fail-open: injecting a harmless balance is preferable to a misleading
+// `insufficient funds` error if a future caller slips a bad value through.
+static bool tx_sender_is_zero_or_missing(json_t tx) {
+  json_t from = json_get(tx, "from");
+  if (from.type == JSON_TYPE_NOT_FOUND || from.type == JSON_TYPE_NULL) return true;
+  if (from.type != JSON_TYPE_STRING) return false;
+  uint8_t  addr[20] = {0};
+  buffer_t buf      = stack_buffer(addr);
+  bytes_t  decoded  = json_as_bytes(from, &buf);
+  if (decoded.len == 0) return true;
+  return decoded.len == 20 && bytes_all_zero(decoded);
+}
+
+// Emits a JSON state-override object into `out` that mirrors `user_overrides`
+// and additionally guarantees a `balance` entry for the zero address.
+//
+// Merge rules (additive, never replacing user intent):
+//   - every non-zero-address entry of `user_overrides` is copied verbatim
+//     via `%J`;
+//   - if `user_overrides` already has a zero-address entry with an explicit
+//     `balance`, that entry wins and nothing is injected;
+//   - if the zero-address entry exists without `balance`, the entry is
+//     re-serialised property-by-property and the injected balance is appended
+//     (other fields like `code`/`state`/`stateDiff` stay untouched);
+//   - if the zero-address entry is missing entirely, it is appended last.
+//
+// Re-serialising properties of the zero-address entry (rather than splicing
+// after a raw `acc.len--`) is deliberate: `json_parse` tolerates trailing
+// commas and internal whitespace, both of which would otherwise produce
+// syntactically invalid output when concatenated with `,"balance":...}`.
+//
+// The merged body is only used for the outbound `eth_createAccessList` RPC.
+// The proof builder in `c4_get_eth_proofs` and the verifier in
+// `call_apply_state_overrides` keep consuming the untouched user overrides
+// from `ctx->params[2]` / `ctx->args[2]`, so the sender-balance injection has
+// no effect on the proof itself.
+static void build_merged_sender_overrides(json_t user_overrides, buffer_t* out) {
+  bool first     = true;
+  bool zero_seen = false;
+  buffer_add_chars(out, "{");
+  if (user_overrides.type == JSON_TYPE_OBJECT) {
+    bytes_t key = NULL_BYTES;
+    json_for_each_property(user_overrides, acc, key) {
+      // Decode the key so short forms (`"0x0"`) and arbitrary casing all
+      // collapse to the canonical 20-byte zero-address check.
+      uint8_t  addr[20] = {0};
+      buffer_t addr_buf = stack_buffer(addr);
+      json_t   key_json = {.type = JSON_TYPE_STRING, .start = (const char*) key.data - 1, .len = key.len + 2};
+      bytes_t  decoded  = json_as_bytes(key_json, &addr_buf);
+      bool     zero_key = decoded.len == 20 && bytes_all_zero(decoded);
+
+      if (!first) buffer_add_chars(out, ",");
+      first = false;
+
+      if (!zero_key) {
+        bprintf(out, "\"%r\":%J", key, acc);
+        continue;
+      }
+
+      zero_seen               = true;
+      json_t existing_balance = acc.type == JSON_TYPE_OBJECT ? json_get(acc, "balance") : (json_t) {0};
+      if (existing_balance.type == JSON_TYPE_STRING) {
+        // Caller set a balance explicitly: keep their override untouched so
+        // simulations that depend on a specific sender balance stay intact.
+        bprintf(out, "\"%r\":%J", key, acc);
+        continue;
+      }
+
+      // Re-emit the override with an injected `balance` by walking properties.
+      // A raw `acc.len--` splice would be fragile because `acc` may carry
+      // internal whitespace (`{ }`) or a trailing comma (which `json_parse`
+      // tolerates); re-serialising each property is immune to both.
+      bprintf(out, "\"%r\":{", key);
+      bool    first_prop = true;
+      bytes_t prop_name  = NULL_BYTES;
+      if (acc.type == JSON_TYPE_OBJECT) {
+        json_for_each_property(acc, prop_val, prop_name) {
+          if (!first_prop) buffer_add_chars(out, ",");
+          first_prop = false;
+          bprintf(out, "\"%r\":%J", prop_name, prop_val);
+        }
+      }
+      if (!first_prop) buffer_add_chars(out, ",");
+      buffer_add_chars(out, "\"balance\":\"" ETH_ZERO_SENDER_BALANCE_HEX "\"}");
+    }
+  }
+
+  if (!zero_seen) {
+    if (!first) buffer_add_chars(out, ",");
+    buffer_add_chars(out,
+                     "\"0x0000000000000000000000000000000000000000\":"
+                     "{\"balance\":\"" ETH_ZERO_SENDER_BALANCE_HEX "\"}");
+  }
+
+  buffer_add_chars(out, "}");
+}
+
 c4_status_t eth_create_access_list(prover_ctx_t* ctx, json_t tx, json_t* trace, uint64_t block_number, json_t state_overrides) {
-  buffer_t        buf = {0};
-  data_request_t* req = NULL;
+  buffer_t        buf                  = {0};
+  buffer_t        merged_overrides_buf = {0};
+  data_request_t* req                  = NULL;
   // The tx object is validated upstream (CHECK_JSON in c4_proof_call), but guard
   // defensively: never decrement an unsigned length without confirming tx is a
   // non-empty object, otherwise tx.len would wrap and %J would emit an
   // out-of-bounds slice into the outbound request.
   if (tx.type != JSON_TYPE_OBJECT || tx.len < 2) THROW_ERROR("invalid tx object for access list");
+
+  // Decide whether we need to inject a sender balance *before* trimming `tx`.
+  // `tx.len--` below drops the closing '}' so `%J` can splice extra fields,
+  // which would make `json_get(tx, "from")` misparse the final property.
+  bool inject_sender_balance = tx_sender_is_zero_or_missing(tx);
   tx.len--; // removing the closing '}', so we can add arguments
             //  TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_createAccessList", bprintf(&buf, "[%J,\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\"},\"0x%lx\"]", tx, block_number), 12, trace), buffer_free(&buf));
-  if (state_overrides.type == JSON_TYPE_OBJECT)
-    TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_createAccessList", bprintf(&buf, "[%J},\"0x%lx\",%J]", tx, block_number, state_overrides), 12, trace, &req), buffer_free(&buf));
+
+  // Build the effective overrides object for the RPC body. When the sender
+  // defaults to the zero address, merge in a synthetic balance that defeats
+  // Nitro/Geth's `insufficient funds for gas * price + value` check on their
+  // `MaxUint64/2` gas cap. Caller-provided overrides are preserved; see the
+  // merge rules in `build_merged_sender_overrides`.
+  json_t effective_overrides = state_overrides;
+  if (inject_sender_balance) {
+    build_merged_sender_overrides(state_overrides, &merged_overrides_buf);
+    effective_overrides = (json_t) {
+        .type  = JSON_TYPE_OBJECT,
+        .start = (const char*) merged_overrides_buf.data.data,
+        .len   = merged_overrides_buf.data.len,
+    };
+  }
+
+  // Both branches must free the merge buffer (idempotent for the uninjected
+  // path, where `merged_overrides_buf` stays zero-initialised). A trailing
+  // `buffer_free` after the macro would be redundant because `TRY_ASYNC_FINAL`
+  // returns early on `C4_PENDING` / `C4_ERROR` and still runs the cleanup on
+  // success.
+  if (effective_overrides.type == JSON_TYPE_OBJECT)
+    TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_createAccessList",
+                                    bprintf(&buf, "[%J},\"0x%lx\",%J]", tx, block_number, effective_overrides),
+                                    12, trace, &req),
+                    buffer_free(&buf);
+                    buffer_free(&merged_overrides_buf));
   else
-    TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_createAccessList", bprintf(&buf, "[%J},\"0x%lx\"]", tx, block_number), 12, trace, &req), buffer_free(&buf));
+    TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_createAccessList",
+                                    bprintf(&buf, "[%J},\"0x%lx\"]", tx, block_number),
+                                    12, trace, &req),
+                    buffer_free(&buf);
+                    buffer_free(&merged_overrides_buf));
   log_debug("access list: %j", trace);
   if (req && !req->validated) {
     CHECK_JSON(*trace, JSON_ACCESS_LIST_FIELDS, "Invalid results for access list: ");
