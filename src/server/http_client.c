@@ -989,12 +989,10 @@ static void c4_add_request_response(request_t* req) {
   data_request_t*  dr  = req->requests->req;
   if (c4_check_retry_request(req)) return; // if there are data_request in the req, we either clean it up or retry in case of an error (if possible.)
 
-  // Check that client is still valid and not being closed
-  if (!res->client || res->client->being_closed)
-    log_warn("Client is no longer valid or is being closed - discarding response");
-  else
-    // Client is still valid, deliver the response
-    res->cb(req->client, res->data, dr);
+  // Always deliver. A disconnected peer stays allocated until the callback reaches
+  // c4_http_respond, which discards the bytes and frees the client. Skipping the
+  // callback here leaked the handler context and left open_requests stuck.
+  if (res->cb) res->cb(req->client, res->data, dr);
 
   // Clean up resources regardless of client state
   safe_free(res);
@@ -1415,17 +1413,14 @@ static void trigger_cached_curl_requests(request_t* req) {
 }
 
 void c4_add_request(client_t* client, data_request_t* req, void* data, http_request_cb cb) {
-  // Check if client is valid and not being closed
-  if (!client || client->being_closed) {
-    log_error("Attempted to add request to invalid or closing client");
-    // Clean up resources since we won't be processing this request
-    if (req) {
-      safe_free(req->url);
-      safe_free(req);
-    }
+  if (!req) {
+    log_error("Attempted to add a NULL request");
     return;
   }
 
+  // `client` may be NULL or already disconnected. Internal callers (period store,
+  // backfill) use a stand-in client and still need the callback. A disconnected
+  // HTTP client is freed when that callback responds.
   http_response_t* res = (http_response_t*) safe_calloc(1, sizeof(http_response_t));
   request_t*       r   = (request_t*) safe_calloc(1, sizeof(request_t));
   r->client            = client;
@@ -1546,6 +1541,7 @@ bool c4_check_retry_request(request_t* req) {
       }
     }
     for (int i = 0; i < req->request_count; i++) free_single_request(req->requests + i);
+    safe_free(req->requests);
     req->requests      = pendings;
     req->request_count = retry_requests;
     req->batch_started = 0;

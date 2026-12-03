@@ -3,25 +3,13 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 
-#include "logger.h"
 #include "server.h"
 #include <stdlib.h>
 #include <string.h>
 
-// Callback for proxied requests
+// Callback for proxied requests. A disconnected client is freed by c4_http_respond.
 static void rpc_callback(client_t* client, void* data, data_request_t* req) {
-  // Check if client is still valid before responding
-  if (!client || client->being_closed) {
-    log_warn("Client is no longer valid or is being closed - discarding proxy response");
-    // Clean up resources
-    if (req) {
-      safe_free(req->response.data);
-      safe_free(req->error);
-      safe_free(req);
-    }
-    return;
-  }
-
+  (void) data;
   if (req->response.data)
     c4_http_respond(client, 200, "application/json", req->response);
   else

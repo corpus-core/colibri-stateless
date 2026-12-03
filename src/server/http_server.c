@@ -48,6 +48,49 @@ static void free_write_payload(client_t* client) {
   client->write_body   = NULL_BYTES;
 }
 
+/**
+ * Releases a `client_t` and the request buffers it owns.
+ *
+ * The TCP handle must already be closed. `client` must not be used afterwards.
+ *
+ * @param client connection state to free; ignored when NULL
+ */
+static void client_free(client_t* client) {
+  if (!client) return;
+
+  safe_free(client->request.path);
+  safe_free(client->request.content_type);
+  safe_free(client->request.accept);
+  safe_free(client->request.payload);
+#ifdef HTTP_SERVER_GEO
+  safe_free(client->request.geo_city);
+  safe_free(client->request.geo_country);
+  safe_free(client->request.geo_latitude);
+  safe_free(client->request.geo_longitude);
+#endif
+  safe_free(client->b3_trace_id);
+  safe_free(client->b3_span_id);
+  safe_free(client->b3_parent_span_id);
+  free_write_payload(client);
+  // The handle is embedded in `client`. Drop the back-pointer before the free so a
+  // close callback that still runs cannot observe a half-freed struct.
+  client->handle.data = NULL;
+  client->magic       = 0;
+  safe_free(client);
+}
+
+/**
+ * Drops one request from the in-flight counter.
+ *
+ * The counter is only raised when a request reaches `on_message_complete`, and it is
+ * lowered exactly once: either here when the response is produced, or when the peer
+ * disconnects while the handler is still running.
+ */
+static void release_open_request(void) {
+  if (http_server.stats.open_requests > 0)
+    http_server.stats.open_requests--;
+}
+
 // Centralized function to close a client connection safely
 static void close_client_connection(client_t* client) {
   if (client == NULL) {
@@ -109,31 +152,42 @@ static void on_close(uv_handle_t* handle) {
     return;
   }
 
-  safe_free(client->request.path);
-  safe_free(client->request.content_type);
-  safe_free(client->request.accept);
-  safe_free(client->request.payload);
-#ifdef HTTP_SERVER_GEO
-  safe_free(client->request.geo_city);
-  safe_free(client->request.geo_country);
-  safe_free(client->request.geo_latitude);
-  safe_free(client->request.geo_longitude);
-#endif
-  // Free tracing header strings
-  safe_free(client->b3_trace_id);
-  safe_free(client->b3_span_id);
-  safe_free(client->b3_parent_span_id);
-  free_write_payload(client);
-  // Clear handle->data BEFORE freeing client to avoid use-after-free
-  // (handle is part of the client structure, so accessing it after free is invalid)
-  handle->data  = NULL;
-  client->magic = 0; // Invalidate magic number
-  safe_free(client);
+  // A handler still reads this struct (request path, payload, or the client pointer
+  // itself). Keep it until that handler reaches c4_http_respond.
+  if (client->phase == C4_CLIENT_IN_FLIGHT) {
+    release_open_request();
+    client->being_closed = true;
+    client->phase        = C4_CLIENT_ABANDONED;
+    log_warn("client 0x%lx disconnected during %s after %l ms; response will be discarded",
+             (uint64_t) (uintptr_t) client,
+             client->request.path ? client->request.path : "",
+             (uint64_t) (client->request_start_ms ? current_ms() - client->request_start_ms : 0));
+    return;
+  }
+
+  client_free(client);
 }
 
 // Public wrapper for on_close callback (for use in server_control.c)
 void c4_http_server_on_close_callback(uv_handle_t* handle) {
   on_close(handle);
+}
+
+/**
+ * Rejects a new HTTP message unless the connection is idle.
+ *
+ * One connection has a single response slot. A second message that arrives while a
+ * handler is running, or while its response is still being written, would overwrite
+ * `request.path` and `request.payload` out from under that handler.
+ *
+ * @param parser parser bound to the `client_t`
+ * @return 0 when the message may be parsed, -1 to fail the parse and close the connection
+ */
+static int on_message_begin(llhttp_t* parser) {
+  client_t* client = (client_t*) parser->data;
+  if (!client || client->phase != C4_CLIENT_IDLE) return -1;
+  client->phase = C4_CLIENT_RECEIVING;
+  return 0;
 }
 
 static int on_url(llhttp_t* parser, const char* at, size_t length) {
@@ -399,6 +453,8 @@ static void c4_metrics_update_geo(client_t* client) {
 static int on_message_complete(llhttp_t* parser) {
   client_t* client                 = (client_t*) parser->data;
   client->message_complete_reached = true; // Mark that message is complete
+  client->phase                    = C4_CLIENT_IN_FLIGHT;
+  client->request_start_ms         = current_ms();
   log_request(client);
 #ifdef HTTP_SERVER_GEO
   c4_metrics_update_geo(client);
@@ -438,43 +494,52 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
     client->keep_alive_idle = false; // Activity detected, not idle anymore
     llhttp_errno_t err      = llhttp_execute(&(client->parser), buf->base, nread);
     if (err != HPE_OK) {
-      // Map specific errors to appropriate HTTP status codes FIRST
-      // This allows us to override llhttp's default error messages
-      if (err == HPE_CB_HEADERS_COMPLETE) {
-        // HPE_CB_HEADERS_COMPLETE: Error from on_headers_complete callback (Content-Length validation)
-        error_status_code = 413; // Payload Too Large
-        error_reason      = "Request payload too large";
+      // A handler already owns this connection. An error response here would take
+      // its write slot (or read the request it is still using). Just close.
+      if (client->phase == C4_CLIENT_IN_FLIGHT || client->phase == C4_CLIENT_RESPONDING || client->phase == C4_CLIENT_ABANDONED) {
+        log_warn("closing client 0x%lx: HTTP parser error %s while a request is in flight",
+                 (uint64_t) (uintptr_t) client, llhttp_errno_name(err));
+        immediate_close_needed = true;
       }
-      else if (err == HPE_USER) {
-        // HPE_USER is returned from our data callbacks (header/body validation)
-        if (client->headers_size_received > MAX_HEADERS_SIZE) {
-          error_status_code = 431; // Request Header Fields Too Large
-          error_reason      = "Request header fields too large";
-        }
-        else if (client->body_size_received > 0) {
+      else {
+        // Map specific errors to appropriate HTTP status codes FIRST
+        // This allows us to override llhttp's default error messages
+        if (err == HPE_CB_HEADERS_COMPLETE) {
+          // HPE_CB_HEADERS_COMPLETE: Error from on_headers_complete callback (Content-Length validation)
           error_status_code = 413; // Payload Too Large
           error_reason      = "Request payload too large";
         }
+        else if (err == HPE_USER) {
+          // HPE_USER is returned from our data callbacks (header/body validation)
+          if (client->headers_size_received > MAX_HEADERS_SIZE) {
+            error_status_code = 431; // Request Header Fields Too Large
+            error_reason      = "Request header fields too large";
+          }
+          else if (client->body_size_received > 0) {
+            error_status_code = 413; // Payload Too Large
+            error_reason      = "Request payload too large";
+          }
+          else {
+            error_status_code = 400; // Bad Request
+            error_reason      = "Invalid request";
+          }
+        }
         else {
-          error_status_code = 400; // Bad Request
-          error_reason      = "Invalid request";
+          // For other errors, use llhttp's error message
+          error_status_code = 400; // Bad Request for other parsing errors
+          error_reason      = llhttp_get_error_reason(&(client->parser));
+          if (error_reason == NULL || strlen(error_reason) == 0) {
+            // Provide a more generic error if llhttp_get_error_reason is unhelpful
+            snprintf(temp_reason_buffer, sizeof(temp_reason_buffer), "HTTP parsing error: %s", llhttp_errno_name(err));
+            error_reason = temp_reason_buffer;
+          }
         }
-      }
-      else {
-        // For other errors, use llhttp's error message
-        error_status_code = 400; // Bad Request for other parsing errors
-        error_reason      = llhttp_get_error_reason(&(client->parser));
-        if (error_reason == NULL || strlen(error_reason) == 0) {
-          // Provide a more generic error if llhttp_get_error_reason is unhelpful
-          snprintf(temp_reason_buffer, sizeof(temp_reason_buffer), "HTTP parsing error: %s", llhttp_errno_name(err));
-          error_reason = temp_reason_buffer;
-        }
-      }
 
-      log_error("llhttp error: %s (code: %d) on client 0x%lx", error_reason, (uint32_t) err, (uint64_t) (uintptr_t) client);
+        log_error("llhttp error: %s (code: %d) on client 0x%lx", error_reason, (uint32_t) err, (uint64_t) (uintptr_t) client);
 
-      should_call_responder  = true;
-      immediate_close_needed = true;
+        should_call_responder  = true;
+        immediate_close_needed = true;
+      }
     }
   }
   else if (nread == 0 || nread == UV_EOF) { // Graceful EOF or libuv's EOF signal (-4095)
@@ -504,11 +569,21 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
     }
   }
   else { // nread < 0 and not UV_EOF (other libuv errors)
-    error_reason = uv_strerror(nread);
-    log_error("uv_read error: %s on client 0x%lx", error_reason, (uint64_t) (uintptr_t) client);
-    error_status_code      = 500; // Internal Server Error (could be 400 for some client-side disconnects)
-    should_call_responder  = true;
-    immediate_close_needed = true;
+    // Same rule as a parser error mid-flight: do not write an error response over
+    // a handler that still owns this client. A reset while a proof is running is
+    // how a disconnected peer shows up on some stacks.
+    if (client->phase == C4_CLIENT_IN_FLIGHT || client->phase == C4_CLIENT_RESPONDING || client->phase == C4_CLIENT_ABANDONED) {
+      log_warn("closing client 0x%lx: read error %s while a request is in flight",
+               (uint64_t) (uintptr_t) client, uv_strerror(nread));
+      immediate_close_needed = true;
+    }
+    else {
+      error_reason = uv_strerror(nread);
+      log_error("uv_read error: %s on client 0x%lx", error_reason, (uint64_t) (uintptr_t) client);
+      error_status_code      = 500; // Internal Server Error (could be 400 for some client-side disconnects)
+      should_call_responder  = true;
+      immediate_close_needed = true;
+    }
   }
 
   if (buf && buf->base) { // Ensure buf and buf->base are valid before freeing
@@ -567,24 +642,32 @@ void c4_http_respond(client_t* client, int status, char* content_type, bytes_t b
 }
 
 static void http_respond_ex(client_t* client, int status, char* content_type, bytes_t body, bytes_t extra_headers, bool own_body) {
-  // Only decrement if on_message_complete was reached for this request cycle
-  if (client && client->message_complete_reached) {
-    http_server.stats.open_requests--;
-    // It will be reset in reset_client_request_data if connection is kept alive,
-    // or doesn't matter if connection is closed.
-    // For safety, and if not using reset_client_request_data in a path that calls this,
-    // reset it here too for the non-keep-alive case, though it's redundant if on_close frees the client.
-    // client->message_complete_reached = false; // Resetting here is an option, or in reset_client_request_data for keep-alive
-  }
-
   if (!client) {
     log_error("Attempted to respond to NULL client");
     if (own_body) safe_free(body.data);
     return;
   }
 
+  // The peer is gone and this response is the handler's last use of the struct.
+  if (client->phase == C4_CLIENT_ABANDONED) {
+    log_warn("discarding response for disconnected client 0x%lx %s (in flight %l ms)",
+             (uint64_t) (uintptr_t) client,
+             client->request.path ? client->request.path : "",
+             (uint64_t) (client->request_start_ms ? current_ms() - client->request_start_ms : 0));
+    if (own_body) safe_free(body.data);
+    client_free(client);
+    return;
+  }
+
+  // Count the request done exactly once. A disconnect that wins the race lowers the
+  // counter in on_close instead, and then takes the branch above.
+  if (client->phase == C4_CLIENT_IN_FLIGHT) {
+    release_open_request();
+    client->phase = C4_CLIENT_RESPONDING;
+  }
+
   if (client->being_closed) {
-    log_error("Attempted to respond to a client that is already being closed");
+    log_warn("Attempted to respond to a client that is already being closed");
     if (own_body) safe_free(body.data);
     return;
   }
@@ -707,7 +790,9 @@ static void on_write_complete(uv_write_t* req, int status) {
     // Keep-alive path: Reset client state for the next request
     reset_client_request_data(client);
     llhttp_reset(&client->parser);  // Reset parser for the next request on this connection
-    client->keep_alive_idle = true; // Now connection is idle, awaiting next keep-alive request
+    client->phase            = C4_CLIENT_IDLE;
+    client->request_start_ms = 0;
+    client->keep_alive_idle  = true; // Now connection is idle, awaiting next keep-alive request
     // The uv_read_start is presumably still active from c4_on_new_connection.
   }
 }
@@ -723,11 +808,13 @@ void c4_on_new_connection(uv_stream_t* server, int status) {
   client->magic     = C4_CLIENT_MAGIC; // Set magic number for validation
   uv_tcp_init(loop, &client->handle);
   client->handle.data              = client;
+  client->phase                    = C4_CLIENT_IDLE;
   client->being_closed             = false;
   client->message_complete_reached = false;
   client->keep_alive_idle          = false; // Initial state for new connections
 
   llhttp_settings_init(&client->settings);
+  client->settings.on_message_begin    = on_message_begin;
   client->settings.on_url              = on_url;
   client->settings.on_method           = on_method;
   client->settings.on_header_field     = on_header_field;

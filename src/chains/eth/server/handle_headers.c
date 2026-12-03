@@ -11,21 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Callback for proxied requests
+// Callback for proxied requests. A disconnected client is freed by c4_http_respond.
 static void c4_proxy_callback(client_t* client, void* data, data_request_t* req) {
-  // Check if client is still valid before responding
-  if (!client || client->being_closed) {
-    log_warn("Client is no longer valid or is being closed - discarding proxy response\n");
-    // Clean up resources
-    if (req) {
-      safe_free(req->url);
-      safe_free(req->response.data);
-      safe_free(req->error);
-      safe_free(req);
-    }
-    return;
-  }
-
+  (void) data;
   if (req->response.data)
     c4_http_respond(client, 200, req->encoding == C4_DATA_ENCODING_SSZ ? "application/octet-stream" : "application/json", req->response);
   else
