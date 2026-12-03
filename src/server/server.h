@@ -265,17 +265,17 @@ typedef struct {
   uv_write_t        write_req;
   // Heap snapshots for the in-flight uv_write. libuv does not copy buffer
   // contents; these stay valid until on_write_complete / on_close.
-  bytes_t write_header;
-  bytes_t write_extra;
-  bytes_t write_body;
-  char    current_header[128];
-  c4_client_phase_t phase;  // see `c4_client_phase_t`
-  bool    being_closed;             // Flag to track if this client is being closed
-  bool    message_complete_reached; // True if on_message_complete was called for the current request
-  bool    keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
-  size_t  headers_size_received;    // Total size of headers received (for DoS protection)
-  size_t  body_size_received;       // Actual body bytes received (for request smuggling protection)
-  uint64_t request_start_ms;        // `current_ms()` when the active request finished parsing; 0 if none
+  bytes_t           write_header;
+  bytes_t           write_extra;
+  bytes_t           write_body;
+  char              current_header[128];
+  c4_client_phase_t phase;                    // see `c4_client_phase_t`
+  bool              being_closed;             // Flag to track if this client is being closed
+  bool              message_complete_reached; // True if on_message_complete was called for the current request
+  bool              keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
+  size_t            headers_size_received;    // Total size of headers received (for DoS protection)
+  size_t            body_size_received;       // Actual body bytes received (for request smuggling protection)
+  uint64_t          request_start_ms;         // `current_ms()` when the active request finished parsing; 0 if none
   // Incoming b3 context (optional)
   char* b3_trace_id;
   char* b3_span_id;
