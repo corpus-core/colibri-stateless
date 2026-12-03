@@ -675,6 +675,8 @@ server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t*
 
 /**
  * Frees URLs, health stats, and client-type arrays allocated by `c4_parse_server_config`.
+ * Also frees the per-method statistics linked from each health entry. Those nodes are
+ * allocated when a request completes and are not part of the arrays above.
  *
  * @param list list constructed for proxy mode or tests (not the static global lists)
  */

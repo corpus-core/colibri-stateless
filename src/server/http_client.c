@@ -1610,8 +1610,19 @@ void c4_init_curl(uv_timer_t* timer) {
 void c4_free_server_list(server_list_t* list) {
   if (!list) return;
   if (list->health_stats) {
-    for (size_t i = 0; i < list->count; i++)
+    for (size_t i = 0; i < list->count; i++) {
       c4_cleanup_method_support(&list->health_stats[i]);
+      // Completed requests attach an EWMA node per RPC method. The health array
+      // owns that list; dropping the array without walking it leaks every node.
+      method_stats_t* stats = list->health_stats[i].method_stats;
+      while (stats) {
+        method_stats_t* next = stats->next;
+        safe_free(stats->name);
+        safe_free(stats);
+        stats = next;
+      }
+      list->health_stats[i].method_stats = NULL;
+    }
     safe_free(list->health_stats);
     list->health_stats = NULL;
   }
