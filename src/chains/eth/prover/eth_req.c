@@ -40,6 +40,30 @@
 #define JSON_TRACE_FIELDS       "{*:{balance?:hexuint,code?:bytes,nonce?:uint,storage?:{*:bytes32}}}"
 #define JSON_ACCESS_LIST_FIELDS "{accessList:[{address:address,storageKeys?:[hex32]}],error?:string,gasUsed:hexuint}"
 
+// Delayed same-node retry for RPC nodes that have not imported the requested block yet.
+// Base delay doubles per retry: 500ms, 1s, 2s (3.5s in total, enough for ~2 L2 blocks).
+#define ETH_STATE_LAG_RETRY_DELAY_MS 500U
+#define ETH_STATE_LAG_MAX_RETRIES    3
+
+/**
+ * Checks whether an RPC error message means the node has not (yet) the state or
+ * header of the requested block. This happens when a client asks for the newest
+ * block number and the request lands on a node of a load-balanced provider which
+ * is a few hundred milliseconds behind (e.g. reth: `no state found for block number N`).
+ *
+ * @param msg the error message (or a JSON token / error string containing it), may be NULL
+ * @param len length of `msg`
+ * @return true if a delayed retry is likely to succeed
+ */
+static bool is_state_lag_error(const char* msg, size_t len) {
+  if (!msg || !len) return false;
+  bytes_t b = bytes((uint8_t*) msg, (uint32_t) len);
+  return bytes_contains(b, "no state found") ||
+         bytes_contains(b, "header not found") ||
+         bytes_contains(b, "Header not found") ||
+         bytes_contains(b, "unknown block");
+}
+
 static bool is_nullable_method(char* method) {
   return method && (strcmp(method, "eth_getTransactionByHash") == 0 || strcmp(method, "eth_getTransactionByBlockHashAndIndex") == 0 || strcmp(method, "eth_getTransactionByBlockNumberAndIndex") == 0 || strcmp(method, "eth_getTransactionReceipt") == 0);
 }
@@ -495,8 +519,12 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
 
       if (error.type == JSON_TYPE_OBJECT) {
         json_t code = json_get(error, "code");
+        json_t message = json_get(error, "message");
         if (code.len == 6 && strncmp(code.start, "-32602", 6) == 0)
           RETRY_REQUEST(data_request);
+        else if (message.type == JSON_TYPE_STRING && is_state_lag_error(message.start, message.len) &&
+                 c4_state_retry_after(data_request, ETH_STATE_LAG_RETRY_DELAY_MS << data_request->retry_count, ETH_STATE_LAG_MAX_RETRIES))
+          return C4_PENDING;
 #ifdef ETH_OBLIVIOUS
         else if (strcmp(method, "eth_getProof") == 0 && eth_is_oblivious_unavailable(response)) {
           // Oblivious node reported the requested state as not yet available.
@@ -534,6 +562,9 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
       *result = res;
       return C4_SUCCESS;
     }
+    else if (data_request->error && is_state_lag_error(data_request->error, strlen(data_request->error)) &&
+             c4_state_retry_after(data_request, ETH_STATE_LAG_RETRY_DELAY_MS << data_request->retry_count, ETH_STATE_LAG_MAX_RETRIES))
+      return C4_PENDING; // the node(s) have not imported the requested block yet - wait and retry
     else if (data_request->error && strcmp(data_request->error, "JSON-RPC result is null") == 0 && is_nullable_method(method)) { // classify layer retried on a lagging node but all retries returned null - accept as valid
       *result = json_parse("null");
       return C4_SUCCESS;

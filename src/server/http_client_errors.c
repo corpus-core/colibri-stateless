@@ -32,13 +32,13 @@ static void set_jsonrpc_error_message(data_request_t* req, json_t error, int err
   if (msg_json.type == JSON_TYPE_STRING) {
     char* msg = json_as_string(msg_json, NULL);
     if (msg) {
-      req->error = bprintf(NULL, "%s (code: %d): %s", prefix, error_code, msg);
+      req->error = bprintf(NULL, "%s (code: %s%d): %s", prefix, error_code < 0 ? "-" : "", error_code < 0 ? (uint32_t) -(int64_t) error_code : (uint32_t) error_code, msg);
       free(msg);
       return;
     }
   }
   // Fallback if no message found
-  req->error = bprintf(NULL, "%s (code: %d)", prefix, error_code);
+  req->error = bprintf(NULL, "%s (code: %s%d)", prefix, error_code < 0 ? "-" : "", error_code < 0 ? (uint32_t) -(int64_t) error_code : (uint32_t) error_code);
 }
 
 // Helper function to set JSON-RPC error message without code
@@ -162,6 +162,7 @@ static c4_response_type_t classify_jsonrpc_error_by_code(int error_code, json_t 
         }
         // Sync-related errors - retryable
         else if (bytes_contains(msg_bytes, "Header not found") ||
+                 bytes_contains(msg_bytes, "no state found") ||
                  bytes_contains(msg_bytes, "Block not found") ||
                  bytes_contains(msg_bytes, "not in sync") ||
                  bytes_contains(msg_bytes, "block number is in the future")) {
