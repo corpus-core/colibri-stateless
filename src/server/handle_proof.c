@@ -479,9 +479,8 @@ void c4_prover_handle_request(request_t* req) {
 // so internal state from the legacy prover (hostnames, stack traces, ...) cannot escape.
 static void v2_forward_callback(client_t* client, void* data, data_request_t* req) {
   (void) data;
-  if (!client || client->being_closed)
-    log_warn("Client is no longer valid or is being closed - discarding v2 proof forward response");
-  else if (req->response.data && req->response.len)
+  // A disconnected client is freed inside the respond call. Do not touch it after.
+  if (req->response.data && req->response.len)
     c4_http_respond(client, 200, "application/octet-stream", req->response);
   else {
     if (req->error) log_warn("   [v2fwd] upstream error: %s", req->error);
