@@ -247,6 +247,10 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   TRY_ADD_ASYNC(status, c4_send_internal_request(ctx, bprintf(&buf2, C4_PS_INTERNAL_PREFIX "%d/" C4_PS_BLOCKS_SSZ, block_period), NULL, 0, &blocks)); // get the blockd
   TRY_ASYNC(status);                                                                                                                                  // finish requests before continuing
 
+  // all data are here: building the summary list and the two merkle proofs (8192 block roots and
+  // the list of all historical summaries) is cpu-bound, so we continue in a worker thread.
+  REQUEST_WORKER_THREAD(ctx);
+
   uint32_t offset_period = (uint32_t) (chain->fork_epochs[C4_FORK_CAPELLA - 1] >> chain->epochs_per_period_bits);
   json_t   data          = json_get(history_proof, "data"); // the main json-object
   uint32_t summary_idx   = block_period - offset_period;    // index starting from the Capella fork, where the first HistoricalSummary was appended.
@@ -298,7 +302,7 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
       buffer_append(&full_proof, json_as_bytes(entry, &buf)); // as provided by lodestar
 
   // calc header
-  ssz_hash_tree_root(block.beacon.cl_body, body_root);
+  memcpy(body_root, block.beacon.cl_body_root, 32); // already calculated when the block was built, no need to merkleize the body again
   block_proof->historic_proof = full_proof.data;
   // Combined proof gindex resolved through the shared helper. The verifier will
   // compute the exact same value from `chain_id`, `block.slot` (of the target

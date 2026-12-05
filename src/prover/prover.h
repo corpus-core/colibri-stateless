@@ -90,6 +90,7 @@ typedef enum {
   C4_PROVER_FLAG_NIMBUS             = 1 << 14, // Nimbus CL compatibility: find child headers via slot scan instead of `headers?parent_root=` (status-im/nimbus-eth2#7305) and use the Nimbus historical_summaries URL.
   C4_PROVER_FLAG_LODESTAR           = 1 << 15, // Lodestar CL compatibility: enables the unofficial `/eth/v0/beacon/proof/state/{state_id}` (CompactMultiProof) endpoint used as a self-build fallback for LightClientBootstrap and Gloas LightClientUpdate when the standard endpoints do not return data. Must be OFF for non-Lodestar beacon clients so the fallback is never attempted.
   C4_PROVER_FLAG_ARB_BATCH_POSTER   = 1 << 16, // server precheck: prove `batch_poster` on L1 and embed it in sync_data. Not a client request option.
+  C4_PROVER_FLAG_UV_WORKER_ACTIVE   = 1 << 17, // internal/transient: set by the server while the prover is executed in a worker thread. In contrast, C4_PROVER_FLAG_UV_WORKER_REQUIRED only says that a worker was requested and may already be set during the rest of a pass in the event loop.
 } prover_flag_types_t;
 
 /**
@@ -383,6 +384,9 @@ static inline void prover_trace_end(prover_ctx_t* ctx) {
  * This macro should be used before computationally expensive operations that would
  * block the libuv event loop. It sets the C4_PROVER_FLAG_UV_WORKER_REQUIRED flag
  * and returns C4_PENDING to signal that the operation should be retried in a worker thread.
+ * In the event loop it always returns, even if another call in the same pass (e.g. a sibling
+ * in a TRY_ADD_ASYNC group) requested the worker already; only inside the worker thread
+ * (C4_PROVER_FLAG_UV_WORKER_ACTIVE) the execution continues.
  *
  * IMPORTANT: All required cache entries MUST be fetched using c4_prover_cache_get()
  * BEFORE calling this macro, as cache access from worker threads is restricted to
@@ -406,12 +410,20 @@ static inline void prover_trace_end(prover_ctx_t* ctx) {
  */
 #define REQUEST_WORKER_THREAD_CATCH(ctx, cleanup)                                                         \
   {                                                                                                       \
-    if (ctx->flags & C4_PROVER_FLAG_UV_SERVER_CTX && !(ctx->flags & C4_PROVER_FLAG_UV_WORKER_REQUIRED)) { \
-      ctx->flags |= C4_PROVER_FLAG_UV_WORKER_REQUIRED;                                                    \
-      cleanup;                                                                                            \
-      return C4_PENDING;                                                                                  \
+    if (ctx->flags & C4_PROVER_FLAG_UV_SERVER_CTX && !(ctx->flags & C4_PROVER_FLAG_UV_WORKER_ACTIVE)) { \
+      ctx->flags |= C4_PROVER_FLAG_UV_WORKER_REQUIRED;                                                  \
+      cleanup;                                                                                          \
+      return C4_PENDING;                                                                                \
     }                                                                                                     \
   }
+
+/**
+ * Responses larger than this are never parsed or validated in the event loop for the first time:
+ * the request helpers (`c4_send_eth_rpc`, signed beacon blocks) only check that the response has
+ * arrived and then request a worker thread before touching it. Parsing and validating costs roughly
+ * 50ms per MB on a typical server, while the hand-over to a worker thread costs well below 1ms.
+ */
+#define C4_PROVER_WORKER_MIN_RESPONSE_SIZE 16384
 
 /**
  * Simplified version of REQUEST_WORKER_THREAD_CATCH without cleanup code.
