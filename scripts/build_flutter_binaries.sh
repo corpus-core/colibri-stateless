@@ -252,6 +252,12 @@ sync_colibri_flutter_macos_spm_artifacts() {
 # True when Mach-O slice `arch` exports `symbol` for dlsym.
 # dyld_info reads the export trie. nm reads the symbol table, which can omit a
 # symbol the dynamic linker still exports. Either listing is sufficient.
+#
+# The listing must not be piped into `grep -q`. This script sets `pipefail`,
+# and `grep -q` exits at the first match, so the writer gets SIGPIPE (141) and
+# the pipeline fails even though the symbol is there. Early names in a long
+# export list (`c4_create_rpc_ctx`) then look missing, while later ones
+# (`c4_reset_caches`) still match. A here-string keeps grep's own status.
 macos_slice_exports_symbol() {
   local dylib="$1"
   local arch="$2"
@@ -261,13 +267,13 @@ macos_slice_exports_symbol() {
 
   if command -v dyld_info >/dev/null 2>&1; then
     out="$(dyld_info -arch "$arch" -exports "$dylib" 2>/dev/null || true)"
-    if printf '%s\n' "$out" | grep -q "${needle}\$"; then
+    if grep -q "${needle}\$" <<< "$out"; then
       return 0
     fi
   fi
 
   out="$(nm -arch "$arch" -gU "$dylib" 2>/dev/null || true)"
-  if printf '%s\n' "$out" | grep -q "${needle}\$"; then
+  if grep -q "${needle}\$" <<< "$out"; then
     return 0
   fi
   return 1
