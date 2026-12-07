@@ -455,24 +455,37 @@ static c4_status_t fetch_bootstrap_data(prover_ctx_t* ctx, syncdata_state_t* syn
   return fetch_bootstrap_by_root(ctx, sync_data->checkpoint, bootstrap);
 }
 
-// Build the ETH_CHECKPOINT_PROOF SSZ object from a parsed LightClientBootstrap.
-// On success the caller owns `out->bytes.data` (must safe_free after use).
+// Build the ETH_CHECKPOINT_PROOF SSZ object. On success the caller owns
+// `out->bytes.data` (must safe_free after use).
 //
-// Note: `currentSyncCommitteeBranch` in the bootstrap is a fixed-depth VECTOR
-// (5 for Deneb, 6 for Electra); the CheckpointProof's `proof` is a LIST to keep
-// one container valid across both forks. The on-wire byte layout is identical
-// (concatenated 32-byte chunks), so we copy the raw branch bytes through.
-static ssz_ob_t build_checkpoint_proof_ob(ssz_ob_t bootstrap) {
-  ssz_ob_t      header           = ssz_get(&bootstrap, "header");
-  ssz_ob_t      beacon           = ssz_get(&header, "beacon");
-  ssz_ob_t      current_sync     = ssz_get(&bootstrap, "currentSyncCommittee");
-  ssz_ob_t      aggregate_pubkey = ssz_get(&current_sync, "aggregatePubkey");
-  ssz_ob_t      branch           = ssz_get(&bootstrap, "currentSyncCommitteeBranch");
-  ssz_builder_t bp               = ssz_builder_for_def(eth_ssz_verification_type(ETH_SSZ_VERIFY_CHECKPOINT_PROOF));
-  ssz_add_bytes(&bp, "header", beacon.bytes);
-  ssz_add_bytes(&bp, "aggregate_pubkey", aggregate_pubkey.bytes);
-  ssz_add_bytes(&bp, "proof", branch.bytes);
+// `branch` is a fixed-depth VECTOR in both sources (bootstrap
+// `currentSyncCommitteeBranch`: 5 for Deneb, 6 for Electra; light-client update
+// `nextSyncCommitteeBranch` has the same depth, because the two gindices are
+// neighbours). The CheckpointProof's `proof` is a LIST to keep one container
+// valid across forks. The on-wire byte layout is identical (concatenated
+// 32-byte chunks), so we copy the raw branch bytes through.
+static ssz_ob_t build_checkpoint_proof_from(bytes_t beacon, bytes_t aggregate, bytes_t branch) {
+  ssz_builder_t bp = ssz_builder_for_def(eth_ssz_verification_type(ETH_SSZ_VERIFY_CHECKPOINT_PROOF));
+  ssz_add_bytes(&bp, "header", beacon);
+  ssz_add_bytes(&bp, "aggregate_pubkey", aggregate);
+  ssz_add_bytes(&bp, "proof", branch);
   return ssz_builder_to_bytes(&bp);
+}
+
+static ssz_ob_t build_checkpoint_proof_ob(ssz_ob_t bootstrap) {
+  ssz_ob_t header           = ssz_get(&bootstrap, "header");
+  ssz_ob_t beacon           = ssz_get(&header, "beacon");
+  ssz_ob_t current_sync     = ssz_get(&bootstrap, "currentSyncCommittee");
+  ssz_ob_t aggregate_pubkey = ssz_get(&current_sync, "aggregatePubkey");
+  ssz_ob_t branch           = ssz_get(&bootstrap, "currentSyncCommitteeBranch");
+  return build_checkpoint_proof_from(beacon.bytes, aggregate_pubkey.bytes, branch.bytes);
+}
+
+// Hash `SyncCommittee.pubkeys` the same way the verifier hashes the ZK pubkeys,
+// so the prover can refuse a checkpoint that cannot match.
+static void hash_sync_committee_pubkeys(ssz_ob_t committee, bytes32_t out) {
+  ssz_ob_t pubkeys = ssz_get(&committee, "pubkeys");
+  ssz_hash_tree_root(pubkeys, out);
 }
 
 // Fetch the current finalized BeaconBlock, then a LightClientBootstrap for its
@@ -487,6 +500,85 @@ static c4_status_t fetch_finalized_checkpoint_proof(prover_ctx_t* ctx, ssz_ob_t*
     THROW_ERROR("finalized checkpoint requires beacon proof data");
   TRY_ASYNC(fetch_bootstrap_by_root(ctx, fin.beacon.data_block_root, &bootstrap));
   *out = build_checkpoint_proof_ob(bootstrap);
+  return C4_SUCCESS;
+}
+
+// Decode the single Beacon-API `light_client/updates` entry in `wire`.
+// `out` aliases `wire`; the caller must not free it.
+static c4_status_t parse_single_light_client_update(prover_ctx_t* ctx, bytes_t wire, ssz_ob_t* out) {
+  if (wire.len < UPDATE_PREFIX_SIZE)
+    THROW_ERROR("light client update: response shorter than one prefix");
+  uint64_t length = uint64_from_le(wire.data);
+  // `length` covers the 4-byte fork digest plus the SSZ payload. Anything other
+  // than exactly one such entry is not the `count=1` body this path asked for.
+  if (length < SSZ_OFFSET_SIZE || (uint64_t) SSZ_LENGTH_SIZE + length != (uint64_t) wire.len)
+    THROW_ERROR("light client update: expected exactly one update");
+
+  bytes_t   fork_digest = bytes(wire.data + SSZ_LENGTH_SIZE, SSZ_OFFSET_SIZE);
+  bytes_t   payload     = bytes(wire.data + UPDATE_PREFIX_SIZE, (uint32_t) (length - SSZ_OFFSET_SIZE));
+  fork_id_t fork        = c4_eth_fork_from_digest(ctx->chain_id, fork_digest.data);
+  ssz_ob_t  update      = {.bytes = payload, .def = eth_get_light_client_update(fork)};
+  if (!update.def)
+    THROW_ERROR_WITH(C4_ETH_UNKNOWN_LCU_FORK_FMT, fork_digest, c4_client_version);
+  if (!ssz_is_valid(update, true, &ctx->state))
+    THROW_ERROR("invalid light client update");
+  *out = update;
+  return C4_SUCCESS;
+}
+
+// Checkpoint for a ZK sync proof of `required_period`.
+//
+// When the finalized head is already in that period, the proof is the
+// bootstrap `currentSyncCommittee` of the finalized header (same object the
+// light-client path uses). During the first epochs of a period the finalized
+// head is still in the previous period, so that committee is the one before
+// the keys the ZK proof carries. Those keys are `nextSyncCommittee` of the
+// light client update for the finalized period. The attested header of that
+// update can sit at the beginning of the previous period; checkpointz often
+// no longer serves it, and the verifier's beacon-api fallback does.
+//
+// On success the caller owns `out->bytes.data`. `committee_pubkeys_root` is
+// `hash_tree_root` of the committee pubkeys the branch authenticates.
+static c4_status_t fetch_zk_checkpoint_proof(prover_ctx_t* ctx, uint64_t required_period, ssz_ob_t* out, bytes32_t committee_pubkeys_root) {
+  const chain_spec_t* spec = c4_eth_get_chain_spec(ctx->chain_id);
+  if (!spec) THROW_ERROR("zk checkpoint proof requires a chain spec");
+
+  eth_block_t fin = {0};
+  TRY_ASYNC(c4_beacon_get_block_for_eth(ctx, json_parse("\"finalized\""), &fin));
+  if (fin.proof_type != C4_BLOCK_PROOF_TYPE_BEACON)
+    THROW_ERROR("finalized checkpoint requires beacon proof data");
+
+  uint64_t fin_period = period_for_slot(fin.slot, spec);
+  if (fin_period == required_period) {
+    ssz_ob_t bootstrap = {0};
+    TRY_ASYNC(fetch_bootstrap_by_root(ctx, fin.beacon.data_block_root, &bootstrap));
+    ssz_ob_t current_sync = ssz_get(&bootstrap, "currentSyncCommittee");
+    hash_sync_committee_pubkeys(current_sync, committee_pubkeys_root);
+    *out = build_checkpoint_proof_ob(bootstrap);
+    return C4_SUCCESS;
+  }
+  if (fin_period + 1 != required_period)
+    THROW_ERROR_WITH("zk checkpoint proof: finalized period %l is not the sync period %l or the one before it", fin_period, required_period);
+
+  bytes_t updates = NULL_BYTES;
+  TRY_ASYNC(c4_fetch_client_updates(ctx, fin_period, 1, &updates));
+  ssz_ob_t update = {0};
+  TRY_ASYNC(parse_single_light_client_update(ctx, updates, &update));
+
+  ssz_ob_t attested        = ssz_get(&update, "attestedHeader");
+  ssz_ob_t beacon          = ssz_get(&attested, "beacon");
+  ssz_ob_t next_sync       = ssz_get(&update, "nextSyncCommittee");
+  ssz_ob_t aggregate       = ssz_get(&next_sync, "aggregatePubkey");
+  ssz_ob_t branch          = ssz_get(&update, "nextSyncCommitteeBranch");
+  uint64_t attested_slot   = ssz_get_uint64(&beacon, "slot");
+  uint64_t attested_period = period_for_slot(attested_slot, spec);
+  if (attested_period != fin_period)
+    THROW_ERROR("zk checkpoint proof: light client update is not attested in the finalized period");
+  if (beacon.bytes.len != 112 || aggregate.bytes.len != 48 || branch.bytes.len == 0 || (branch.bytes.len % 32) != 0)
+    THROW_ERROR("zk checkpoint proof: malformed light client update");
+
+  hash_sync_committee_pubkeys(next_sync, committee_pubkeys_root);
+  *out = build_checkpoint_proof_from(beacon.bytes, aggregate.bytes, branch.bytes);
   return C4_SUCCESS;
 }
 
@@ -632,24 +724,39 @@ c4_status_t c4_get_syncdata_proof(prover_ctx_t* ctx, syncdata_state_t* sync_data
     // The witness-key path keeps the original headerChain checkpoint embedded in
     // `zk_proof.ssz` because the witness BLS signatures vouch for the signed header
     // directly. Without witness keys we anchor the sync committee instead against an
-    // independently checkpointz-confirmed LightClientBootstrap (double-trust model):
-    // both the verified ZK proof's pubkeys and the bootstrap's currentSyncCommittee
+    // independently checkpointz-confirmed header (double-trust model): both the
+    // verified ZK proof's pubkeys and the committee in that header
+    // (`currentSyncCommittee` when the finalized head is already in the sync period,
+    // `nextSyncCommittee` of the previous period's light client update otherwise)
     // must hash to the same root -- an attacker would have to compromise the ZK
     // anchor AND the checkpointz provider.
     //
     // Async sequencing: build the checkpoint_proof first (may return PENDING on
-    // beacon/bootstrap roundtrips, in which case `checkpoint_ob` stays zero-initialised
-    // and no cleanup is needed); fetch the ZK proof second (allocates signatures);
-    // then assemble the builder. This ordering guarantees no leak on any PENDING return.
+    // beacon/bootstrap or light-client-update roundtrips, in which case
+    // `checkpoint_ob` stays zero-initialised and no cleanup is needed); fetch the
+    // ZK proof second (allocates signatures); then assemble the builder. This
+    // ordering guarantees no leak on any PENDING return.
     //
     // The CheckpointProof anchor can only be processed by clients from version 1.1.28
     // onwards, so only request/embed it when the consumer is new enough.
-    bool     need_checkpoint_proof = ctx->witness_key.len == 0 && ctx->version >= c4_version_number(1, 1, 28);
-    ssz_ob_t checkpoint_ob         = {0};
+    bool      need_checkpoint_proof  = ctx->witness_key.len == 0 && ctx->version >= c4_version_number(1, 1, 28);
+    ssz_ob_t  checkpoint_ob          = {0};
+    bytes32_t committee_pubkeys_root = {0};
     if (need_checkpoint_proof)
-      TRY_ASYNC(fetch_finalized_checkpoint_proof(ctx, &checkpoint_ob));
+      TRY_ASYNC(fetch_zk_checkpoint_proof(ctx, sync_data->required_period, &checkpoint_ob, committee_pubkeys_root));
 
     TRY_ASYNC_CATCH(c4_fetch_zk_proof_data(ctx, &zk_proof, sync_data->required_period), safe_free(checkpoint_ob.bytes.data));
+
+    if (need_checkpoint_proof) {
+      bytes32_t zk_pubkeys_root = {0};
+      ssz_ob_t  zk_pubkeys      = ssz_get(&zk_proof.sync_proof, "pubkeys");
+      ssz_hash_tree_root(zk_pubkeys, zk_pubkeys_root);
+      if (memcmp(zk_pubkeys_root, committee_pubkeys_root, 32) != 0) {
+        safe_free(checkpoint_ob.bytes.data);
+        safe_free(zk_proof.signatures.data);
+        THROW_ERROR("zk checkpoint proof: committee pubkeys do not match the zk proof");
+      }
+    }
 
     ssz_add_bytes(builder, "vk_hash", ssz_get(&zk_proof.sync_proof, "vk_hash").bytes);
     ssz_add_bytes(builder, "proof", ssz_get(&zk_proof.sync_proof, "proof").bytes);
@@ -767,15 +874,18 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
   switch (sync_data->status) {
     case C4_STATE_SYNC_EMPTY:
       if (ctx->flags & C4_PROVER_FLAG_ZK_PROOF && ctx->flags & C4_PROVER_FLAG_CHAIN_STORE) {
-        // Anchor the sync committee to the current *finalized* period. The double-trust
-        // CheckpointProof is always built from the `finalized` bootstrap
-        // (`fetch_finalized_checkpoint_proof`), so the ZK proof's committee MUST be for the
-        // finalized period as well -- otherwise the verifier's checkpoint cross-check
-        // (hash(zk_pubkeys) through currentSyncCommitteeBranch == header.stateRoot) fails
-        // whenever the requested block sits in an older period than the finalized head.
-        // The block itself is then verified against a recent state via historical_summaries
-        // (HISTORIC_PROOF_DIRECT, see `check_historic_proof_direct`), not by pulling its own
-        // (older) sync committee.
+        // Anchor the sync committee to the current *finalized* period when the requested
+        // block is older than that head. The double-trust CheckpointProof is then built
+        // from the `finalized` bootstrap (`fetch_zk_checkpoint_proof`), so the ZK proof's
+        // committee MUST be for the finalized period as well -- otherwise the verifier's
+        // checkpoint cross-check (hash(zk_pubkeys) through currentSyncCommitteeBranch ==
+        // header.stateRoot) fails whenever the requested block sits in an older period
+        // than the finalized head. The block itself is then verified against a recent
+        // state via historical_summaries (HISTORIC_PROOF_DIRECT, see
+        // `check_historic_proof_direct`), not by pulling its own (older) sync committee.
+        // The opposite edge, a block one period ahead of the finalized head, is not
+        // lowered here: that committee is nextSyncCommittee of the previous period, and
+        // `fetch_zk_checkpoint_proof` takes it from the light client update.
         eth_block_t fin = {0};
         TRY_ASYNC(c4_beacon_get_block_for_eth(ctx, json_parse("\"finalized\""), &fin));
         uint64_t fin_period = (uint64_t) (fin.slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits));

@@ -185,8 +185,8 @@ static const ssz_def_t PROOF_HEADER[4] = {
     SSZ_BYTES32("stateRoot"),    // the hash_tree_root of the state at the end of the block
     SSZ_BYTES32("bodyRoot")};    // the hash_tree_root of the block body
 
-// A slim checkpoint proof anchoring the sync committee's currentSyncCommittee
-// against the state_root of a recent (checkpointz-servable) BeaconBlockHeader.
+// A slim checkpoint proof anchoring a sync committee against the state_root of a
+// BeaconBlockHeader.
 //
 // Used as the WSP anchor for both ZKSyncData (`checkpoint`) and LCSyncData
 // (`bootstrap`): the verifier reconstructs the SyncCommittee root from the
@@ -194,8 +194,13 @@ static const ssz_def_t PROOF_HEADER[4] = {
 // `aggregate_pubkey` packed here, walks `proof` up to the `header.stateRoot`,
 // and then anchors `header` itself against checkpointz.
 //
-// `proof` is a progressive list rather than a vector because the currentSyncCommittee
-// branch depth differs between forks (Deneb = 5, Electra/Fulu = 6, Gloas = 11).
+// `proof` is the `currentSyncCommittee` branch when the header is in the same
+// period as the keys, and the `nextSyncCommittee` branch when the header is one
+// period earlier (finalized head has not entered the new period yet). The two
+// gindices are neighbours, so the depth is the same. The list is progressive
+// rather than a vector because that depth differs between forks
+// (Deneb = 5, Electra/Fulu = 6, Gloas = 11). A next-committee header can be old
+// enough that checkpointz no longer has it; the beacon-api fallback serves it.
 //
 // `aggregate_pubkey` is included so the verifier can compute the
 // SyncCommittee container root as `SHA256(pubkeys_root || aggregate_padded)`
@@ -203,7 +208,7 @@ static const ssz_def_t PROOF_HEADER[4] = {
 static const ssz_def_t ETH_CHECKPOINT_PROOF[] = {
     SSZ_CONTAINER("header", BEACON_BLOCK_HEADER), // anchor header (state_root binds the merkle proof, slot+root anchor against checkpointz)
     SSZ_BYTE_VECTOR("aggregate_pubkey", 48),      // SyncCommittee.aggregate_pubkey for sync_committee_root reconstruction
-    SSZ_PROG_LIST("proof", ssz_bytes32)           // currentSyncCommitteeBranch (depth 5 in Deneb, 6 in Electra/Fulu, 11 in Gloas)
+    SSZ_PROG_LIST("proof", ssz_bytes32)           // currentSyncCommitteeBranch, or nextSyncCommitteeBranch when the header is one period behind the keys (depth 5 in Deneb, 6 in Electra/Fulu, 11 in Gloas)
 };
 
 // Sync-committee signature over an attested header, plus one Merkle branch from the

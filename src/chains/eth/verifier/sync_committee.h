@@ -282,10 +282,16 @@ c4_status_t c4_verify_checkpointz_root(verify_ctx_t* ctx, uint64_t slot, bytes32
  *
  * Steps performed:
  *   1. Reconstruct `sync_committee_root = SHA256(pubkeys_root || hash_tree_root(aggregate_pubkey))`.
- *   2. Walk `proof` up to a computed `state_root` using the fork-specific
- *      `currentSyncCommittee` gindex (Deneb 54, Electra/Fulu 86, Gloas 2945).
+ *   2. Walk `proof` up to a computed `state_root`. The gindex is the fork-specific
+ *      `currentSyncCommittee` (Deneb 54, Electra/Fulu 86, Gloas 2945) when
+ *      `header.slot`'s period equals `keys_period`, and `nextSyncCommittee`
+ *      (Deneb 55, Electra/Fulu 87, Gloas 2946) when the header is one period
+ *      earlier. Any other gap is rejected before a checkpointz request.
  *   3. Compare against `header.stateRoot`.
  *   4. Anchor `header` against `checkpointz` via `c4_verify_checkpointz_root`.
+ *      A `nextSyncCommittee` header can be from the start of the previous period,
+ *      which checkpointz no longer serves; the beacon-api fallback of that request
+ *      still returns the canonical block root.
  *
  * Both trust paths (chain-of-trust + canonical anchor) must agree; an attacker has
  * to compromise BOTH layers (forged LCU/ZK keys AND the checkpointz provider).
@@ -293,10 +299,11 @@ c4_status_t c4_verify_checkpointz_root(verify_ctx_t* ctx, uint64_t slot, bytes32
  * @param ctx              Verification context (state, flags, chain_id)
  * @param checkpoint_proof SSZ object pointing at an `ETH_CHECKPOINT_PROOF` container
  * @param pubkeys_root     `hash_tree_root` of the chain-of-trust pubkeys vector
+ * @param keys_period      sync period those pubkeys belong to
  * @return `C4_SUCCESS` if both paths agree, `C4_ERROR` on mismatch or malformed
  *         input, `C4_PENDING` while the checkpointz request is in flight.
  */
-c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t checkpoint_proof, bytes32_t pubkeys_root);
+c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t checkpoint_proof, bytes32_t pubkeys_root, uint64_t keys_period);
 #endif
 
 #ifdef __cplusplus
