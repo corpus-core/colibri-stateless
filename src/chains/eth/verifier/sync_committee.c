@@ -267,7 +267,7 @@ static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_
  * Determine the highest cached sync committee period for the given chain.
  * Returns 0 if no periods are stored.
  */
-static uint32_t cached_highest_period(chain_id_t chain_id) {
+C4_UNUSED static uint32_t cached_highest_period(chain_id_t chain_id) {
   c4_chain_state_t chain_state = c4_get_chain_state(chain_id);
   if (chain_state.status != C4_STATE_SYNC_PERIODS) return 0;
   uint32_t highest = 0;
@@ -281,10 +281,11 @@ static uint32_t cached_highest_period(chain_id_t chain_id) {
  * Weak Subjectivity Period for the given chain. Used to decide whether the prover-supplied
  * sync data requires a checkpointz anchor.
  */
-static bool wsp_exceeded(const chain_spec_t* spec, uint32_t highest_known_period, uint32_t target_period) {
-  if (!spec || target_period <= highest_known_period) return false;
-  uint64_t epoch_diff = ((uint64_t) (target_period - highest_known_period)) << spec->epochs_per_period_bits;
-  return epoch_diff > spec->weak_subjectivity_epochs;
+// Same predicate as `c4_eth_wsp_exceeded`. Not consulted while sync proofs are Groth16:
+// the checkpointz anchor below is unconditional until those proofs are SP1 compressed
+// proofs, at which point callers gate on this again.
+C4_UNUSED static bool wsp_exceeded(const chain_spec_t* spec, uint32_t highest_known_period, uint32_t target_period) {
+  return c4_eth_wsp_exceeded(spec, highest_known_period, target_period);
 }
 
 static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
@@ -337,7 +338,6 @@ static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
     // Anchors the highest finalized header against checkpointz (weaker than the
     // pubkeys-cross-check above, but backwards-compatible with provers that have not
     // been upgraded to send `checkpoint_proof`).
-    uint32_t  highest_known          = cached_highest_period(ctx->chain_id);
     uint64_t  highest_finalized_slot = 0;
     bytes32_t highest_finalized_root = {0};
 
@@ -354,11 +354,12 @@ static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
     if (highest_finalized_slot) {
       // Map the finalized header to the period whose next sync committee these updates would
       // teach us about; matches the period that update_light_client_update() will persist.
-      uint32_t target_period = (uint32_t) period_for_slot(highest_finalized_slot, spec) + 1;
-      if (wsp_exceeded(spec, highest_known, target_period)) {
-        c4_status_t wsp_status = c4_verify_checkpointz_root(ctx, highest_finalized_slot, highest_finalized_root);
-        if (wsp_status != C4_SUCCESS) return wsp_status; // PENDING re-enters cleanly; ERROR is already recorded on ctx->state
-      }
+      // Groth16 on BN254 is not a second factor, so every update is anchored, not only when
+      // `wsp_exceeded(spec, highest_known, target_period)` (`target_period` is
+      // `period_for_slot(highest_finalized_slot) + 1`). Restore that gate once sync proofs
+      // are SP1 compressed proofs. `highest_known` is `cached_highest_period(ctx->chain_id)`.
+      c4_status_t wsp_status = c4_verify_checkpointz_root(ctx, highest_finalized_slot, highest_finalized_root);
+      if (wsp_status != C4_SUCCESS) return wsp_status; // PENDING re-enters cleanly; ERROR is already recorded on ctx->state
     }
   }
 #else
@@ -419,8 +420,11 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   }
   else {
 #ifdef USE_CHECKPOINTZ
-    uint32_t highest_known = cached_highest_period(ctx->chain_id);
-    if (wsp_exceeded(spec, highest_known, period)) {
+    // Groth16 on BN254 is not a second factor, so the anchor runs for every ZK sync,
+    // not only when `wsp_exceeded(spec, cached_highest_period(ctx->chain_id), period)`.
+    // Restore that gate once sync proofs are SP1 compressed proofs. Witness signatures
+    // above stay the anchor for that path; this branch has none.
+    {
       ssz_ob_t checkpoint = ssz_get(&ctx->sync_data, "checkpoint");
 
       // CheckpointProof variant: bootstrap-derived anchor with full pubkeys-cross-check.
@@ -455,8 +459,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
       }
     }
 #else
-    if (wsp_exceeded(spec, cached_highest_period(ctx->chain_id), period))
-      log_warn("ZK sync data crosses the Weak Subjectivity Period but USE_CHECKPOINTZ is disabled -- anchor cannot be verified");
+    log_warn("ZK sync data requires a checkpointz anchor but USE_CHECKPOINTZ is disabled -- anchor cannot be verified");
 #endif
   }
 
@@ -501,8 +504,13 @@ static c4_status_t update_from_sync_data(verify_ctx_t* ctx) {
   log_debug("c4_update_from_sync_data: %s", (char*) ctx->sync_data.def->name);
   if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_LC_SYNC_DATA) == 0)
     return update_from_lc_sync_data(ctx);
-  else if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_ZK_SYNC_DATA) == 0)
+  else if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_ZK_SYNC_DATA) == 0) {
+    // A prover-supplied Groth16 sync proof is accepted only when the caller opted in.
+    // Otherwise a malicious prover can deliver one after the host set zk_proof to false.
+    if ((ctx->flags & VERIFY_FLAG_ACCEPT_ZK_PROOF) == 0)
+      RETURN_VERIFY_ERROR_STATUS(ctx, "zk_proof rejected: verifier did not allow zk sync data");
     return update_from_zk_sync_data(ctx);
+  }
   else
     RETURN_VERIFY_ERROR_STATUS(ctx, "unknown sync_data type!");
 }

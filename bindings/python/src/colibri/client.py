@@ -89,7 +89,8 @@ class Colibri:
             include_code: Whether to include code in proofs
             use_accesslist: Whether to use eth_createAccessList (default True). Set False
                 to opt into the legacy debug_traceCall path (C4_PROVER_FLAG_USE_DEBUG_TRACE).
-            zk_proof: Whether to request ZK sync proofs from remote provers
+            zk_proof: Whether to request ZK sync proofs from remote provers.
+                Also sets VERIFY_FLAG_ACCEPT_ZK_PROOF (bit 1<<12) so the verifier accepts ZKSyncData.
             privacy_mode: PAP mode (PrivacyMode.NONE or PrivacyMode.BASIC). Default NONE.
             checkpoint_witness_keys: Optional hex-encoded witness signer keys (0x-prefixed)
             skip_wsp_check: If True, set VERIFY_FLAG_SKIP_WSP_CHECK (bit 1<<7) and skip the
@@ -203,7 +204,7 @@ class Colibri:
         raise HTTPError(f"no RPC configured for chain_id {want}")
 
     def _get_verify_flags(self) -> int:
-        """Return verify flags for C API (e.g. VERIFY_FLAG_PAP = 2, VERIFY_FLAG_OBLIVIOUS = 64, VERIFY_FLAG_SKIP_WSP_CHECK = 128)."""
+        """Return verify flags for C API (e.g. VERIFY_FLAG_PAP = 2, VERIFY_FLAG_OBLIVIOUS = 64, VERIFY_FLAG_SKIP_WSP_CHECK = 128, VERIFY_FLAG_ACCEPT_ZK_PROOF = 4096)."""
         pap = self.privacy_mode == PrivacyMode.BASIC or bool(self.oblivious_nodes)
         flags = 2 if pap else 0
         if self.oblivious_nodes:
@@ -212,6 +213,8 @@ class Colibri:
             flags |= 1 << 7
         if self.logs_completeness:
             flags |= 1 << 9
+        if self.zk_proof:
+            flags |= 1 << 12
         return flags
 
     def _get_min_latest_block_ts(self) -> int:

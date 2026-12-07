@@ -186,12 +186,14 @@ class Colibri {
   /// Returns verify flags derived from [privacyMode], [obliviousNodes] and [skipWspCheck].
   /// PAP is enabled when [privacyMode] is basic or [obliviousNodes] is set (oblivious requires PAP).
   /// [skipWspCheck] adds `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`).
+  /// [zkProof] adds `VERIFY_FLAG_ACCEPT_ZK_PROOF` (bit `1 << 12`).
   int _getVerifyFlags() {
     final pap = privacyMode == PrivacyMode.basic || obliviousNodes.isNotEmpty;
     return (pap ? 2 : 0)
         | (obliviousNodes.isNotEmpty ? (1 << 6) : 0)
         | (skipWspCheck ? (1 << 7) : 0)
-        | (logsCompleteness ? (1 << 9) : 0);
+        | (logsCompleteness ? (1 << 9) : 0)
+        | (zkProof ? (1 << 12) : 0);
   }
 
   /// Computes the lower bound for `block.timestamp` accepted on `"latest"`

@@ -607,9 +607,20 @@ c4_status_t c4_get_syncdata_proof(prover_ctx_t* ctx, syncdata_state_t* sync_data
   // nothing to be done - no data to be added.
   if (ctx->flags & C4_PROVER_FLAG_HYBRID) return C4_SUCCESS; // no need to handle this for hybrid mode.
   if ((ctx->flags & C4_PROVER_FLAG_INCLUDE_SYNC) == 0 && !(ctx->flags & C4_PROVER_FLAG_ZK_PROOF)) return C4_SUCCESS;
-  if (ctx->flags & C4_PROVER_FLAG_ZK_PROOF && (ctx->flags & C4_PROVER_FLAG_CHAIN_STORE) == 0) return C4_SUCCESS;
-  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && ((sync_data->newest_period == 0 && sync_data->checkpoint_period == 0) ||
-                                                 (sync_data->newest_period && sync_data->newest_period < sync_data->required_period))) {
+  // Groth16 on BN254 is not a second factor. Existing clients checkpointz-check a sync
+  // proof only when `c4_eth_wsp_exceeded` is true, so a shorter gap is served as light
+  // client updates (BLS) instead. A long gap without the chain store still cannot build
+  // a ZK proof and keeps the previous result: no sync section.
+  bool want_zk = false;
+  if (ctx->flags & C4_PROVER_FLAG_ZK_PROOF) {
+    const chain_spec_t* spec = c4_eth_get_chain_spec(ctx->chain_id);
+    if (sync_data->newest_period == 0 && sync_data->checkpoint_period == 0)
+      want_zk = c4_eth_wsp_exceeded(spec, 0, sync_data->required_period);
+    else if (sync_data->newest_period && sync_data->newest_period < sync_data->required_period)
+      want_zk = c4_eth_wsp_exceeded(spec, sync_data->newest_period, sync_data->required_period);
+  }
+  if (want_zk) {
+    if ((ctx->flags & C4_PROVER_FLAG_CHAIN_STORE) == 0) return C4_SUCCESS;
     // we need a zk_proof (if available) for the required period. Always `ZKSyncDataV6`
     // (union index 2, 356-byte Groth16). The builder layout AND the union selector
     // are derived from this def, so it must match the read def used in
@@ -656,6 +667,10 @@ c4_status_t c4_get_syncdata_proof(prover_ctx_t* ctx, syncdata_state_t* sync_data
     safe_free(zk_proof.signatures.data);
     return C4_SUCCESS;
   }
+  // Empty client inside the WSP: no stored committee to attach light-client updates to,
+  // and existing clients would not checkpointz-check a Groth16 proof for this gap.
+  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && sync_data->newest_period == 0 && sync_data->checkpoint_period == 0)
+    return C4_SUCCESS;
   if (sync_data->checkpoint_period == 0 && sync_data->required_period <= lcu_fetch_start(sync_data)) return C4_SUCCESS;
 
   builder->def            = eth_ssz_verification_type(ETH_SSZ_VERIFY_LC_SYNCDATA);
@@ -675,16 +690,14 @@ c4_status_t c4_get_syncdata_proof(prover_ctx_t* ctx, syncdata_state_t* sync_data
     // anchored LightClientBootstrap so the verifier can cross-check the chain-of-trust
     // pubkeys (LCU chain tail) against the bootstrap's currentSyncCommittee.
     //
-    // Note: the chain spec is dereferenced inside the `if (chain && ...)` guard, not
-    // before, so a missing spec (unsupported chain) skips the WSP path cleanly.
+    // Note: `c4_eth_wsp_exceeded` returns false for a NULL spec, so the chain spec is
+    // not dereferenced before that check and a missing spec (unsupported chain) skips
+    // the WSP path cleanly.
     const chain_spec_t* chain = c4_eth_get_chain_spec(ctx->chain_id);
     uint64_t            start = lcu_fetch_start(sync_data);
-    if (chain && sync_data->required_period > start) {
-      uint64_t epoch_gap = ((uint64_t) (sync_data->required_period - start)) << chain->epochs_per_period_bits;
-      if (epoch_gap > chain->weak_subjectivity_epochs) {
-        TRY_ASYNC(fetch_finalized_checkpoint_proof(ctx, &cp_ob));
-        bootstrap = cp_ob;
-      }
+    if (c4_eth_wsp_exceeded(chain, start, sync_data->required_period)) {
+      TRY_ASYNC(fetch_finalized_checkpoint_proof(ctx, &cp_ob));
+      bootstrap = cp_ob;
     }
   }
 
@@ -768,6 +781,10 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
         uint64_t fin_period = (uint64_t) (fin.slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits));
         if (fin_period > sync_data->required_period) sync_data->required_period = fin_period;
 
+        // A gap inside the WSP is not checkpointz-checked by existing clients. There is
+        // no stored committee to attach light-client updates to, so deliver nothing.
+        if (!c4_eth_wsp_exceeded(chain, 0, sync_data->required_period)) return C4_SUCCESS;
+
         // we only fetch them so we safe time in case we download the proof files later.
         c4_status_t status          = c4_fetch_zk_proof_data(ctx, &zk_proof, sync_data->required_period);
         sync_data->post_sync_period = sync_data->required_period;
@@ -816,9 +833,8 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
   // extends all the way to the canonical anchor; the actual block validation
   // remains independent (via historical_summaries Merkle proofs against a recent
   // state). This is a no-op in the common case where the gap is within the WSP.
-  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && sync_data->required_period) {
-    uint64_t epoch_gap = (((uint64_t) sync_data->required_period) - (uint64_t) sync_data->newest_period) << chain->epochs_per_period_bits;
-    if (sync_data->newest_period && sync_data->required_period > sync_data->newest_period && epoch_gap > chain->weak_subjectivity_epochs) {
+  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && sync_data->newest_period &&
+      c4_eth_wsp_exceeded(chain, sync_data->newest_period, sync_data->required_period)) {
       eth_block_t fin = {0};
       TRY_ASYNC(c4_beacon_get_block_for_eth(ctx, json_parse("\"finalized\""), &fin));
       uint32_t current_period = (uint32_t) (fin.slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits));
@@ -826,7 +842,6 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
         sync_data->required_period  = (uint64_t) current_period;
         sync_data->post_sync_period = sync_data->required_period;
       }
-    }
   }
 
   if (sync_data->required_period > sync_data->post_sync_period)
@@ -836,11 +851,15 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
   // block period otherwise). Gap fallback uses `lcu_start_period` when the
   // target is older than `newest_period`.
   uint64_t lcu_start = lcu_fetch_start(sync_data);
-  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && (ctx->flags & C4_PROVER_FLAG_CHAIN_STORE) &&
-      sync_data->newest_period && sync_data->newest_period < sync_data->required_period)
+  bool     behind    = sync_data->newest_period && sync_data->newest_period < sync_data->required_period;
+  bool     exceeds   = behind && c4_eth_wsp_exceeded(chain, sync_data->newest_period, sync_data->required_period);
+  if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && (ctx->flags & C4_PROVER_FLAG_CHAIN_STORE) && exceeds)
     return c4_fetch_zk_proof_data(ctx, &zk_proof, sync_data->required_period);
-  else if ((ctx->flags & C4_PROVER_FLAG_INCLUDE_SYNC) && sync_data->newest_period &&
-           sync_data->required_period > lcu_start)
+  // A ZK request inside the WSP still needs the light-client updates prefetched, even
+  // when INCLUDE_SYNC is unset: that is the sync section `c4_get_syncdata_proof` emits.
+  else if (((ctx->flags & C4_PROVER_FLAG_INCLUDE_SYNC) ||
+            ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && behind && !exceeds)) &&
+           sync_data->newest_period && sync_data->required_period > lcu_start)
     return fetch_updates_data(ctx, sync_data, NULL);
   return C4_SUCCESS;
 }

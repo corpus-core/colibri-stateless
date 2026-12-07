@@ -222,7 +222,8 @@ class Colibri(
         return (if (pap) 2L else 0L) or
                 (if (obliviousNodes.isNotEmpty()) (1L shl 6) else 0L) or
                 (if (skipWspCheck) (1L shl 7) else 0L) or
-                (if (logsCompleteness) (1L shl 9) else 0L)
+                (if (logsCompleteness) (1L shl 9) else 0L) or
+                (if (zkProof) (1L shl 12) else 0L)
     }
 
     /**

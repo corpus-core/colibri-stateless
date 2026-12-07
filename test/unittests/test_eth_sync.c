@@ -25,6 +25,7 @@
 #include "bytes.h"
 #include "c4_assert.h"
 #include "eth_prover.h"
+#include "historic_proof.h"
 #include "prover.h"
 #include "ssz.h"
 #include "state.h"
@@ -165,11 +166,117 @@ void test_proof_sync_pending_client_update_does_not_duplicate_null_url(void) {
   c4_prover_free(ctx);
 }
 
+void test_wsp_exceeded_boundary(void) {
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(NULL, 0, 100));
+
+  chain_spec_t spec                 = {0};
+  spec.epochs_per_period_bits       = 0;
+  spec.weak_subjectivity_epochs     = 3682;
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 10, 10));
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 11, 10));
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 0, 3682));
+  TEST_ASSERT_TRUE(c4_eth_wsp_exceeded(&spec, 0, 3683));
+
+  const chain_spec_t* mainnet = c4_eth_get_chain_spec(C4_CHAIN_MAINNET);
+  TEST_ASSERT_NOT_NULL(mainnet);
+  TEST_ASSERT_EQUAL_INT(8, mainnet->epochs_per_period_bits);
+  // One period is 256 epochs, inside the 3682-epoch WSP. 14 periods (3584) are still
+  // inside; 15 periods (3840) cross it. 3682 itself is not a multiple of 256.
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(mainnet, 100, 101));
+  TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(mainnet, 100, 114));
+  TEST_ASSERT_TRUE(c4_eth_wsp_exceeded(mainnet, 100, 115));
+}
+
+// `update_from_zk_sync_data` stores period `(slot >> 13) + 1` on mainnet.
+static ssz_ob_t build_zero_zk_sync(uint64_t slot) {
+  ssz_builder_t b = ssz_builder_for_type(ETH_SSZ_VERIFY_ZK_SYNCDATA);
+  ssz_add_bytes(&b, "vk_hash", NULL_BYTES);
+  ssz_add_bytes(&b, "proof", NULL_BYTES);
+  ssz_add_bytes(&b, "header", NULL_BYTES);
+  ssz_add_bytes(&b, "pubkeys", NULL_BYTES);
+  ssz_add_bytes(&b, "checkpoint", NULL_BYTES);
+  ssz_add_bytes(&b, "signatures", NULL_BYTES);
+  ssz_ob_t ob  = ssz_builder_to_bytes(&b);
+  uint32_t off = 32 + 356; // vk_hash + proof; BeaconBlockHeader.slot is the first 8 bytes
+  TEST_ASSERT_TRUE_MESSAGE(ob.bytes.len >= off + 8, "zk sync encoding shorter than the header slot");
+  for (int i = 0; i < 8; i++) ob.bytes.data[off + i] = (uint8_t) ((slot >> (8 * i)) & 0xff);
+  return ob;
+}
+
+void test_zk_sync_rejected_without_accept_flag(void) {
+  ssz_ob_t     sync = build_zero_zk_sync(0);
+  verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync};
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, c4_update_from_sync_data(&ctx));
+  TEST_ASSERT_NOT_NULL(ctx.state.error);
+  TEST_ASSERT_NOT_NULL(strstr(ctx.state.error, "zk_proof rejected"));
+  c4_state_free(&ctx.state);
+  safe_free(sync.bytes.data);
+}
+
+void test_zk_sync_allowed_when_period_already_known(void) {
+  uint32_t period = 900001;
+  uint64_t slot   = ((uint64_t) (period - 1)) << 13;
+  seed_dummy_sync_period(period);
+  ssz_ob_t     sync = build_zero_zk_sync(slot);
+  verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync, .flags = VERIFY_FLAG_ACCEPT_ZK_PROOF};
+  c4_status_t  st   = c4_update_from_sync_data(&ctx);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(C4_SUCCESS, st, ctx.state.error ? ctx.state.error : "zk sync was not accepted");
+  c4_state_free(&ctx.state);
+  safe_free(sync.bytes.data);
+}
+
+void test_short_zk_requests_checkpointz_anchor(void) {
+  // Stored period is (slot >> 13) + 1 = 2. 512 epochs is inside the mainnet WSP,
+  // so a restored wsp_exceeded gate would skip checkpointz and fail the Groth16 check.
+  uint64_t     slot = (uint64_t) 1 << 13;
+  ssz_ob_t     sync = build_zero_zk_sync(slot);
+  verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync, .flags = VERIFY_FLAG_ACCEPT_ZK_PROOF};
+  c4_status_t  st   = c4_update_from_sync_data(&ctx);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(C4_PENDING, st, ctx.state.error ? ctx.state.error : "expected checkpointz anchor");
+  bool found = false;
+  for (data_request_t* r = ctx.state.requests; r; r = r->next)
+    if (r->url && strstr(r->url, "eth/v1/beacon/blocks/")) found = true;
+  TEST_ASSERT_TRUE_MESSAGE(found, "short ZK sync did not anchor the header");
+  c4_state_free(&ctx.state);
+  safe_free(sync.bytes.data);
+}
+
+static void assert_prover_sync_variant(uint64_t newest, uint64_t required, const char* expect_name) {
+  prover_ctx_t* ctx = c4_prover_create("eth_blockNumber", "[]", C4_CHAIN_MAINNET,
+                                       C4_PROVER_FLAG_ZK_PROOF | C4_PROVER_FLAG_CHAIN_STORE);
+  TEST_ASSERT_NOT_NULL(ctx);
+  syncdata_state_t sync = {.newest_period = newest, .required_period = required};
+  ssz_builder_t    b    = {0};
+  c4_status_t      st   = c4_get_syncdata_proof(ctx, &sync, &b);
+  if (expect_name) {
+    TEST_ASSERT_NOT_NULL_MESSAGE(b.def, ctx->state.error ? ctx->state.error : "missing sync section");
+    TEST_ASSERT_EQUAL_STRING(expect_name, b.def->name);
+  }
+  else {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(C4_SUCCESS, st, ctx->state.error ? ctx->state.error : "empty client should not sync");
+    TEST_ASSERT_NULL(b.def);
+  }
+  buffer_free(&b.fixed);
+  buffer_free(&b.dynamic);
+  c4_prover_free(ctx);
+}
+
+void test_prover_zk_only_beyond_wsp(void) {
+  assert_prover_sync_variant(1000, 1001, ETH_SSZ_NAME_LC_SYNC_DATA);
+  assert_prover_sync_variant(1000, 1015, ETH_SSZ_NAME_ZK_SYNC_DATA);
+  assert_prover_sync_variant(0, 10, NULL);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_sync);
   RUN_TEST(test_get_validators_pending_client_update_does_not_duplicate_null_url);
   RUN_TEST(test_get_validators_pending_bootstrap_does_not_duplicate_null_url);
   RUN_TEST(test_proof_sync_pending_client_update_does_not_duplicate_null_url);
+  RUN_TEST(test_wsp_exceeded_boundary);
+  RUN_TEST(test_zk_sync_rejected_without_accept_flag);
+  RUN_TEST(test_zk_sync_allowed_when_period_already_known);
+  RUN_TEST(test_short_zk_requests_checkpointz_anchor);
+  RUN_TEST(test_prover_zk_only_beyond_wsp);
   return UNITY_END();
 }

@@ -126,6 +126,10 @@ const c4_status_t c4_get_validators(verify_ctx_t* ctx, uint32_t period, c4_sync_
  * When the resulting sync gap exceeds the Weak Subjectivity Period (WSP), the function will
  * additionally anchor the finalized header against a `checkpointz` endpoint, unless
  * `VERIFY_FLAG_SKIP_WSP_CHECK` is set on the context or `USE_CHECKPOINTZ` is disabled.
+ * While sync proofs are Groth16, that anchor runs for every applied light-client or ZK
+ * update, not only past the WSP. The WSP gate (`c4_eth_wsp_exceeded`) returns once sync
+ * proofs are SP1 compressed proofs. `ZKSyncData` is rejected unless
+ * `VERIFY_FLAG_ACCEPT_ZK_PROOF` is set.
  *
  * The sync committee state is the one of `c4_get_l1_chain_id_for_l2(ctx->chain_id)`: for an
  * L2 that settles on L1 (EEZ) all periods, the chain state and all requests issued here use

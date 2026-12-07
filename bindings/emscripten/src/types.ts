@@ -179,7 +179,7 @@ export interface Config extends ChainConfig {
     use_accesslist?: boolean;
     /** Pragmatic Adaptive Privacy mode. Default "none". "basic" sets verify flag for PAP. */
     privacy_mode?: PrivacyMode;
-    zk_proof?: boolean;
+    zk_proof?: boolean; // also sets VERIFY_FLAG_ACCEPT_ZK_PROOF (1 << 12) so the verifier accepts ZKSyncData
     /**
      * If true, `eth_getLogs` requests produce and require a completeness proof over the
      * requested block range: the proof guarantees that no matching log was omitted.

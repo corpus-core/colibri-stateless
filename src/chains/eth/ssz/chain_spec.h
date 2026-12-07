@@ -134,6 +134,25 @@ bool                c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork)
 const chain_spec_t* c4_eth_get_chain_spec(chain_id_t id);
 
 /**
+ * Reports whether the sync-period gap from `from_period` to `to_period` is
+ * strictly longer than the chain's Weak Subjectivity Period.
+ *
+ * The gap is measured in epochs: `(to_period - from_period) << epochs_per_period_bits`.
+ * Equality with `weak_subjectivity_epochs` is not exceeded. A NULL `spec`, or
+ * `to_period <= from_period`, is not exceeded.
+ *
+ * Existing clients anchor prover-supplied sync data against checkpointz only when
+ * this is true. A period difference of one (256 epochs on mainnet) is inside the
+ * period (`weak_subjectivity_epochs` is 3682).
+ *
+ * @param spec chain spec supplying `epochs_per_period_bits` and `weak_subjectivity_epochs`
+ * @param from_period newest sync period the client already trusts
+ * @param to_period sync period the update would install
+ * @return true when the epoch gap is greater than `weak_subjectivity_epochs`
+ */
+bool c4_eth_wsp_exceeded(const chain_spec_t* spec, uint64_t from_period, uint64_t to_period);
+
+/**
  * Computes `hash_tree_root(ForkData(fork_version, genesis_validators_root))`
  * for `fork` on `spec`. Shared by domain calculation and `compute_fork_digest`.
  *
