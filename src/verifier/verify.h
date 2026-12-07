@@ -97,6 +97,7 @@ typedef enum {
   VERIFY_FLAG_LOGS_COMPLETENESS    = 1 << 9,  // if set, eth_getLogs requires a completeness proof: a plain logs proof is rejected because completeness was requested by the caller.
   VERIFY_FLAG_PERSIST_HEADER_CACHE = 1 << 10, // if set, `c4_rpc_execute` reloads the in-process EL header cache and header tags from storage at the start of the request and writes them back on context free (same pair the CLI uses). Intended for tests so prover `last_block_hash` and hybrid cache hits are reproducible from a storage snapshot. Not needed in production.
   VERIFY_FLAG_INNER_BLOCK          = 1 << 11, // internal transient flag: set by `c4_verify_block` while a block proof is on the stack. A nested call (eip2935, an L1 block inside an L2 proof) then leaves the `"finalized"` requirement on the outer block. Cleared before `c4_verify_block` returns, including on `C4_PENDING`. Not intended to be set by hosts; `c4_verify_init` strips it.
+  VERIFY_FLAG_ACCEPT_ZK_PROOF      = 1 << 12, // if set, prover-supplied `ZKSyncData` may be verified and applied. Without this flag a ZK sync section is rejected before Groth16 verification. Set it only together with the request for a ZK sync proof (`C4_PROVER_FLAG_ZK_PROOF`). A malicious prover can otherwise deliver a forged Groth16 sync proof after the host disabled `zk_proof`.
 } verify_flag_t;
 
 /**

@@ -221,6 +221,12 @@ const chain_spec_t* c4_eth_get_chain_spec(chain_id_t id) {
   return NULL;
 }
 
+bool c4_eth_wsp_exceeded(const chain_spec_t* spec, uint64_t from_period, uint64_t to_period) {
+  if (!spec || to_period <= from_period) return false;
+  uint64_t epoch_diff = (to_period - from_period) << spec->epochs_per_period_bits;
+  return epoch_diff > spec->weak_subjectivity_epochs;
+}
+
 // Generic `fork_version_func_t` used for chains registered through
 // `c4_eth_register_chain`. Reads the 4-byte version straight out of the
 // chain's `fork_versions` table. Built-in chains keep their dedicated

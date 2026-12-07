@@ -346,6 +346,9 @@ public class Colibri {
         if logsCompleteness {
             flags |= 1 << 9
         }
+        if zkProof {
+            flags |= 1 << 12
+        }
         return flags
     }
 

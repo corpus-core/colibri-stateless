@@ -118,6 +118,9 @@ impl ColibriConfig {
         if self.logs_completeness {
             flags |= 1 << 9;
         }
+        if self.zk_proof {
+            flags |= 1 << 12;
+        }
         flags
     }
 

@@ -498,6 +498,8 @@ static c4_status_t rpc_handle_verifying(c4_rpc_ctx_t* ctx);
 
 static c4_status_t rpc_start_verifier(c4_rpc_ctx_t* ctx, bytes_t proof) {
   verify_flags_t vf = ctx->verify_flags;
+  if (ctx->prover_flags & C4_PROVER_FLAG_ZK_PROOF)
+    vf |= VERIFY_FLAG_ACCEPT_ZK_PROOF;
   if (ctx->prover_mode == C4_PROVER_MODE_REMOTE || ctx->prover_mode == C4_PROVER_MODE_PROXY || ctx->prover_mode == C4_PROVER_MODE_HYBRID ||
       ctx->prover_mode == C4_PROVER_MODE_LIGHT_CLIENT)
     vf |= VERIFY_FLAG_REMOTE_PROVER;
