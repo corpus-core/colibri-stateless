@@ -835,13 +835,13 @@ static c4_status_t update_syncdata_state(prover_ctx_t* ctx, syncdata_state_t* sy
   // state). This is a no-op in the common case where the gap is within the WSP.
   if ((ctx->flags & C4_PROVER_FLAG_ZK_PROOF) && sync_data->newest_period &&
       c4_eth_wsp_exceeded(chain, sync_data->newest_period, sync_data->required_period)) {
-      eth_block_t fin = {0};
-      TRY_ASYNC(c4_beacon_get_block_for_eth(ctx, json_parse("\"finalized\""), &fin));
-      uint32_t current_period = (uint32_t) (fin.slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits));
-      if ((uint64_t) current_period > sync_data->required_period) {
-        sync_data->required_period  = (uint64_t) current_period;
-        sync_data->post_sync_period = sync_data->required_period;
-      }
+    eth_block_t fin = {0};
+    TRY_ASYNC(c4_beacon_get_block_for_eth(ctx, json_parse("\"finalized\""), &fin));
+    uint32_t current_period = (uint32_t) (fin.slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits));
+    if ((uint64_t) current_period > sync_data->required_period) {
+      sync_data->required_period  = (uint64_t) current_period;
+      sync_data->post_sync_period = sync_data->required_period;
+    }
   }
 
   if (sync_data->required_period > sync_data->post_sync_period)

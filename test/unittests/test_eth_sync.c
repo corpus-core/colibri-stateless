@@ -169,9 +169,9 @@ void test_proof_sync_pending_client_update_does_not_duplicate_null_url(void) {
 void test_wsp_exceeded_boundary(void) {
   TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(NULL, 0, 100));
 
-  chain_spec_t spec                 = {0};
-  spec.epochs_per_period_bits       = 0;
-  spec.weak_subjectivity_epochs     = 3682;
+  chain_spec_t spec             = {0};
+  spec.epochs_per_period_bits   = 0;
+  spec.weak_subjectivity_epochs = 3682;
   TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 10, 10));
   TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 11, 10));
   TEST_ASSERT_FALSE(c4_eth_wsp_exceeded(&spec, 0, 3682));
