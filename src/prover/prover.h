@@ -135,6 +135,7 @@ typedef struct cache_entry {
   uint64_t            timestamp;         ///< TTL: relative ms until global promotion, or absolute expiry in global cache; `0` = local-only or invalidated
   cache_free_cb       free;              ///< Frees `value` when the entry is evicted
   uint32_t            use_counter;       ///< References from local copies of a global entry
+  uint64_t            last_used;         ///< Global cache only: value of the cache access counter when the entry was added or last hit (higher = more recent); drives least-recently-used eviction
   struct cache_entry* next;              ///< Next entry in the per-context linked list
   bool                from_global_cache; ///< True if this local entry mirrors a global cache hit
 } cache_entry_t;
@@ -259,10 +260,25 @@ void c4_prover_cache_set(prover_ctx_t* ctx, bytes32_t key, void* value, uint32_t
 /**
  * Evicts expired or oversized entries from the global cache.
  *
+ * Expired and invalidated entries are removed first. If the remaining entries still
+ * exceed the size cap, the least recently used entries are evicted until the cache
+ * is 10% below the cap, so a full cache does not run a cleanup on every insert.
+ * Entries referenced by a running request (`use_counter > 0`) are never removed.
+ *
  * @param now current time in milliseconds (same clock as `current_ms`)
  * @param extra_size reserve this many bytes before enforcing the size cap
  */
 void c4_prover_cache_cleanup(uint64_t now, uint64_t extra_size);
+
+/**
+ * Sets the maximum total payload size of the global prover cache (default: 100 MB).
+ *
+ * A smaller value takes effect with the next insert or cleanup; nothing is evicted here.
+ * Must be called from the event-loop thread, like all global cache functions.
+ *
+ * @param max_size size cap in bytes
+ */
+void c4_prover_cache_set_max_size(uint64_t max_size);
 
 /**
  * Marks a global cache entry as invalid (immediate expiry).

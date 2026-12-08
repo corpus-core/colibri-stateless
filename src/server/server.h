@@ -106,6 +106,7 @@ typedef struct {
   char*          memcached_host;
   int            memcached_port;
   int            memcached_pool;
+  int            prover_cache_mb; // max size of the global prover cache in MB
   int            port;
   int            loglevel;
   int            req_timeout;

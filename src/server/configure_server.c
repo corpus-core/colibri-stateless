@@ -5,6 +5,7 @@
 #include "chains.h"
 #include "configure.h"
 #include "logger.h"
+#include "prover.h"
 #include "server.h"
 #include "server_handlers.h"
 #include "tracing.h"
@@ -23,6 +24,7 @@ http_server_t http_server = {
     .memcached_host    = "", // Empty by default - memcached is optional
     .memcached_port    = 11211,
     .memcached_pool    = 50,
+    .prover_cache_mb   = 100,
     .loglevel          = LOG_WARN,
     .req_timeout       = 120,
     .chain_id          = 1,
@@ -114,6 +116,7 @@ static void config() {
   conf_string(&http_server.memcached_host, "MEMCACHED_HOST", "memcached_host", 'm', "hostnane of the memcached server");
   conf_int(&http_server.memcached_port, "MEMCACHED_PORT", "memcached_port", 'P', "port of the memcached server", 1, 65535);
   conf_int(&http_server.memcached_pool, "MEMCACHED_POOL", "memcached_pool", 'S', "pool size of the memcached server", 1, 100);
+  conf_int(&http_server.prover_cache_mb, "PROVER_CACHE_MB", "prover_cache_mb", 0, "max size of the in-memory prover cache (beacon blocks, tries) in MB", 1, 65536);
 
   c4_configure_add_section("Keys");
   conf_key(http_server.witness_key, "WITNESS_KEY", "witness_key", 'w', "hexcode or path to a private key used as signer for the witness");
@@ -185,6 +188,9 @@ static void apply_config() {
                     http_server.tracing_url,
                     http_server.tracing_service_name,
                     (double) http_server.tracing_sample_percent / 100.0);
+#ifdef PROVER_CACHE
+  c4_prover_cache_set_max_size((uint64_t) http_server.prover_cache_mb * 1024 * 1024);
+#endif
 }
 
 bool c4_configure(int argc, char* argv[]) {
