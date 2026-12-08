@@ -938,7 +938,7 @@ static void mc_release_connection(mc_conn_t* connection) {
     }
   }
   else {
-    log_debug("mc_release_connection called on connection 0x%lx already released or never used?", (uint64_t) (uintptr_t) connection);
+    log_debug_full("mc_release_connection called on connection 0x%lx already released or never used?", (uint64_t) (uintptr_t) connection);
     // Still clear data just in case
     connection->data = NULL;
   }

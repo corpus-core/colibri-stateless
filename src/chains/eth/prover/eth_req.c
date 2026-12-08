@@ -406,7 +406,7 @@ c4_status_t eth_create_access_list(prover_ctx_t* ctx, json_t tx, json_t* trace, 
                                     12, trace, &req),
                     buffer_free(&buf);
                     buffer_free(&merged_overrides_buf));
-  log_debug("access list: %j", trace);
+  log_debug_full("access list: %j", trace);
   if (req && !req->validated) {
     CHECK_JSON(*trace, JSON_ACCESS_LIST_FIELDS, "Invalid results for access list: ");
     req->validated = true;
@@ -518,7 +518,7 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
       }
 
       if (error.type == JSON_TYPE_OBJECT) {
-        json_t code = json_get(error, "code");
+        json_t code    = json_get(error, "code");
         json_t message = json_get(error, "message");
         if (code.len == 6 && strncmp(code.start, "-32602", 6) == 0)
           RETRY_REQUEST(data_request);
@@ -564,7 +564,7 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
     }
     else if (data_request->error && is_state_lag_error(data_request->error, strlen(data_request->error)) &&
              c4_state_retry_after(data_request, ETH_STATE_LAG_RETRY_DELAY_MS << data_request->retry_count, ETH_STATE_LAG_MAX_RETRIES))
-      return C4_PENDING; // the node(s) have not imported the requested block yet - wait and retry
+      return C4_PENDING;                                                                                                         // the node(s) have not imported the requested block yet - wait and retry
     else if (data_request->error && strcmp(data_request->error, "JSON-RPC result is null") == 0 && is_nullable_method(method)) { // classify layer retried on a lagging node but all retries returned null - accept as valid
       *result = json_parse("null");
       return C4_SUCCESS;

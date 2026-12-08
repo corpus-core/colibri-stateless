@@ -247,7 +247,7 @@ static size_t sse_write_callback(char* ptr, size_t size, size_t nmemb, void* use
   beacon_watcher_state_t* state      = (beacon_watcher_state_t*) userdata;
   size_t                  total_size = size * nmemb;
 
-  log_debug("Beacon watcher received %d bytes", (int) total_size);
+  log_debug_full("Beacon watcher received %d bytes", (int) total_size);
 
   // Guard against writes after stop
   if (!state || !state->is_running) {
@@ -623,7 +623,7 @@ static void start_beacon_watch() {
   // Start the inactivity timer ONLY after successfully adding the handle
   uv_timer_start(&watcher_state.inactivity_timer, (uv_timer_cb) on_inactivity_timeout, INACTIVITY_TIMEOUT_MS, 0);
 
-  log_debug("Beacon watcher connection initiated and added to multi handle.");
+  log_debug_full("Beacon watcher connection initiated and added to multi handle.");
 }
 
 // --- Test helpers ---

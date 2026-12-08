@@ -166,7 +166,7 @@ static void c4_head_handle_curl_events() {
           // Debug log for polling result (server name + latency)
           const char* name   = head_extract_server_name(g_head_servers->urls[ctx->server_index]);
           uint64_t    elapse = current_ms() - ctx->start_ms;
-          log_debug("head poll: [%d] head=%l latency_ms=%l ( %s )", (uint32_t) ctx->server_index, block, elapse, name);
+          log_debug_full("head poll: [%d] head=%l latency_ms=%l ( %s )", (uint32_t) ctx->server_index, block, elapse, name);
         }
       }
     }

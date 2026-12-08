@@ -139,7 +139,37 @@ c4_stacksize_fn_t c4_get_stacksize_fn(void);
   do {                                                                               \
     if (c4_get_log_level() >= 5) _log_with_line("\033[33mDEBUG", fmt, ##__VA_ARGS__) \
   } while (0)
+/**
+ * Formats a one-line, colorized description of a request for log output.
+ *
+ * **Not thread-safe.** The returned pointer references a function-local
+ * `static` scratch buffer that is overwritten on every call and shared
+ * across threads. The result is only valid until the next call from any
+ * thread.
+ *
+ * Only call this from the libuv default event loop (main thread). If the
+ * server ever starts logging request info from worker threads, this must
+ * be switched to a caller-provided or thread-local buffer first.
+ *
+ * @param type    request type (used to label `(beacon)` / `(rpc)` or omit for `C4_DATA_TYPE_INTERN`)
+ * @param path    optional URL/path to include
+ * @param payload optional JSON-RPC payload; `method`, `params` and `c4` are extracted when present
+ * @return pointer to the shared static buffer with the formatted description
+ */
 char* c4_req_info(data_request_type_t type, char* path, bytes_t payload);
+
+/**
+ * Shorter, non-colorized variant of `c4_req_info()` for compact log lines.
+ *
+ * Same thread-safety constraints as `c4_req_info()`: returns a pointer
+ * into a function-local `static` scratch buffer, overwritten on the next
+ * call. Main thread / libuv default event loop only.
+ *
+ * @param type    request type (used to label `(beacon)` / `(rpc)` or omit for `C4_DATA_TYPE_INTERN`)
+ * @param path    optional URL/path to include
+ * @param payload optional JSON-RPC payload; `method` is extracted when present
+ * @return pointer to the shared static buffer with the formatted description
+ */
 char* c4_req_info_short(data_request_type_t type, char* path, bytes_t payload);
 
 #ifdef __cplusplus
