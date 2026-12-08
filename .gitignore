@@ -1,6 +1,8 @@
 .env
 .proverkey
 /eip-*.md
+/bench
+/scripts/bench
 /build
 /build/ios
 /build_ios_*
