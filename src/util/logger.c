@@ -29,6 +29,9 @@ static log_level_t       log_level    = LOG_WARN;
 static c4_stacksize_fn_t stacksize_fn = NULL;
 
 char* c4_req_info_short(data_request_type_t type, char* path, bytes_t payload) {
+  // NOTE: shared static scratch buffer - main thread only. See header for the
+  // full thread-safety contract. Must be switched to thread-local / caller-owned
+  // storage before this function is ever invoked from a worker thread.
   static uint8_t req_info_buf[1024];
   buffer_t       buf = stack_buffer(req_info_buf);
   if (type == C4_DATA_TYPE_INTERN)
@@ -44,6 +47,9 @@ char* c4_req_info_short(data_request_type_t type, char* path, bytes_t payload) {
 }
 
 char* c4_req_info(data_request_type_t type, char* path, bytes_t payload) {
+  // NOTE: shared static scratch buffer - main thread only. See header for the
+  // full thread-safety contract. Must be switched to thread-local / caller-owned
+  // storage before this function is ever invoked from a worker thread.
   static uint8_t req_info_buf[1024];
   buffer_t       buf = stack_buffer(req_info_buf);
   if (type == C4_DATA_TYPE_INTERN)

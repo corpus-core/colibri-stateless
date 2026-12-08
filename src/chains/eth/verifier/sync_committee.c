@@ -246,7 +246,7 @@ static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_
 
     if (memcmp(last_block_root, ssz_get(&signed_header, "parentRoot").bytes.data, 32))
       RETURN_VERIFY_ERROR(ctx, "invalid parent root in zkproof for header proof!");
-    log_debug("verified all %d headers", header_count);
+    log_debug_full("verified all %d headers", header_count);
   }
 
   if (signatures.def->type != SSZ_TYPE_LIST) RETURN_VERIFY_ERROR(ctx, "invalid signatures!");
@@ -259,7 +259,7 @@ static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_
     uint8_t   pub_keys[64] = {0};
     address_t address      = {0};
     bytes32_t digest       = {0};
-    log_debug("verifiy %d of %d signatures", i, signatures_len);
+    log_debug_full("verifiy %d of %d signatures", i, signatures_len);
 
     c4_eth_eip191_digest_32(checkpoint, digest);
     if (!secp256k1_recover(digest, ssz_at(signatures, i).bytes, pub_keys))
@@ -415,7 +415,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   if (chain_state.status == C4_STATE_SYNC_PERIODS) {
     for (int i = 0; i < MAX_SYNC_PERIODS; i++) {
       if (chain_state.data.periods[i] == period) {
-        log_debug("period %d already exists", period);
+        log_debug_full("period %d already exists", period);
         ctx->sync_data.def = &ssz_none;
         return C4_SUCCESS;
       }
@@ -496,7 +496,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   if (!c4_verify_zk_proof(proof, bytes(pub_inputs, 136), vk_hash.data)) RETURN_VERIFY_ERROR_STATUS(ctx, "invalid zk_proof!");
 
   if (!c4_set_sync_period(period, pub_keys.bytes, ctx->chain_id, previous_pubkeys_hash)) RETURN_VERIFY_ERROR_STATUS(ctx, "failed to store next sync committee!");
-  log_debug("zk proof verified successfully for period %d!", period);
+  log_debug_full("zk proof verified successfully for period %d!", period);
 
   // we may want to clean up the sync data, so we don't sync again.
   ctx->sync_data.def = &ssz_none;
@@ -524,7 +524,7 @@ static c4_status_t update_from_sync_data(verify_ctx_t* ctx) {
   if (c4_eth_get_chain_spec(ctx->chain_id) == NULL)
     RETURN_VERIFY_ERROR_STATUS(ctx, "sync data requires a chain spec");
 
-  log_debug("c4_update_from_sync_data: %s", (char*) ctx->sync_data.def->name);
+  log_debug_full("c4_update_from_sync_data: %s", (char*) ctx->sync_data.def->name);
   if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_LC_SYNC_DATA) == 0)
     return update_from_lc_sync_data(ctx);
   else if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_ZK_SYNC_DATA) == 0) {

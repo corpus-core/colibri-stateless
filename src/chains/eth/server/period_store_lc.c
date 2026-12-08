@@ -355,7 +355,7 @@ static void lcu_assemble_read_cb(void* user_data, file_data_t* files, int num_fi
         lcu_cache_unlink(period);
       }
       else if (files[i].error)
-        log_debug("period_store: " C4_PS_LCU_SSZ " missing for period %l (%s)", period, files[i].error);
+        log_debug_full("period_store: " C4_PS_LCU_SSZ " missing for period %l (%s)", period, files[i].error);
       ctx->missing_indices[ctx->missing_count++] = i;
     }
     else {

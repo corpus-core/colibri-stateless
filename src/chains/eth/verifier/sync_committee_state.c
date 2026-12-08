@@ -619,13 +619,13 @@ static c4_sync_validators_t get_validators_from_cache(verify_ctx_t* ctx, uint32_
 
   if (found && storage_conf.get) storage_conf.get(name, &validators);
   if (found && validators.data.len == 0) {
-    log_debug("sync cache corrupted. The data for %s is missing, so we re init the sync state", name);
+    log_debug_full("sync cache corrupted. The data for %s is missing, so we re init the sync state", name);
 
     // this is a corrupted state, we need to clear it
     clear_sync_state(ctx->chain_id);
     return (c4_sync_validators_t) {.current_period = period};
   }
-  log_debug("fetch from cache %s : %d bytes)", name, validators.data.len);
+  log_debug_full("fetch from cache %s : %d bytes)", name, validators.data.len);
   if (validators.data.len % 48 == 32)
     memcpy(previous_root, validators.data.data + validators.data.len - 32, 32);
 
@@ -633,7 +633,7 @@ static c4_sync_validators_t get_validators_from_cache(verify_ctx_t* ctx, uint32_
   // Check if validators need deserialization (only pubkeys, not including the 32-byte root)
   size_t expected_serialized_size = 512 * 48 + 32;
   if (validators.data.data && (validators.data.len == expected_serialized_size || validators.data.len == 512 * 48)) {
-    log_debug("deserializing validators (len=%d)", validators.data.len);
+    log_debug_full("deserializing validators (len=%d)", validators.data.len);
 #ifdef C4_STATIC_MEMORY
     memcpy(keys_48_buffer, validators.data.data, 512 * 48);
     bytes_t b = blst_deserialize_p1_affine(keys_48_buffer, 512, sync_buffer);
@@ -643,22 +643,22 @@ static c4_sync_validators_t get_validators_from_cache(verify_ctx_t* ctx, uint32_
 #endif
     validators.data = b;
     storage_conf.set(name, b);
-    //    log_debug("storing deserialized validators: %d bytes", b.len);
+    //    log_debug_full("storing deserialized validators: %d bytes", b.len);
   }
   else if (validators.data.data && validators.data.len == 512 * 48 + 32) {
     // Old format without deserialization - just strip the root
     validators.data.len = 512 * 48;
-    log_debug("stripping root from validators (len=%d)", validators.data.len);
+    log_debug_full("stripping root from validators (len=%d)", validators.data.len);
   }
   else
-    log_debug("found validators (len=%d)", validators.data.len);
+    log_debug_full("found validators (len=%d)", validators.data.len);
 
 #else
   // Strip the 32-byte root from validators data if present
   if (validators.data.len >= 32) {
     validators.data.len -= 32;
   }
-  log_debug("found validators (NO DESERIALIZATION) (len=%d)", validators.data.len);
+  log_debug_full("found validators (NO DESERIALIZATION) (len=%d)", validators.data.len);
 #endif
 
   if (validators.data.len == 0) validators.data.data = NULL; // just to make sure we mark it as not found, even if we are using static memory
