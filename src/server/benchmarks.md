@@ -320,7 +320,7 @@ With realistic client traffic, a single prover instance serves 340 requests/s in
 
 | Metric | Value |
 | --- | --- |
-| Capacity per prover instance (remote mode) | 340 req/s measured with realistic traffic, not yet saturated (plan 100); 8–10 req/s in the worst case (plan 7) |
+| Capacity per prover instance (remote mode) | 340 req/s measured with realistic traffic, not yet saturated (plan 200); 8–10 req/s in the worst case (plan 7) |
 | CPU | about 5 ms per request with realistic traffic; about 1.2 cores at 240 req/s and 1.7 cores at 340 req/s, with the event loop 58 % and 74 % busy |
 | RAM per instance | 140–300 MB, short peaks up to about 650 MB |
 | memcached per chain | 2–4 GB; at 4 GB no evictions in our tests |
@@ -406,7 +406,7 @@ The worst-case rows were measured with v3.1.1 in November 2026 and have not been
 - **Overload:** beyond the saturation point requests queue up, latency rises to tens of seconds and the health check eventually restarts the instance. Until load shedding is in place, the instance count should leave headroom (see Deployment).
 - **Earlier builds:** `v3.2.3-14` needed about 8 ms of CPU per request and reached 50 % event-loop load at 130 requests/s, because it rescanned the block receipts on every pass of a proof. v3.2.1 saturated at 30–35 requests/s with a p95 latency of 1.2 s, because the in-memory cache evicted its newest entries once it was full and the event loop rebuilt them for almost every request.
 
-For planning we use **100 requests/s per instance for realistic traffic** and 7 requests/s per instance for the worst case. The realistic value leaves a wide margin to the measured 340 requests/s, because the test repeats queries more often than we can guarantee for real traffic (see Load on the upstream nodes).
+For planning we use **200 requests/s per instance for realistic traffic** and 7 requests/s per instance for the worst case. At 200 requests/s the event loop was 49 % busy and p95 latency was 138 ms, which leaves a margin to the measured 340 requests/s for traffic that repeats queries less often than the test (see Load on the upstream nodes).
 
 ## Load on the upstream nodes
 
@@ -421,7 +421,7 @@ In remote mode, each client request triggers 2–4 requests to the execution and
 
 With realistic traffic most upstream requests are `eth_getProof` and `eth_createAccessList`, both triggered by `eth_call`; with block-heavy traffic, beacon blocks (`/eth/v2/beacon/blocks`), beacon headers and `eth_getBlockReceipts` dominate. The prover received about 150 KB from the nodes per client request with realistic traffic and about 390 KB with block-heavy traffic. Upstream latency stayed at 5–30 ms per request on our nodes.
 
-The memcached hit rate in the realistic test comes from the test itself: almost every `eth_call` asked for a different address at the newest block, and each new block creates new cache keys, as responses for the newest block are cached for 12 s only. The test draws its `eth_call` parameters from a fixed set of a few thousand combinations of contract and address, so the hit rate rises with the request rate, from 27 % at 140 requests/s to 38 % at 340 requests/s. At 240–340 requests/s memcached served 36 % of the `eth_getProof` requests, 23 % of the `eth_createAccessList` requests and 99 % of the `eth_getBlockReceipts` requests. Real users concentrate on popular contracts and addresses, so we expect a higher hit rate in production; traffic that never repeats a query would instead send all `eth_getProof` and `eth_createAccessList` requests to the nodes.
+The memcached hit rate in the realistic test comes from the test itself: almost every `eth_call` asked for a different address at the newest block, and each new block creates new cache keys, as responses for the newest block are cached for 12 s only. The test draws its `eth_call` parameters from a fixed set of a few thousand combinations of contract and address, so the hit rate rises with the request rate, from 27 % at 140 requests/s to 38 % at 340 requests/s. At 240–340 requests/s memcached served 36 % of the `eth_getProof` requests, 23 % of the `eth_createAccessList` requests and 99 % of the `eth_getBlockReceipts` requests. The high rate for receipts does not depend on the test: the prover never forwards `eth_getTransactionReceipt` to the nodes, but fetches `eth_getBlockReceipts` once per block and keeps the Merkle trie of the receipts in its in-memory cache, so requests for any other transaction of the same block are served from the caches. `eth_getTransactionByHash` is likewise answered from the transaction cache for recent blocks. Since v3.2.3 the in-memory cache evicts its least recently used entries instead of its newest ones, so these entries stay available under load. Real users concentrate on popular contracts and addresses, so we expect a higher hit rate in production; traffic that never repeats a query would instead send all `eth_getProof` and `eth_createAccessList` requests to the nodes.
 
 Independent of client load, each prover also keeps a permanent connection to the beacon event stream, fetches every new block as it arrives, and periodically backfills the period store (see Storage).
 
@@ -464,15 +464,17 @@ Our [ETH Node Checker](https://beacon-check.colibri-proof.tech/) tests an execut
 
 ## Recommended deployment
 
-Run one prover instance per 100 requests/s of expected peak traffic behind a load balancer, give each instance two CPU cores, and share one memcached of 2–4 GB per chain between them. One instance used about 1.2 cores at 240 requests/s and 1.7 cores at 340 requests/s, split between the event loop and the worker threads; the single-threaded event loop limits an instance, so more than two cores per instance do not add capacity.
+Run one prover instance per 200 requests/s of expected peak traffic behind a load balancer, give each instance two CPU cores, and share one memcached of 2–4 GB per chain between them. One instance used about 1.2 cores at 240 requests/s and 1.7 cores at 340 requests/s, split between the event loop and the worker threads; the single-threaded event loop limits an instance, so more than two cores per instance do not add capacity.
 
 | Target load (remote mode) | Instances, realistic traffic | Instances, worst case | RAM incl. memcached | Egress to clients | Traffic from nodes |
 | --- | --- | --- | --- | --- | --- |
 | 10 req/s | 1 | 2 | 2.5–4.5 GB | about 1.5 Mbit/s | about 12 Mbit/s |
 | 50 req/s | 1 | 7–8 | 2.5–6 GB | about 7 Mbit/s | about 60 Mbit/s |
-| 100 req/s | 1–2 | 14–16 | 2.5–8 GB | about 14 Mbit/s | about 120 Mbit/s |
+| 100 req/s | 1 | 14–16 | 2.5–8 GB | about 14 Mbit/s | about 120 Mbit/s |
+| 200 req/s | 1–2 | 28–30 | 2.5–12 GB | about 29 Mbit/s | about 240 Mbit/s |
+| 400 req/s | 2–3 | 57–60 | 3–20 GB | about 58 Mbit/s | about 480 Mbit/s |
 
-These are planning values based on 100 requests/s per instance for realistic traffic and 7 for the worst case; the traffic columns assume realistic traffic (worst case: about 8× the egress and 2.5× the node traffic). We recommend at least two instances per chain for redundancy. Add the Kona bridges for OP Stack chains on top (see Baseline resource usage). Placing the provers in the same network as the nodes keeps the upstream traffic local.
+These are planning values based on 200 requests/s per instance for realistic traffic and 7 for the worst case; the traffic columns assume realistic traffic (worst case: about 8× the egress and 2.5× the node traffic). We recommend at least two instances per chain for redundancy. Add the Kona bridges for OP Stack chains on top (see Baseline resource usage). Placing the provers in the same network as the nodes keeps the upstream traffic local.
 
 **Configuration**
 
