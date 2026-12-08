@@ -835,6 +835,8 @@ static rpc_probe_result_t* rpc_call_servers(server_list_t* servers, const char* 
       continue;
     }
 
+    // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+    curl_easy_setopt(r->easy_handle, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(r->easy_handle, CURLOPT_URL, r->detection_url);
     curl_easy_setopt(r->easy_handle, CURLOPT_WRITEFUNCTION, detection_write_callback);
     curl_easy_setopt(r->easy_handle, CURLOPT_WRITEDATA, &r->response_buffer);
@@ -914,6 +916,7 @@ static buffer_t rpc_call_single(const char* url, const char* payload) {
   if (!handle) return buf;
 
   struct curl_slist* hdrs = curl_slist_append(NULL, "Content-Type: application/json");
+  curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(handle, CURLOPT_URL, url);
   curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, detection_write_callback);
   curl_easy_setopt(handle, CURLOPT_WRITEDATA, &buf);
@@ -1000,6 +1003,7 @@ void c4_detect_server_client_types(server_list_t* servers, data_request_type_t t
       continue;
     }
 
+    curl_easy_setopt(req->easy_handle, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(req->easy_handle, CURLOPT_URL, req->detection_url);
     curl_easy_setopt(req->easy_handle, CURLOPT_WRITEFUNCTION, detection_write_callback);
     curl_easy_setopt(req->easy_handle, CURLOPT_WRITEDATA, &req->response_buffer);

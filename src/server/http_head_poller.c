@@ -199,6 +199,8 @@ static void c4_head_poll_cb(uv_timer_t* handle) {
       safe_free(ctx);
       continue;
     }
+    // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_URL, ctx->url);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, head_write_callback);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, &ctx->response_buffer);

@@ -582,6 +582,8 @@ static void start_beacon_watch() {
   watcher_state.error_buffer[0] = '\0';
 
   // Set CURL options
+  // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+  curl_easy_setopt(watcher_state.easy_handle, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_URL, BEACON_WATCHER_URL);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_WRITEFUNCTION, sse_write_callback);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_WRITEDATA, &watcher_state);

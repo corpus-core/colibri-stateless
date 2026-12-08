@@ -76,12 +76,13 @@ c4_status_t c4_eth_get_tx_proof(prover_ctx_t* ctx, bytes32_t block_hash, ssz_ob_
  * @param ctx prover context
  * @param block_hash execution block hash
  * @param block_receipts JSON array from `eth_getBlockReceipts` or equivalent
+ * @param receipt_count number of receipts in `block_receipts` (equals the transaction count of the block); only used for compute-unit accounting, so callers can pass the count they already know instead of scanning the JSON
  * @param tx_index transaction index within the block
  * @param receipt receives the matching receipt JSON element
  * @param receipt_proof output SSZ receipt proof object
  * @return `C4_PENDING`, `C4_SUCCESS`, or `C4_ERROR`
  */
-c4_status_t c4_eth_get_receipt_proof(prover_ctx_t* ctx, bytes32_t block_hash, json_t block_receipts, uint32_t tx_index, json_t* receipt, ssz_ob_t* receipt_proof);
+c4_status_t c4_eth_get_receipt_proof(prover_ctx_t* ctx, bytes32_t block_hash, json_t block_receipts, uint32_t receipt_count, uint32_t tx_index, json_t* receipt, ssz_ob_t* receipt_proof);
 
 /**
  * Materializes account/storage proofs from an access-list or trace JSON object.

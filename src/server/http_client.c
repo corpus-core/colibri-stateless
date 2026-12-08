@@ -1306,6 +1306,8 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
     }
 #endif
 
+    // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_URL, r->url);
     if (r->req->payload.len && r->req->payload.data) {
       uint32_t client_type = (servers && servers->client_types && selected_index >= 0 && selected_index < (int) servers->count) ? servers->client_types[selected_index] : 0;

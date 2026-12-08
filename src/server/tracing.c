@@ -55,6 +55,16 @@ static tracer_t g_tracer      = {0};
 static buffer_t g_batch       = {0};
 static int      g_batch_count = 0;
 
+// Batch limits of the span export. A sampled proof request produces dozens of spans, so small batches
+// mean many POSTs per second, and every export which finds all connections busy opens a new one.
+#define TRACE_BATCH_MAX_SPANS    64           // export as soon as this many spans are queued
+#define TRACE_BATCH_MAX_BYTES    (256 * 1024) // ... or the serialized batch reaches this size
+#define TRACE_BATCH_MAX_DELAY_MS 1000         // ... or the oldest queued span waited this long
+#define TRACE_MAX_CONNECTIONS    2            // connections to the collector; further exports queue in libcurl
+
+static uv_timer_t g_trace_flush_timer;
+static bool       g_trace_flush_timer_initialized = false;
+
 // ---- libcurl multi transport (non-blocking) ----------------------------------------------------
 typedef struct trace_poll_ctx_t {
   uv_poll_t                poll_handle;
@@ -160,7 +170,10 @@ static void tracing_transport_init(void) {
     g_trace_multi = curl_multi_init();
     curl_multi_setopt(g_trace_multi, CURLMOPT_SOCKETFUNCTION, c4_trace_socket_callback);
     curl_multi_setopt(g_trace_multi, CURLMOPT_TIMERFUNCTION, c4_trace_timer_callback);
-    // Use conservative connection reuse; no extra limits needed here
+    // Use conservative connection reuse. Without a limit libcurl opens a new connection for every export
+    // which starts while the others are busy; with it the export waits for a free connection instead.
+    curl_multi_setopt(g_trace_multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long) TRACE_MAX_CONNECTIONS);
+    curl_multi_setopt(g_trace_multi, CURLMOPT_MAXCONNECTS, (long) TRACE_MAX_CONNECTIONS);
   }
   if (!g_trace_curl_timer_initialized) {
     uv_timer_init(uv_default_loop(), &g_trace_curl_timer);
@@ -245,6 +258,8 @@ static void tracing_enqueue_body(buffer_t* body) {
     safe_free(ctx);
     return;
   }
+  // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+  curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(easy, CURLOPT_URL, g_tracer.url);
   curl_easy_setopt(easy, CURLOPT_HTTPHEADER, ctx->headers);
   curl_easy_setopt(easy, CURLOPT_POSTFIELDS, ctx->body.data.data ? (char*) ctx->body.data.data : "");
@@ -254,6 +269,8 @@ static void tracing_enqueue_body(buffer_t* body) {
   // declared the export as timed out before it even looked at the response - losing the traces exactly under load.
   curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 10000L);
   curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+  // keep the few collector connections alive between batches, so an idle period does not cost a reconnect
+  curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
   c4_curl_configure_ssl(easy);
   // Capture a small response body for diagnostics
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, trace_write_callback);
@@ -571,10 +588,39 @@ static void zipkin_serialize_span(buffer_t* out, trace_span_t* s) {
   bprintf(out, "}");
 }
 
+static void export_batch_if_needed(int force);
+
+/**
+ * Timer callback which exports a batch that did not fill up within `TRACE_BATCH_MAX_DELAY_MS`.
+ *
+ * @param handle the flush timer
+ */
+static void c4_trace_flush_timer_cb(uv_timer_t* handle) {
+  (void) handle;
+  export_batch_if_needed(/*force=*/1);
+}
+
+/**
+ * Exports the queued spans once a batch limit is reached, or immediately when forced.
+ * A batch which is not full yet is exported by the flush timer at the latest, so spans
+ * do not wait for following requests when there is little traffic.
+ *
+ * @param force if not 0, the batch is exported regardless of its size
+ */
 static void export_batch_if_needed(int force) {
   if (!g_tracer.url || !*g_tracer.url) return;
   if (g_batch_count == 0) return;
-  if (!force && g_batch_count < 8 && g_batch.data.len < 64 * 1024) return;
+  if (!force && g_batch_count < TRACE_BATCH_MAX_SPANS && g_batch.data.len < TRACE_BATCH_MAX_BYTES) {
+    if (!g_trace_flush_timer_initialized) {
+      uv_timer_init(uv_default_loop(), &g_trace_flush_timer);
+      uv_unref((uv_handle_t*) &g_trace_flush_timer); // pending spans must not keep the loop alive on shutdown
+      g_trace_flush_timer_initialized = true;
+    }
+    if (!uv_is_active((uv_handle_t*) &g_trace_flush_timer))
+      uv_timer_start(&g_trace_flush_timer, c4_trace_flush_timer_cb, TRACE_BATCH_MAX_DELAY_MS, 0);
+    return;
+  }
+  if (g_trace_flush_timer_initialized) uv_timer_stop(&g_trace_flush_timer);
 
   // Close JSON array
   bprintf(&g_batch, "]");
