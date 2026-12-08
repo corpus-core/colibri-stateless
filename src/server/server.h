@@ -335,6 +335,14 @@ typedef struct request_t {
   server_list_t* proxy_beacon_servers;
   /** Optional `Cache-Control` header value emitted on a successful direct response (owned, may be NULL). */
   char* cache_control;
+  /** Set to `true` after the response-validator worker has been considered for
+   *  the current batch of HTTP responses. Reset in `c4_start_curl_requests` and
+   *  in the retry branch of `c4_check_retry_request` once new responses are
+   *  being requested. Prevents re-queuing the worker on recursive
+   *  `c4_prover_handle_request` calls (worker completion, `UV_WORKER_REQUIRED`
+   *  self-dispatch) when some validators intentionally left `validated == false`
+   *  (e.g. a JSON-RPC error that the request helper will retry). */
+  bool response_validate_ran;
 } request_t;
 
 typedef enum {

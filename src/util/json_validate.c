@@ -274,6 +274,14 @@ const char* json_validate(json_t val, const char* def, const char* error_prefix)
 // hash itself, so a lookup is a single compare and a colliding entry simply replaces the older one.
 // Large payloads like block receipts are requested per block, so the table must cover far more than
 // a handful of blocks, otherwise every request for a slightly older block validates again (8kB RAM).
+//
+// Thread safety: concurrent slot updates are tolerated. Two writers on the same
+// slot lose one entry or validate the same payload twice, same as a normal
+// direct-mapped collision. The hash is FNV-1a-64, not collision-resistant; a
+// crafted second preimage could skip validation, but that is a ~2^64 search and
+// this cache must not be treated as a security boundary. Aligned uint64 stores
+// do not tear on the 64-bit HTTP server. A 32-bit target can tear a store; do
+// not rely on this cache there. No mutex and no atomics, by design.
 #define JSON_VALIDATE_CACHE_COUNT 1024 // must be a power of 2
 static uint64_t json_validate_cache[JSON_VALIDATE_CACHE_COUNT] = {0};
 

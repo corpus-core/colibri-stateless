@@ -10,6 +10,7 @@
 #include "verify.h"
 #include "version.h"
 #include <ctype.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +157,9 @@ static bool handle_proof_parse_proxy_csv(char* csv, server_list_t** out_list, ch
 }
 
 typedef struct {
+  // `req` MUST stay the first member. `uv_queue_work` is given `&work->req`, and
+  // the after-callback frees that `uv_work_t*`, which only releases this whole
+  // struct when `req` is at offset 0.
   uv_work_t     req;
   request_t*    req_obj;
   prover_ctx_t* ctx;
@@ -163,6 +167,21 @@ typedef struct {
   trace_span_t* span;
   uint64_t      start_ms;
 } proof_work_t;
+
+typedef struct {
+  // `req` MUST stay the first member. `uv_queue_work` is given `&work->req`, and
+  // `c4_validate_responses_after` frees that `uv_work_t*`. Both sides of the
+  // contract break if another field is inserted above `req`.
+  uv_work_t     req;
+  request_t*    req_obj;
+  prover_ctx_t* ctx;
+  trace_span_t* span;
+  uint64_t      start_ms;
+} validate_work_t;
+
+// MSVC's C frontend rejects `_Static_assert` at file scope.
+typedef char c4_proof_work_req_is_first[(offsetof(proof_work_t, req) == 0) ? 1 : -1];
+typedef char c4_validate_work_req_is_first[(offsetof(validate_work_t, req) == 0) ? 1 : -1];
 
 #ifdef PROVER_TRACE
 // Flush and free collected prover spans, attaching them under 'parent'
@@ -297,6 +316,95 @@ static void prover_request_free(request_t* req, uint32_t result_len) {
   if (req->cache_control) safe_free(req->cache_control);
   safe_free(req);
 }
+// --- executed in worker-thread ---
+// Validates every data_request_t in ctx->state that has a validator attached,
+// no previous error, and a response. Size does not matter here: once a worker
+// is scheduled for a large payload, the small ones of the same batch ride
+// along. Validators touch only the request, so one worker may run them while
+// the event loop handles other clients. Validators for a single prover context
+// run serially in that one worker. A second worker on the same context is not
+// safe; `response_validate_ran` stops this dispatcher from queuing one.
+static void c4_validate_responses_worker(uv_work_t* uv_req) {
+  validate_work_t* work = (validate_work_t*) uv_req->data;
+  for (data_request_t* d = work->ctx->state.requests; d; d = d->next) {
+    if (!d->validate || d->validated || d->error || !d->response.data) continue;
+    d->validate(d);
+  }
+}
+
+static void c4_validate_responses_after(uv_work_t* uv_req, int status) {
+  (void) status;
+  validate_work_t* work = (validate_work_t*) uv_req->data;
+  if (work->span) {
+    uint64_t dur_ms = current_unix_ms() - work->start_ms;
+    tracing_span_tag_i64(work->span, "duration_ms", (int64_t) dur_ms);
+    tracing_span_tag_str(work->span, "thread", "worker");
+    tracing_finish(work->span);
+    work->span = NULL;
+  }
+  request_t* req_obj = work->req_obj;
+  // `uv_req == &work->req`, which is the first member of `validate_work_t`,
+  // so the free below reclaims the whole `work` struct (same pattern as
+  // `c4_prover_execute_after`).
+  safe_free(uv_req);
+  c4_prover_handle_request(req_obj);
+}
+
+// Checks whether any response validators need to run before the next
+// `prover_execute` pass. A batch that contains at least one response of
+// `C4_RESPONSE_VALIDATE_INLINE_MAX` bytes or more is validated entirely in
+// one worker, including the smaller responses of that batch. Only a batch
+// of exclusively small responses stays on the event loop, because scheduling
+// a worker for those alone would cost more than the check.
+//
+// Returns `true` when the worker has been queued (caller must return and wait
+// for the after-callback) and `false` otherwise (either no candidates at all
+// or only small ones that were validated inline).
+static bool c4_check_validate_request(request_t* req) {
+  // Already considered for the current batch of responses; avoid re-queuing
+  // the worker when validators intentionally left `validated == false`
+  // (non-result JSON-RPC responses, etc.).
+  if (req->response_validate_ran) return false;
+  prover_ctx_t* ctx = (prover_ctx_t*) req->ctx;
+
+  bool has_large = false;
+  bool has_small = false;
+  for (data_request_t* d = ctx->state.requests; d; d = d->next) {
+    if (!d->validate || d->validated || d->error || !d->response.data) continue;
+    if (d->response.len >= C4_RESPONSE_VALIDATE_INLINE_MAX)
+      has_large = true;
+    else
+      has_small = true;
+  }
+
+  req->response_validate_ran = true;
+
+  // A large payload already pays for the worker. The small ones of this batch
+  // are validated there too, so the event loop does not spend time on them.
+  if (!has_large) {
+    if (has_small) {
+      for (data_request_t* d = ctx->state.requests; d; d = d->next) {
+        if (!d->validate || d->validated || d->error || !d->response.data) continue;
+        d->validate(d);
+      }
+    }
+    return false;
+  }
+
+  validate_work_t* work = (validate_work_t*) safe_calloc(1, sizeof(validate_work_t));
+  work->req_obj         = req;
+  work->ctx             = ctx;
+  work->req.data        = work;
+  if (tracing_is_enabled() && req->trace_root) {
+    work->start_ms = current_unix_ms();
+    work->span     = tracing_start_child(req->trace_root, "worker: validate responses");
+  }
+  uv_queue_work(uv_default_loop(), &work->req,
+                c4_validate_responses_worker,
+                c4_validate_responses_after);
+  return true;
+}
+
 static bool c4_check_worker_request(request_t* req) {
   prover_ctx_t* ctx = (prover_ctx_t*) req->ctx;
   if (ctx->flags & C4_PROVER_FLAG_UV_WORKER_REQUIRED && c4_prover_status(ctx) == C4_PENDING && c4_state_get_pending_request(&ctx->state) == NULL) {
@@ -415,7 +523,11 @@ static c4_status_t prover_execute(request_t* req, prover_ctx_t* ctx) {
  * @param req Request with prover_ctx_t* as ctx
  */
 void c4_prover_handle_request(request_t* req) {
-  if (c4_check_retry_request(req) || c4_check_worker_request(req)) return;
+  // Retry first (new HTTP responses may arrive), then validate the responses
+  // that already landed on the main thread (offload large ones to a worker),
+  // then allow the prover itself to request a worker thread for CPU-heavy
+  // proof building.
+  if (c4_check_retry_request(req) || c4_check_validate_request(req) || c4_check_worker_request(req)) return;
 
   prover_ctx_t* ctx = (prover_ctx_t*) req->ctx;
   const char*   req_path =
@@ -557,7 +669,7 @@ void c4_set_batch_poster_precheck(c4_batch_poster_precheck_fn fn) {
 void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_str,
                                uint32_t version, prover_flags_t extra_flags,
                                bytes_t client_state, bytes_t witness_key, bytes_t last_block_hash,
-                               bytes_t batch_poster,
+                               bytes_t        batch_poster,
                                server_list_t* proxy_rpc, server_list_t* proxy_beacon,
                                const char* cache_control) {
   prover_flags_t flags = C4_PROVER_FLAG_UV_SERVER_CTX | http_server.prover_flags | extra_flags;
