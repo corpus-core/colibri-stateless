@@ -226,6 +226,45 @@ typedef enum {
 } c4_status_t;
 
 /**
+ * Response size threshold (bytes) at which response validation is offloaded to
+ * a worker thread by the HTTP server.
+ *
+ * Responses shorter than this are validated inline on the libuv event loop
+ * because the overhead of scheduling a worker exceeds the cost of a small
+ * schema/SSZ check. Values at or above this threshold are batched into a
+ * single `uv_queue_work` call before the next `prover_execute` pass.
+ */
+#define C4_RESPONSE_VALIDATE_INLINE_MAX 30000u
+
+/** Forward declaration so the validator typedef can refer to the request. */
+struct data_request;
+
+/**
+ * Optional validator callback attached to a `data_request_t`.
+ *
+ * Invoked by the host (or the request-producing helper as a fallback) once a
+ * response has arrived. Contract:
+ *
+ * - On success set `req->validated = true` and leave `req->response` intact.
+ * - On a schema/SSZ failure call `c4_data_request_reject`. That frees
+ *   `req->response`. Any `json_t` previously parsed out of that buffer
+ *   (for example the `result` view from `c4_send_eth_rpc`) is then invalid
+ *   and must not be read after the caller returns `C4_ERROR`.
+ *   `req->response.data`, when non-NULL, must come from a `safe_malloc`-family
+ *   allocator (`bytes_dup`, the HTTP client buffer, SSZ output).
+ * - On a non-result response (JSON-RPC `error`, `result: null`, missing
+ *   `result`) the callback MUST leave both `response` and `validated`
+ *   untouched so the request-producing helper can still decide to retry.
+ *
+ * The callback is intentionally restricted to the request itself (no
+ * `prover_ctx_t`) so it can safely run from a worker thread without touching
+ * prover-local state.
+ *
+ * @param req the request whose `response` should be validated
+ */
+typedef void (*data_request_validate_fn)(struct data_request* req);
+
+/**
  * Represents a single asynchronous data request in the state machine.
  *
  * This structure encapsulates all information needed to make, track, and retry
@@ -250,6 +289,7 @@ typedef struct data_request {
   uint32_t                delay;                 ///< Milliseconds the host must wait before (re-)executing this request (0 = no delay). Used for delayed same-node retries (e.g. oblivious node warm-up, or an Arbitrum header the feed already signed but the execution node has not imported). The HTTP server waits on a libuv timer and does not block its event loop. Bindings and the CLI sleep before issuing the request.
   uint16_t                retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
   bool                    validated;             ///< Whether the response has been validated
+  data_request_validate_fn validate;             ///< Optional response validator; NULL = no offload candidate. Request producers set this to the same schema/SSZ check they would otherwise run inline, so the HTTP server can offload large validations to a worker thread. See `data_request_validate_fn` for the full contract.
 } data_request_t;
 
 /**
@@ -284,6 +324,25 @@ void c4_state_free(c4_state_t* state);
  * @param req Pointer to the request to free
  */
 void c4_request_free(data_request_t* req);
+
+/**
+ * Rejects a `data_request_t` response from a validator callback.
+ *
+ * Frees `req->response` (if any) and sets `req->error` to a freshly allocated
+ * copy of `error`. Existing `req->error` is replaced. `req->validated` is left
+ * at `false`. Safe to call from a worker thread because it only touches the
+ * request itself.
+ *
+ * Use this from `data_request_validate_fn` implementations when the response
+ * is structurally invalid (schema or SSZ check failed) and must not be
+ * consumed. For a non-result response (JSON-RPC `error`, `result: null`,
+ * missing `result`) do NOT call this helper: leave `response` intact so the
+ * request-producing helper can still decide to retry.
+ *
+ * @param req the request to reject (ignored if NULL)
+ * @param error human-readable error message; copied internally
+ */
+void c4_data_request_reject(data_request_t* req, const char* error);
 
 /**
  * Bit positions for `flags` passed to `c4_append_prover_request_props`.

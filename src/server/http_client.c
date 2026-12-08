@@ -1444,6 +1444,10 @@ void c4_add_request(client_t* client, data_request_t* req, void* data, http_requ
 void c4_start_curl_requests(request_t* req, c4_state_t* state) {
   int len = 0, i = 0;
 
+  // A new batch of HTTP responses is about to arrive; the response-validator
+  // worker has to be reconsidered once the batch completes.
+  req->response_validate_ran = false;
+
   // Count pending requests (server availability will be checked in c4_select_best_server)
   for (data_request_t* r = state->requests; r; r = r->next) {
     if (c4_state_is_pending(r)) len++;
@@ -1548,6 +1552,9 @@ bool c4_check_retry_request(request_t* req) {
     req->requests      = pendings;
     req->request_count = retry_requests;
     req->batch_started = 0;
+    // The retried request will produce fresh responses; make sure the
+    // validator worker is reconsidered once the retry completes.
+    req->response_validate_ran = false;
 
     trigger_cached_curl_requests(req);
 

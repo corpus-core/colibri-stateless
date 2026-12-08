@@ -68,6 +68,93 @@ static bool is_nullable_method(char* method) {
   return method && (strcmp(method, "eth_getTransactionByHash") == 0 || strcmp(method, "eth_getTransactionByBlockHashAndIndex") == 0 || strcmp(method, "eth_getTransactionByBlockNumberAndIndex") == 0 || strcmp(method, "eth_getTransactionReceipt") == 0);
 }
 
+/**
+ * Walks the JSON-RPC envelope in `req->response` exactly once and extracts
+ * the top-level `result` property into `*out_result`.
+ *
+ * Returns `true` only when the envelope carries a usable success result
+ * (object / array / string / number / bool). On any of the non-result cases
+ * -- malformed envelope, JSON-RPC `error` property present, missing or null
+ * `result` -- returns `false` and leaves `*out_result` untouched. Validator
+ * callbacks rely on this so they only touch `response` when they are certain
+ * the schema check applies; the state-lag / null-receipt / retry logic in
+ * `c4_send_eth_rpc` stays authoritative for the non-result paths.
+ *
+ * `json_next_value` scans until a NUL. Callers must NUL-terminate `response`
+ * (`curl` and `strdup` paths do; a raw `bytes_dup` does not).
+ */
+static bool eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
+  if (!req || !req->response.data || !req->response.len) return false;
+  const char* body     = (const char*) req->response.data;
+  const char* body_end = body + req->response.len;
+  while (body < body_end && (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n')) body++;
+  json_t response = {.type  = (body < body_end && *body == '{') ? JSON_TYPE_OBJECT : JSON_TYPE_INVALID,
+                     .start = body,
+                     .len   = (size_t) (body_end - body)};
+  if (response.type != JSON_TYPE_OBJECT) return false;
+  json_t  error = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
+  json_t  res   = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
+  bytes_t name  = NULL_BYTES;
+  json_t  prop  = json_next_value(response, &name, JSON_NEXT_FIRST);
+  for (; prop.type != JSON_TYPE_NOT_FOUND && prop.type != JSON_TYPE_INVALID;
+       prop = json_next_value(prop, &name, JSON_NEXT_PROPERTY)) {
+    if (name.len == 5 && memcmp(name.data, "error", 5) == 0 && error.type == JSON_TYPE_NOT_FOUND)
+      error = prop;
+    else if (name.len == 6 && memcmp(name.data, "result", 6) == 0 && res.type == JSON_TYPE_NOT_FOUND)
+      res = prop;
+  }
+  if (prop.type == JSON_TYPE_INVALID) return false;
+  if (error.type != JSON_TYPE_NOT_FOUND) return false;
+  if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID || res.type == JSON_TYPE_NULL) return false;
+  *out_result = res;
+  return true;
+}
+
+/**
+ * Validator callback for `eth_getBlockReceipts` responses.
+ *
+ * Shares its schema with `CHECK_JSON_CACHED` used in the caller fallback so
+ * server-side worker validation and inline (CLI / bindings) validation stay
+ * in sync.
+ */
+static void eth_validate_block_receipts(data_request_t* req) {
+  json_t result = {0};
+  if (!eth_rpc_extract_result(req, &result)) return;
+  const char* err = json_validate_cached(result, "[" JSON_RECEIPTS_FIELDS "]", "Invalid results for Block Receipts: ");
+  if (err) {
+    c4_data_request_reject(req, err);
+    safe_free((char*) err);
+    return;
+  }
+  req->validated = true;
+}
+
+/** Validator callback for `eth_getLogs` responses. */
+static void eth_validate_get_logs(data_request_t* req) {
+  json_t result = {0};
+  if (!eth_rpc_extract_result(req, &result)) return;
+  const char* err = json_validate(result, "[" JSON_LOG_FIELDS "]", "Invalid results for Logs: ");
+  if (err) {
+    c4_data_request_reject(req, err);
+    safe_free((char*) err);
+    return;
+  }
+  req->validated = true;
+}
+
+/** Validator callback for `eth_getProof` responses. */
+static void eth_validate_get_proof(data_request_t* req) {
+  json_t result = {0};
+  if (!eth_rpc_extract_result(req, &result)) return;
+  const char* err = json_validate(result, JSON_ETH_PROOF_FIELDS, "Invalid results for eth_getProof: ");
+  if (err) {
+    c4_data_request_reject(req, err);
+    safe_free((char*) err);
+    return;
+  }
+  req->validated = true;
+}
+
 /** Builds the JSON-RPC POST body and its request id. Caller owns `payload`. */
 static buffer_t eth_rpc_payload(char* method, char* params, chain_id_t chain_id, bytes32_t id) {
   buffer_t buffer = {0};
@@ -107,11 +194,17 @@ c4_status_t eth_getBlockReceipts(prover_ctx_t* ctx, json_t block, json_t* receip
   uint8_t         tmp[200];
   buffer_t        buf = stack_buffer(tmp);
   data_request_t* req = NULL;
-  TRY_ASYNC(c4_send_eth_rpc(ctx, "eth_getBlockReceipts", bprintf(&buf, "[%J]", block), DEFAULT_TTL, receipts_array, &req));
-  if (req && !req->validated) {
-    CHECK_JSON_CACHED(*receipts_array, "[" JSON_RECEIPTS_FIELDS "]", "Invalid results for Block Receipts: ");
-    req->validated = true;
-  }
+  // Attach the validator before any early return. The HTTP server may invoke
+  // it from a worker thread before the next `prover_execute` pass, in which
+  // case `req->validated` is already `true` when we reach the fallback below.
+  c4_status_t st = c4_send_eth_rpc(ctx, "eth_getBlockReceipts", bprintf(&buf, "[%J]", block), DEFAULT_TTL, receipts_array, &req);
+  if (req && !req->validate) req->validate = eth_validate_block_receipts;
+  if (st != C4_SUCCESS) return st;
+  // Fallback for hosts that do not offload validation (CLI, bindings, small
+  // responses on the HTTP server).
+  if (req && !req->validated && req->response.data && !req->error)
+    req->validate(req);
+  if (req && req->error) THROW_ERROR(req->error);
   return C4_SUCCESS;
 }
 
@@ -183,11 +276,14 @@ c4_status_t eth_get_logs(prover_ctx_t* ctx, json_t params, json_t* logs) {
   // and would be silently truncated by a fixed stack buffer, producing an invalid request.
   buffer_t        buf = {0};
   data_request_t* req = NULL;
-  TRY_ASYNC_FINAL(c4_send_eth_rpc(ctx, "eth_getLogs", json_as_string(params, &buf), 12, logs, &req), buffer_free(&buf));
-  if (req && !req->validated) {
-    CHECK_JSON(*logs, "[" JSON_LOG_FIELDS "]", "Invalid results for Logs: ");
-    req->validated = true;
-  }
+  c4_status_t     st  = c4_send_eth_rpc(ctx, "eth_getLogs", json_as_string(params, &buf), 12, logs, &req);
+  buffer_free(&buf);
+  // See `eth_getBlockReceipts` for the attach-before-return / fallback rationale.
+  if (req && !req->validate) req->validate = eth_validate_get_logs;
+  if (st != C4_SUCCESS) return st;
+  if (req && !req->validated && req->response.data && !req->error)
+    req->validate(req);
+  if (req && req->error) THROW_ERROR(req->error);
   return C4_SUCCESS;
 }
 
@@ -203,13 +299,14 @@ c4_status_t eth_get_proof(prover_ctx_t* ctx, json_t address, json_t storage_key,
     bprintf(&buffer, "[]");
   bprintf(&buffer, ",\"0x%lx\"]", block_number);
 
-  TRY_ASYNC_FINAL(
-      c4_send_eth_rpc(ctx, "eth_getProof", (char*) buffer.data.data, 12, proof, &req),
-      buffer_free(&buffer));
-  if (req && !req->validated) {
-    CHECK_JSON(*proof, JSON_ETH_PROOF_FIELDS, "Invalid results for eth_getProof: ");
-    req->validated = true;
-  }
+  c4_status_t st = c4_send_eth_rpc(ctx, "eth_getProof", (char*) buffer.data.data, 12, proof, &req);
+  buffer_free(&buffer);
+  // See `eth_getBlockReceipts` for the attach-before-return / fallback rationale.
+  if (req && !req->validate) req->validate = eth_validate_get_proof;
+  if (st != C4_SUCCESS) return st;
+  if (req && !req->validated && req->response.data && !req->error)
+    req->validate(req);
+  if (req && req->error) THROW_ERROR(req->error);
   return C4_SUCCESS;
 }
 
@@ -499,9 +596,14 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
       // Responses can be large (block receipts > 800kB) and this function runs on every prover pass,
       // so we walk the top-level properties exactly once and pick up `error` and `result` on the way
       // instead of scanning the whole body for json_parse and again for each json_get.
-      const char* body = (const char*) data_request->response.data;
-      while (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n') body++;
-      json_t  response = {.type = *body == '{' ? JSON_TYPE_OBJECT : JSON_TYPE_INVALID, .start = body, .len = data_request->response.len - (size_t) (body - (const char*) data_request->response.data)};
+      const char* body     = (const char*) data_request->response.data;
+      const char* body_end = body + data_request->response.len;
+      // Stay inside `response.len`. The body is not guaranteed to be NUL-terminated,
+      // so an unbounded whitespace scan would read one byte past an all-whitespace payload.
+      while (body < body_end && (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n')) body++;
+      json_t response = {.type  = (body < body_end && *body == '{') ? JSON_TYPE_OBJECT : JSON_TYPE_INVALID,
+                         .start = body,
+                         .len   = (size_t) (body_end - body)};
       json_t  error    = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
       json_t  res      = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
       bytes_t name     = NULL_BYTES;

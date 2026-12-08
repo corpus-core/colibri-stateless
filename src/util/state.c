@@ -116,6 +116,29 @@ void c4_request_free(data_request_t* req) {
   safe_free(req);
 }
 
+void c4_data_request_reject(data_request_t* req, const char* error) {
+  if (!req) return;
+  // Drop the (invalid) response first so a validator failure cannot leak the
+  // raw bytes further up the pipeline. `response.data == NULL` makes
+  // `c4_state_is_pending` report `false` as long as `error` is set too, so the
+  // request stays in the "failed" terminal state instead of flipping back to
+  // pending.
+  if (req->response.data) {
+    safe_free(req->response.data);
+    req->response = NULL_BYTES;
+  }
+  if (req->error) safe_free(req->error);
+  // `safe_malloc` aborts on OOM. A failing `strdup` would leave `error == NULL`
+  // after the response was already freed, and `c4_state_is_pending` would treat
+  // the rejected request as pending again.
+  if (!error) error = "Response validation failed";
+  size_t n   = strlen(error) + 1;
+  char*  dup = safe_malloc(n);
+  memcpy(dup, error, n);
+  req->error     = dup;
+  req->validated = false;
+}
+
 void c4_state_free(c4_state_t* state) {
   data_request_t* data_request = state->requests;
   while (data_request) {
