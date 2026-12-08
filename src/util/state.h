@@ -293,6 +293,9 @@ typedef struct data_request {
   uint16_t                 retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
   bool                     validated;             ///< Whether the response has been validated
   data_request_validate_fn validate;              ///< Optional response validator; NULL = no offload candidate. Request producers set this to the same schema/SSZ check they would otherwise run inline, so the HTTP server can offload large validations to a worker thread. See `data_request_validate_fn` for the full contract.
+  const uint8_t*           result_src;            ///< `response.data` the cached result position below was taken from (NULL = nothing cached). The position is only used while `response.data` is still this buffer.
+  uint32_t                 result_offset;         ///< Offset of the JSON-RPC `result` value within `response`, stored by the first walk over the envelope so the following prover passes do not scan a large response again. Only valid while `result_src` matches.
+  uint32_t                 result_len;            ///< Length of the JSON-RPC `result` value in bytes (0 = nothing cached)
 } data_request_t;
 
 /**
@@ -858,8 +861,9 @@ static inline bool c4_check_json_verify_cached_inline(c4_state_t* state, bool* s
       req->node_exclude_mask |= (1 << req->response_node_index);                                                                                                                              \
     log_warn("   [retry] request (%s) returned invalid response (%r) from node index=%d, retrying", c4_req_info(req->type, req->url, req->payload), req->response, req->response_node_index); \
     safe_free(req->response.data);                                                                                                                                                            \
-    req->response  = NULL_BYTES;                                                                                                                                                              \
-    req->validated = false;                                                                                                                                                                   \
+    req->response   = NULL_BYTES;                                                                                                                                                             \
+    req->result_len = 0;                                                                                                                                                                      \
+    req->validated  = false;                                                                                                                                                                  \
     return C4_PENDING;                                                                                                                                                                        \
   } while (0)
 

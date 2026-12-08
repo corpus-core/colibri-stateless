@@ -98,6 +98,35 @@ static json_t eth_rpc_response_object(const data_request_t* req) {
 }
 
 /**
+ * Returns the `result` value whose position an earlier `eth_rpc_extract_result`
+ * stored in the request, without scanning the response again.
+ *
+ * The position is only trusted while `req->response` is still the buffer it
+ * was taken from and the value lies within it. The JSON type follows from the
+ * first character, because `json_parse` would scan the whole value.
+ *
+ * @param req request whose `response` is the JSON-RPC body
+ * @param out_result receives the cached `result` value when this returns `true`
+ * @return `true` when a cached position was available and still valid
+ */
+static bool eth_rpc_cached_result(const data_request_t* req, json_t* out_result) {
+  if (!req->result_len || req->result_src != req->response.data) return false;
+  if ((uint64_t) req->result_offset + req->result_len > req->response.len) return false;
+  const char* start = (const char*) req->response.data + req->result_offset;
+  json_type_t type  = JSON_TYPE_NUMBER;
+  switch (*start) {
+    case '{': type = JSON_TYPE_OBJECT; break;
+    case '[': type = JSON_TYPE_ARRAY; break;
+    case '"': type = JSON_TYPE_STRING; break;
+    case 't':
+    case 'f': type = JSON_TYPE_BOOLEAN; break;
+    default: break; // null is never stored, so everything else is a number
+  }
+  *out_result = (json_t) {.start = start, .len = req->result_len, .type = type};
+  return true;
+}
+
+/**
  * Walks the JSON-RPC envelope in `req->response` exactly once and extracts
  * the top-level `result` property into `*out_result`.
  *
@@ -121,6 +150,9 @@ static json_t eth_rpc_response_object(const data_request_t* req) {
 static eth_rpc_extract_t eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
   json_t response = eth_rpc_response_object(req);
   if (response.type != JSON_TYPE_OBJECT || !out_result) return ETH_RPC_EXTRACT_MALFORMED;
+  // The prover re-enters on every pending round and a block-receipts body is MBs, so the position
+  // found by the first walk is kept in the request. Only a usable result is ever stored.
+  if (eth_rpc_cached_result(req, out_result)) return ETH_RPC_EXTRACT_OK;
   json_t  error = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
   json_t  res   = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
   bytes_t name  = NULL_BYTES;
@@ -135,7 +167,10 @@ static eth_rpc_extract_t eth_rpc_extract_result(data_request_t* req, json_t* out
   if (prop.type == JSON_TYPE_INVALID) return ETH_RPC_EXTRACT_MALFORMED;
   if (error.type != JSON_TYPE_NOT_FOUND) return ETH_RPC_EXTRACT_NO_RESULT;
   if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID || res.type == JSON_TYPE_NULL) return ETH_RPC_EXTRACT_NO_RESULT;
-  *out_result = res;
+  *out_result        = res;
+  req->result_src    = req->response.data;
+  req->result_offset = (uint32_t) (res.start - (const char*) req->response.data);
+  req->result_len    = (uint32_t) res.len;
   return ETH_RPC_EXTRACT_OK;
 }
 

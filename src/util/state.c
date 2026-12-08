@@ -125,7 +125,8 @@ void c4_data_request_reject(data_request_t* req, const char* error) {
   // pending.
   if (req->response.data) {
     safe_free(req->response.data);
-    req->response = NULL_BYTES;
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
   }
   if (req->error) safe_free(req->error);
   // `safe_malloc` aborts on OOM. A failing `strdup` would leave `error == NULL`
@@ -189,7 +190,8 @@ bool c4_state_retry_after(data_request_t* req, uint32_t delay_ms, uint16_t max_r
   if (!req || req->retry_count >= max_retries) return false;
   if (req->response.data) {
     safe_free(req->response.data);
-    req->response = NULL_BYTES;
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
   }
   if (req->error) {
     safe_free(req->error);
