@@ -298,11 +298,11 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
       buffer_append(&full_proof, json_as_bytes(entry, &buf)); // as provided by lodestar
 
   // calc header
-  block_proof->historic_proof = full_proof.data;
   // Combined proof gindex resolved through the shared helper. The verifier will
   // compute the exact same value from `chain_id`, `block.slot` (of the target
   // header) and `state_slot` (of the anchoring `signed_header`, which for the
   // direct path is the same `block.slot` we hand in as `proof_header` below).
+  block_proof->historic_proof = full_proof.data;
   block_proof->gindex         = c4_historic_block_gindex(ctx->chain_id, slot, block.slot);
   block_proof->sync_aggregate = block.beacon.sync_aggregate;
   block_proof->proof_header   = bytes(safe_malloc(112), 112);
