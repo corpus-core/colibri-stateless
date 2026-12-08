@@ -298,18 +298,17 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
       buffer_append(&full_proof, json_as_bytes(entry, &buf)); // as provided by lodestar
 
   // calc header
-  ssz_hash_tree_root(block.beacon.cl_body, body_root);
-  block_proof->historic_proof = full_proof.data;
   // Combined proof gindex resolved through the shared helper. The verifier will
   // compute the exact same value from `chain_id`, `block.slot` (of the target
   // header) and `state_slot` (of the anchoring `signed_header`, which for the
   // direct path is the same `block.slot` we hand in as `proof_header` below).
+  block_proof->historic_proof = full_proof.data;
   block_proof->gindex         = c4_historic_block_gindex(ctx->chain_id, slot, block.slot);
   block_proof->sync_aggregate = block.beacon.sync_aggregate;
   block_proof->proof_header   = bytes(safe_malloc(112), 112);
   block_proof->type           = HISTORIC_PROOF_DIRECT;
   memcpy(block_proof->proof_header.data, block.beacon.cl_header.bytes.data, 112 - 32);
-  memcpy(block_proof->proof_header.data + 112 - 32, body_root, 32);
+  memcpy(block_proof->proof_header.data + 112 - 32, block.beacon.cl_body_root, 32);
 
   safe_free(block_idx_proof.data);
   safe_free(period_idx_proof.data);
