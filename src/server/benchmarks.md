@@ -316,16 +316,16 @@ Run your own prover infrastructure to:
 
 ## Summary
 
-With realistic client traffic, a single prover instance serves 130 requests/s in remote mode at a p95 latency of 150 ms, using about one core and 160–280 MB of RAM, and its event loop is only half busy at that rate; capacity scales horizontally with multiple stateless instances behind a load balancer. The realistic figures come from measurements on our production setup in December 2026 with a development build of version 3.2.3 (`v3.2.3-14`), which fixes the eviction of the in-memory cache and validates large upstream responses in worker threads; the worst-case figures are from November 2026 (v3.1.1) and have not been repeated yet. Further improvements are planned (see Outlook).
+With realistic client traffic, a single prover instance serves 340 requests/s in remote mode at a p95 latency of 200 ms, using about 1.7 cores and 140–300 MB of RAM, with its event loop 74 % busy at that rate; capacity scales horizontally with multiple stateless instances behind a load balancer. The realistic figures come from measurements on our production setup in December 2026 with a development build of version 3.2.3 (`v3.2.3-18`), which fixes the eviction of the in-memory cache, validates large upstream responses in worker threads and no longer rescans block receipts on the event loop; the worst-case figures are from November 2026 (v3.1.1) and have not been repeated yet. Further improvements are planned (see Outlook).
 
 | Metric | Value |
 | --- | --- |
-| Capacity per prover instance (remote mode) | 130 req/s measured with realistic traffic, not yet saturated (plan 100); 8–10 req/s in the worst case (plan 7) |
-| CPU | about 8 ms per request with realistic traffic; about one core at 130 req/s, with the event loop 50 % busy |
-| RAM per instance | 150–280 MB, short peaks up to about 650 MB |
+| Capacity per prover instance (remote mode) | 340 req/s measured with realistic traffic, not yet saturated (plan 200); 8–10 req/s in the worst case (plan 7) |
+| CPU | about 5 ms per request with realistic traffic; about 1.2 cores at 240 req/s and 1.7 cores at 340 req/s, with the event loop 58 % and 74 % busy |
+| RAM per instance | 140–300 MB, short peaks up to about 650 MB |
 | memcached per chain | 2–4 GB; at 4 GB no evictions in our tests |
-| Requests to EL/beacon nodes per client request | about 1.6 with realistic traffic, mainly `eth_getProof` and `eth_createAccessList` for `eth_call` |
-| Response size to the client | `eth_call` about 11 KB, `eth_blockNumber` 61 bytes to 1.2 KB; 17 KB on average in our realistic mix |
+| Requests to EL/beacon nodes per client request | about 1.7 with realistic traffic, mainly `eth_getProof` and `eth_createAccessList` for `eth_call`; about 1.0 reach the nodes, the rest is served by memcached |
+| Response size to the client | `eth_call` about 11 KB, `eth_blockNumber` 61 bytes to 1.2 KB; 18 KB on average in our realistic mix |
 | Period store, Ethereum mainnet | 1.4 GB for about 2 years of history, grows about 0.7 GB/year |
 | Period store, Gnosis | 2.9 GB for about 2.8 years of history, grows about 1 GB/year |
 | Kona bridge per OP Stack chain | 0.15–0.2 cores, 170–330 MB; Base: about 0.45 cores, 2.5 GB |
@@ -371,22 +371,27 @@ The L1 provers hold a fixed internal proof cache of 100 MB (Merkle tries of rece
 
 ## Load behavior and capacity
 
-With realistic client traffic, one prover instance served 130 requests/s at a p95 latency of 150 ms using about one core, and was not saturated at that rate; a worst-case mix saturates it at about 10 requests/s. We ran two profiles against one Ethereum mainnet instance in 5-minute stages of fixed request rates:
+With realistic client traffic, one prover instance served 340 requests/s at a p95 latency of 200 ms using about 1.7 cores, and was not saturated at that rate; a worst-case mix saturates it at about 10 requests/s. We ran two profiles against one Ethereum mainnet instance in 5-minute stages of fixed request rates:
 
-- **Realistic:** the method mix of a public RPC provider (Chainstack statistics, without `eth_chainId`, which the verifier answers locally): about 55 % `eth_call`, 13 % `eth_getTransactionReceipt`, 10 % `eth_blockNumber`, 7 % `eth_getBalance`, 5 % each `eth_getBlockByNumber` and `eth_getTransactionByHash`, 3 % `eth_getLogs`. Requests carry the client state and, for 70 % of them, the hash of the block the client already knows (`last_block_hash`). State and block queries (`eth_call`, `eth_getBalance`, `eth_getBlockByNumber`) ask for `latest` in 99 % of the cases, as real clients do; older blocks are reached through transactions, receipts and logs, of which 80 % lie in the latest 64 blocks, 15 % in the last 27 hours and 5 % up to two years back. Measured in December 2026 with a development build of v3.2.3 (`v3.2.3-14`).
+- **Realistic:** the method mix of a public RPC provider (Chainstack statistics, without `eth_chainId`, which the verifier answers locally): about 55 % `eth_call`, 13 % `eth_getTransactionReceipt`, 10 % `eth_blockNumber`, 7 % `eth_getBalance`, 5 % each `eth_getBlockByNumber` and `eth_getTransactionByHash`, 3 % `eth_getLogs`. Requests carry the client state and, for 70 % of them, the hash of the block the client already knows (`last_block_hash`). State and block queries (`eth_call`, `eth_getBalance`, `eth_getBlockByNumber`) ask for `latest` in 99 % of the cases, as real clients do; older blocks are reached through transactions, receipts and logs, of which 80 % lie in the latest 64 blocks, 15 % in the last 27 hours and 5 % up to two years back. Measured in December 2026 with a development build of v3.2.3 (`v3.2.3-18`) in two consecutive runs (140–220 and 240–340 requests/s), each with its own random sample of transactions and addresses.
 - **Worst case:** no client state, so a light client bootstrap (about 25 KB) is fetched and attached to every response; a mix dominated by full blocks, receipts and logs; half of the requests target older blocks up to two years back. Measured with v3.1.1.
 
 
-![Latency of one Ethereum mainnet prover with realistic traffic. p95 stays below 150 ms and p99 below 350 ms from 80 to 130 requests/s.](chart.png)
+![Latency of one Ethereum mainnet prover with realistic traffic. p95 stays below 250 ms and p99 below 600 ms from 140 to 340 requests/s.](chart.png)
 
 | Profile | Target load | Achieved | p50 latency | p95 latency | p99 latency | CPU (cores) | Event loop busy | Upstream requests/s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| realistic | 80 req/s | 79.5 req/s | 36 ms | 119 ms | 0.28 s | 0.66 | 33 % | 124 |
-| realistic | 90 req/s | 89.5 req/s | 37 ms | 115 ms | 0.26 s | 0.73 | 37 % | 139 |
-| realistic | 100 req/s | 99.4 req/s | 37 ms | 124 ms | 0.26 s | 0.80 | 40 % | 153 |
-| realistic | 110 req/s | 109.4 req/s | 41 ms | 129 ms | 0.27 s | 0.87 | 44 % | 168 |
-| realistic | 120 req/s | 119.4 req/s | 40 ms | 133 ms | 0.31 s | 0.91 | 46 % | 186 |
-| realistic | 130 req/s | 129.2 req/s | 42 ms | 147 ms | 0.35 s | 0.99 | 50 % | 209 |
+| realistic | 140 req/s | 137.3 req/s | 32 ms | 122 ms | 0.35 s | 0.76 | 37 % | 221 |
+| realistic | 160 req/s | 157.0 req/s | 32 ms | 121 ms | 0.29 s | 0.82 | 39 % | 252 |
+| realistic | 180 req/s | 176.7 req/s | 36 ms | 130 ms | 0.30 s | 0.97 | 45 % | 284 |
+| realistic | 200 req/s | 196.4 req/s | 37 ms | 138 ms | 0.33 s | 1.03 | 49 % | 315 |
+| realistic | 220 req/s | 215.9 req/s | 41 ms | 146 ms | 0.33 s | 1.12 | 54 % | 366 |
+| realistic | 240 req/s | 239.8 req/s | 39 ms | 169 ms | 0.48 s | 1.24 | 58 % | 365 |
+| realistic | 260 req/s | 259.8 req/s | 37 ms | 149 ms | 0.35 s | 1.30 | 61 % | 393 |
+| realistic | 280 req/s | 279.7 req/s | 38 ms | 165 ms | 0.40 s | 1.39 | 63 % | 422 |
+| realistic | 300 req/s | 299.7 req/s | 42 ms | 193 ms | 0.47 s | 1.51 | 67 % | 463 |
+| realistic | 320 req/s | 319.6 req/s | 49 ms | 234 ms | 0.58 s | 1.55 | 71 % | 528 |
+| realistic | 340 req/s | 339.6 req/s | 49 ms | 198 ms | 0.44 s | 1.65 | 74 % | 576 |
 | worst case | 2 req/s | 1.8 req/s | 117 ms | – | 2.1 s | about 0.25 | – | 9.5 |
 | worst case | 5 req/s | 4.5 req/s | 140 ms | – | 2.6 s | about 0.55 | – | 21 |
 | worst case | 10 req/s | 9.1 req/s | 467 ms | – | 5.1 s | about 1.0 | – | 41 |
@@ -394,14 +399,14 @@ With realistic client traffic, one prover instance served 130 requests/s at a p9
 
 The worst-case rows were measured with v3.1.1 in November 2026 and have not been repeated with the current build.
 
-- **CPU per request:** about 8 ms with realistic traffic, of which about 4 ms run on the event loop; 50–100 ms in the worst case (v3.1.1). The event loop is the limiting resource: it was 50 % busy at 130 requests/s and grew by about 3.4 ms per additional request, so we expect saturation well above 200 requests/s. Rates above 130 requests/s have not been measured yet.
-- **Latency per method** (realistic, 130 req/s): `eth_blockNumber` p50 2 ms, p95 26 ms; `eth_getBlockByNumber` p50 3 ms, p95 29 ms; `eth_getTransactionByHash` p50 11 ms, p95 92 ms; `eth_getBalance` p50 29 ms, p95 93 ms; `eth_getLogs` p50 43 ms, p95 0.14 s; `eth_call` p50 58 ms, p95 0.16 s; `eth_getTransactionReceipt` p50 65 ms, p95 0.17 s.
-- **Response sizes** (realistic): `eth_call` 11 KB, `eth_getTransactionReceipt` and `eth_getBalance` 5 KB, `eth_getTransactionByHash` 3 KB, `eth_blockNumber` 1.1 KB, `eth_getLogs` 2–5 KB, `eth_getBlockByNumber` about 180 KB; 17 KB on average across the mix.
-- **Errors:** 0.5–0.6 % of the requests failed at every stage, independent of the load. Nearly all were receipt, transaction and log requests the prover rejected because the block was not signed by a following block yet.
+- **CPU per request:** about 5 ms with realistic traffic, of which about 2.2–2.5 ms run on the event loop; 50–100 ms in the worst case (v3.1.1). The event loop is the limiting resource: it was 74 % busy at 340 requests/s and grew by about 1.6 ms per additional request, so we expect saturation at 400–500 requests/s. Rates above 340 requests/s have not been measured yet.
+- **Latency per method** (realistic, 340 req/s): `eth_blockNumber` p50 3 ms, p95 37 ms; `eth_getBlockByNumber` p50 4 ms, p95 40 ms; `eth_getTransactionByHash` p50 40 ms, p95 0.16 s; `eth_getBalance` p50 40 ms, p95 0.14 s; `eth_getLogs` p50 47 ms, p95 0.18 s; `eth_call` p50 64 ms, p95 0.22 s; `eth_getTransactionReceipt` p50 69 ms, p95 0.22 s.
+- **Response sizes** (realistic): `eth_call` 11 KB, `eth_getTransactionReceipt` and `eth_getBalance` 5 KB, `eth_getTransactionByHash` 3 KB, `eth_blockNumber` 1.1 KB, `eth_getLogs` 2–5 KB, `eth_getBlockByNumber` about 200 KB; 18 KB on average across the mix.
+- **Errors:** 0.07–0.12 % of the requests failed in the run from 240 to 340 requests/s. Most were `eth_getLogs` requests for the newest block, which the prover rejected because the block was not signed by a following block yet; from 300 requests/s on, 10–23 of about 90,000 requests per stage also ran into the client timeout of 30 s. In the run from 140 to 220 requests/s 1.8–1.9 % failed at every stage, independent of the load: receipt and transaction requests for a few of the sampled blocks were rejected as not signed yet throughout the run, which we are still investigating.
 - **Overload:** beyond the saturation point requests queue up, latency rises to tens of seconds and the health check eventually restarts the instance. Until load shedding is in place, the instance count should leave headroom (see Deployment).
-- **Earlier builds:** v3.2.1 saturated at 30–35 requests/s with a p95 latency of 1.2 s, because the in-memory cache evicted its newest entries once it was full and the event loop rebuilt them for almost every request.
+- **Earlier builds:** `v3.2.3-14` needed about 8 ms of CPU per request and reached 50 % event-loop load at 130 requests/s, because it rescanned the block receipts on every pass of a proof. v3.2.1 saturated at 30–35 requests/s with a p95 latency of 1.2 s, because the in-memory cache evicted its newest entries once it was full and the event loop rebuilt them for almost every request.
 
-For planning we use **100 requests/s per instance for realistic traffic** and 7 requests/s per instance for the worst case.
+For planning we use **200 requests/s per instance for realistic traffic** and 7 requests/s per instance for the worst case. At 200 requests/s the event loop was 49 % busy and p95 latency was 138 ms, which leaves a margin to the measured 340 requests/s for traffic that repeats queries less often than the test (see Load on the upstream nodes).
 
 ## Load on the upstream nodes
 
@@ -410,12 +415,13 @@ In remote mode, each client request triggers 2–4 requests to the execution and
 | Workload | Client load | Upstream requests | Per client request | memcached hit rate | Reaching the nodes per client request |
 | --- | --- | --- | --- | --- | --- |
 | Repetitive queries (integration test suite) | about 2 req/s | 3.6 req/s | 1.9 | 72–75 % | about 0.5 |
-| Realistic profile (4 GB memcached) | 130 req/s | 209 req/s | 1.6 | 27 % | about 1.2 |
+| Realistic profile (4 GB memcached) | 140 req/s | 221 req/s | 1.6 | 27 % | about 1.2 |
+| Realistic profile (4 GB memcached) | 340 req/s | 576 req/s | 1.7 | 38 % | about 1.0 |
 | Worst case, widely spread blocks | 10 req/s | 41 req/s | 4.1 | 39 % | about 2.5 |
 
 With realistic traffic most upstream requests are `eth_getProof` and `eth_createAccessList`, both triggered by `eth_call`; with block-heavy traffic, beacon blocks (`/eth/v2/beacon/blocks`), beacon headers and `eth_getBlockReceipts` dominate. The prover received about 150 KB from the nodes per client request with realistic traffic and about 390 KB with block-heavy traffic. Upstream latency stayed at 5–30 ms per request on our nodes.
 
-The low memcached hit rate in the realistic test comes from the test itself: almost every `eth_call` asked for a different address at the newest block, and each new block creates new cache keys. Real users concentrate on popular contracts and addresses, so we expect a higher hit rate in production.
+The memcached hit rate in the realistic test comes from the test itself: almost every `eth_call` asked for a different address at the newest block, and each new block creates new cache keys, as responses for the newest block are cached for 12 s only. The test draws its `eth_call` parameters from a fixed set of a few thousand combinations of contract and address, so the hit rate rises with the request rate, from 27 % at 140 requests/s to 38 % at 340 requests/s. At 240–340 requests/s memcached served 36 % of the `eth_getProof` requests, 23 % of the `eth_createAccessList` requests and 99 % of the `eth_getBlockReceipts` requests. The high rate for receipts does not depend on the test: the prover never forwards `eth_getTransactionReceipt` to the nodes, but fetches `eth_getBlockReceipts` once per block and keeps the Merkle trie of the receipts in its in-memory cache, so requests for any other transaction of the same block are served from the caches. `eth_getTransactionByHash` is likewise answered from the transaction cache for recent blocks. Since v3.2.3 the in-memory cache evicts its least recently used entries instead of its newest ones, so these entries stay available under load. Real users concentrate on popular contracts and addresses, so we expect a higher hit rate in production; traffic that never repeats a query would instead send all `eth_getProof` and `eth_createAccessList` requests to the nodes.
 
 Independent of client load, each prover also keeps a permanent connection to the beacon event stream, fetches every new block as it arrives, and periodically backfills the period store (see Storage).
 
@@ -458,15 +464,17 @@ Our [ETH Node Checker](https://beacon-check.colibri-proof.tech/) tests an execut
 
 ## Recommended deployment
 
-Run one prover instance per 100 requests/s of expected peak traffic behind a load balancer, give each instance two CPU cores, and share one memcached of 2–4 GB per chain between them. One instance used about one core at 130 requests/s, split between the event loop and the worker threads; the single-threaded event loop limits an instance, so more than two cores per instance do not add capacity.
+Run one prover instance per 200 requests/s of expected peak traffic behind a load balancer, give each instance two CPU cores, and share one memcached of 2–4 GB per chain between them. One instance used about 1.2 cores at 240 requests/s and 1.7 cores at 340 requests/s, split between the event loop and the worker threads; the single-threaded event loop limits an instance, so more than two cores per instance do not add capacity.
 
 | Target load (remote mode) | Instances, realistic traffic | Instances, worst case | RAM incl. memcached | Egress to clients | Traffic from nodes |
 | --- | --- | --- | --- | --- | --- |
 | 10 req/s | 1 | 2 | 2.5–4.5 GB | about 1.5 Mbit/s | about 12 Mbit/s |
 | 50 req/s | 1 | 7–8 | 2.5–6 GB | about 7 Mbit/s | about 60 Mbit/s |
-| 100 req/s | 1–2 | 14–16 | 2.5–8 GB | about 14 Mbit/s | about 120 Mbit/s |
+| 100 req/s | 1 | 14–16 | 2.5–8 GB | about 14 Mbit/s | about 120 Mbit/s |
+| 200 req/s | 1–2 | 28–30 | 2.5–12 GB | about 29 Mbit/s | about 240 Mbit/s |
+| 400 req/s | 2–3 | 57–60 | 3–20 GB | about 58 Mbit/s | about 480 Mbit/s |
 
-These are planning values based on 100 requests/s per instance for realistic traffic and 7 for the worst case; the traffic columns assume realistic traffic (worst case: about 8× the egress and 2.5× the node traffic). We recommend at least two instances per chain for redundancy. Add the Kona bridges for OP Stack chains on top (see Baseline resource usage). Placing the provers in the same network as the nodes keeps the upstream traffic local.
+These are planning values based on 200 requests/s per instance for realistic traffic and 7 for the worst case; the traffic columns assume realistic traffic (worst case: about 8× the egress and 2.5× the node traffic). We recommend at least two instances per chain for redundancy. Add the Kona bridges for OP Stack chains on top (see Baseline resource usage). Placing the provers in the same network as the nodes keeps the upstream traffic local.
 
 **Configuration**
 
@@ -497,7 +505,7 @@ We also recommend the standard memcached exporter: a steady eviction rate (`memc
 
 We are working on raising the capacity per instance, so the figures in this document are a conservative baseline rather than a ceiling.
 
-- **Event loop:** large upstream responses are now validated in worker threads. Next we move the remaining work on large responses (repeated scans of block receipts, Merkle proofs for historical blocks) off the event loop, so that one instance can use more than one core.
+- **Event loop:** large upstream responses are now validated in worker threads, and block receipts are no longer scanned repeatedly. Next we move the remaining work (Merkle proofs for historical blocks, validation of `eth_getProof` responses) off the event loop, so that one instance can use more than one core.
 - **Load shedding:** answering with HTTP 503 above a configurable number of open requests, so that the load balancer moves traffic to another instance instead of queueing it.
 - **Latency metrics:** histograms per method, so p95 and p99 latency can be monitored directly.
 
