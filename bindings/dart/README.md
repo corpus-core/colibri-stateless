@@ -219,7 +219,7 @@ Recommended: publish from a clean git state and after running `dart test`.
 
 ### CI (automated on release tags)
 
-Pushing a tag `vX.Y.Z` runs [`.github/workflows/publish-dart.yml`](../../.github/workflows/publish-dart.yml), which builds Flutter natives first, then publishes `colibri_stateless` and `colibri_flutter` via [OIDC automated publishing](https://dart.dev/tools/pub/automated-publishing) (no `PUB_TOKEN` / long-lived secrets). Only exact `vX.Y.Z` tags are published (prerelease tags like `v1.2.3-rc.1` are not).
+Pushing a tag `vX.Y.Z` runs the `publish-pubdev` job in [`.github/workflows/bindings-dart.yml`](../../.github/workflows/bindings-dart.yml) as part of the main CI pipeline. It starts after the Dart and Flutter tests, builds Flutter natives, then publishes `colibri_stateless` and `colibri_flutter` via [OIDC automated publishing](https://dart.dev/tools/pub/automated-publishing) (no `PUB_TOKEN` / long-lived secrets). Only exact `vX.Y.Z` tags are published (prerelease tags like `v1.2.3-rc.1` are not).
 
 One-time setup on pub.dev (Admin → Automated publishing → GitHub Actions) for **both** packages:
 
