@@ -318,17 +318,16 @@ static void prover_request_free(request_t* req, uint32_t result_len) {
 }
 // --- executed in worker-thread ---
 // Validates every data_request_t in ctx->state that has a validator attached,
-// no previous error, a response, and whose response is at least
-// `C4_RESPONSE_VALIDATE_INLINE_MAX` bytes. Validators touch only the request,
-// so one worker may run them while the event loop handles other clients.
-// Validators for a single prover context run serially in that one worker.
-// A second worker on the same context is not safe; `response_validate_ran`
-// stops this dispatcher from queuing one.
+// no previous error, and a response. Size does not matter here: once a worker
+// is scheduled for a large payload, the small ones of the same batch ride
+// along. Validators touch only the request, so one worker may run them while
+// the event loop handles other clients. Validators for a single prover context
+// run serially in that one worker. A second worker on the same context is not
+// safe; `response_validate_ran` stops this dispatcher from queuing one.
 static void c4_validate_responses_worker(uv_work_t* uv_req) {
   validate_work_t* work = (validate_work_t*) uv_req->data;
   for (data_request_t* d = work->ctx->state.requests; d; d = d->next) {
     if (!d->validate || d->validated || d->error || !d->response.data) continue;
-    if (d->response.len < C4_RESPONSE_VALIDATE_INLINE_MAX) continue;
     d->validate(d);
   }
 }
@@ -352,10 +351,11 @@ static void c4_validate_responses_after(uv_work_t* uv_req, int status) {
 }
 
 // Checks whether any response validators need to run before the next
-// `prover_execute` pass. Small responses are validated inline on the event
-// loop; the request that owns them is likely to be processed in the same tick
-// anyway. Responses at or above `C4_RESPONSE_VALIDATE_INLINE_MAX` bytes are
-// batched into a single `uv_queue_work` so the event loop stays responsive.
+// `prover_execute` pass. A batch that contains at least one response of
+// `C4_RESPONSE_VALIDATE_INLINE_MAX` bytes or more is validated entirely in
+// one worker, including the smaller responses of that batch. Only a batch
+// of exclusively small responses stays on the event loop, because scheduling
+// a worker for those alone would cost more than the check.
 //
 // Returns `true` when the worker has been queued (caller must return and wait
 // for the after-callback) and `false` otherwise (either no candidates at all
@@ -367,29 +367,29 @@ static bool c4_check_validate_request(request_t* req) {
   if (req->response_validate_ran) return false;
   prover_ctx_t* ctx = (prover_ctx_t*) req->ctx;
 
-  size_t large_count  = 0;
-  size_t inline_count = 0;
+  bool has_large = false;
+  bool has_small = false;
   for (data_request_t* d = ctx->state.requests; d; d = d->next) {
     if (!d->validate || d->validated || d->error || !d->response.data) continue;
     if (d->response.len >= C4_RESPONSE_VALIDATE_INLINE_MAX)
-      large_count++;
+      has_large = true;
     else
-      inline_count++;
+      has_small = true;
   }
 
   req->response_validate_ran = true;
 
-  // Validate small payloads inline -- the worker scheduling overhead would
-  // dominate for a few hundred bytes.
-  if (inline_count) {
-    for (data_request_t* d = ctx->state.requests; d; d = d->next) {
-      if (!d->validate || d->validated || d->error || !d->response.data) continue;
-      if (d->response.len >= C4_RESPONSE_VALIDATE_INLINE_MAX) continue;
-      d->validate(d);
+  // A large payload already pays for the worker. The small ones of this batch
+  // are validated there too, so the event loop does not spend time on them.
+  if (!has_large) {
+    if (has_small) {
+      for (data_request_t* d = ctx->state.requests; d; d = d->next) {
+        if (!d->validate || d->validated || d->error || !d->response.data) continue;
+        d->validate(d);
+      }
     }
+    return false;
   }
-
-  if (!large_count) return false;
 
   validate_work_t* work = (validate_work_t*) safe_calloc(1, sizeof(validate_work_t));
   work->req_obj         = req;

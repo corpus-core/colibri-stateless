@@ -229,10 +229,10 @@ typedef enum {
  * Response size threshold (bytes) at which response validation is offloaded to
  * a worker thread by the HTTP server.
  *
- * Responses shorter than this are validated inline on the libuv event loop
- * because the overhead of scheduling a worker exceeds the cost of a small
- * schema/SSZ check. Values at or above this threshold are batched into a
- * single `uv_queue_work` call before the next `prover_execute` pass.
+ * A batch that contains at least one response of this size or larger is
+ * validated entirely in one worker thread, including the shorter responses
+ * of that batch. A batch of only shorter responses stays on the libuv event
+ * loop, because scheduling a worker would cost more than the check itself.
  */
 #define C4_RESPONSE_VALIDATE_INLINE_MAX 30000u
 
@@ -246,14 +246,17 @@ struct data_request;
  * response has arrived. Contract:
  *
  * - On success set `req->validated = true` and leave `req->response` intact.
- * - On a schema/SSZ failure call `c4_data_request_reject`. That frees
- *   `req->response`. Any `json_t` previously parsed out of that buffer
- *   (for example the `result` view from `c4_send_eth_rpc`) is then invalid
- *   and must not be read after the caller returns `C4_ERROR`.
- *   `req->response.data`, when non-NULL, must come from a `safe_malloc`-family
- *   allocator (`bytes_dup`, the HTTP client buffer, SSZ output).
- * - On a non-result response (JSON-RPC `error`, `result: null`, missing
- *   `result`) the callback MUST leave both `response` and `validated`
+ * - On a hard failure call `c4_data_request_reject`. That covers a schema/SSZ
+ *   mismatch and a body that is not a JSON object (or whose tokens do not
+ *   parse) when the validator expects a JSON-RPC envelope. The call frees
+ *   `req->response`. Any `json_t`
+ *   previously parsed out of that buffer (for example the `result` view from
+ *   `c4_send_eth_rpc`) is then invalid and must not be read after the caller
+ *   returns `C4_ERROR`. `req->response.data`, when non-NULL, must come from a
+ *   `safe_malloc`-family allocator (`bytes_dup`, the HTTP client buffer, SSZ
+ *   output).
+ * - On a well-formed non-result response (JSON-RPC `error`, `result: null`,
+ *   missing `result`) the callback MUST leave both `response` and `validated`
  *   untouched so the request-producing helper can still decide to retry.
  *
  * The callback is intentionally restricted to the request itself (no

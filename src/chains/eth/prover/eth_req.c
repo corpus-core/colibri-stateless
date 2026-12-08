@@ -68,32 +68,61 @@ static bool is_nullable_method(char* method) {
   return method && (strcmp(method, "eth_getTransactionByHash") == 0 || strcmp(method, "eth_getTransactionByBlockHashAndIndex") == 0 || strcmp(method, "eth_getTransactionByBlockNumberAndIndex") == 0 || strcmp(method, "eth_getTransactionReceipt") == 0);
 }
 
+/** Outcome of one walk over a JSON-RPC response body. */
+typedef enum {
+  ETH_RPC_EXTRACT_OK = 0,    ///< `*out_result` holds a usable success result
+  ETH_RPC_EXTRACT_NO_RESULT, ///< well-formed envelope, but no usable result
+  ETH_RPC_EXTRACT_MALFORMED  ///< body is not a JSON object or is truncated
+} eth_rpc_extract_t;
+
+/**
+ * Bounded view of `req->response` as a JSON object.
+ *
+ * Whitespace is scanned only inside `response.len`, so an all-whitespace
+ * payload cannot read one byte past the buffer. The returned `.len` runs to
+ * the end of the buffer, not to the matching `}`. `json_next_value` still
+ * scans until a NUL, so callers must NUL-terminate `response` (`curl` and
+ * `strdup` paths do; a raw `bytes_dup` does not).
+ *
+ * @param req request whose `response` is the JSON-RPC body
+ * @return object view, or `JSON_TYPE_INVALID` when the body is missing or not an object
+ */
+static json_t eth_rpc_response_object(const data_request_t* req) {
+  json_t invalid = {.type = JSON_TYPE_INVALID, .start = NULL, .len = 0};
+  if (!req || !req->response.data || !req->response.len) return invalid;
+  const char* body     = (const char*) req->response.data;
+  const char* body_end = body + req->response.len;
+  while (body < body_end && (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n')) body++;
+  if (body >= body_end || *body != '{') return invalid;
+  return (json_t) {.type = JSON_TYPE_OBJECT, .start = body, .len = (size_t) (body_end - body)};
+}
+
 /**
  * Walks the JSON-RPC envelope in `req->response` exactly once and extracts
  * the top-level `result` property into `*out_result`.
  *
- * Returns `true` only when the envelope carries a usable success result
- * (object / array / string / number / bool). On any of the non-result cases
- * -- malformed envelope, JSON-RPC `error` property present, missing or null
- * `result` -- returns `false` and leaves `*out_result` untouched. Validator
- * callbacks rely on this so they only touch `response` when they are certain
- * the schema check applies; the state-lag / null-receipt / retry logic in
- * `c4_send_eth_rpc` stays authoritative for the non-result paths.
+ * Returns `ETH_RPC_EXTRACT_OK` only when the envelope carries a usable
+ * success result (object / array / string / number / bool). A well-formed
+ * non-result envelope -- JSON-RPC `error` property present, missing or null
+ * `result` -- returns `ETH_RPC_EXTRACT_NO_RESULT` and leaves `*out_result`
+ * untouched. Callers must not modify the request in that case: the
+ * state-lag / null-receipt / retry logic in `c4_send_eth_rpc` stays
+ * authoritative for those paths and re-reads the small body with `json_get`.
+ * A body that is not a JSON object, or whose tokens do not parse, returns
+ * `ETH_RPC_EXTRACT_MALFORMED`.
  *
  * `json_next_value` scans until a NUL. Callers must NUL-terminate `response`
  * (`curl` and `strdup` paths do; a raw `bytes_dup` does not).
+ *
+ * @param req request whose `response` is the JSON-RPC body
+ * @param out_result receives the `result` value on `ETH_RPC_EXTRACT_OK`
+ * @return how the body was classified
  */
-static bool eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
-  if (!req || !req->response.data || !req->response.len) return false;
-  const char* body     = (const char*) req->response.data;
-  const char* body_end = body + req->response.len;
-  while (body < body_end && (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n')) body++;
-  json_t response = {.type  = (body < body_end && *body == '{') ? JSON_TYPE_OBJECT : JSON_TYPE_INVALID,
-                     .start = body,
-                     .len   = (size_t) (body_end - body)};
-  if (response.type != JSON_TYPE_OBJECT) return false;
-  json_t  error = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
-  json_t  res   = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
+static eth_rpc_extract_t eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
+  json_t response = eth_rpc_response_object(req);
+  if (response.type != JSON_TYPE_OBJECT || !out_result) return ETH_RPC_EXTRACT_MALFORMED;
+  json_t  error = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
+  json_t  res   = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
   bytes_t name  = NULL_BYTES;
   json_t  prop  = json_next_value(response, &name, JSON_NEXT_FIRST);
   for (; prop.type != JSON_TYPE_NOT_FOUND && prop.type != JSON_TYPE_INVALID;
@@ -103,11 +132,35 @@ static bool eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
     else if (name.len == 6 && memcmp(name.data, "result", 6) == 0 && res.type == JSON_TYPE_NOT_FOUND)
       res = prop;
   }
-  if (prop.type == JSON_TYPE_INVALID) return false;
-  if (error.type != JSON_TYPE_NOT_FOUND) return false;
-  if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID || res.type == JSON_TYPE_NULL) return false;
+  if (prop.type == JSON_TYPE_INVALID) return ETH_RPC_EXTRACT_MALFORMED;
+  if (error.type != JSON_TYPE_NOT_FOUND) return ETH_RPC_EXTRACT_NO_RESULT;
+  if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID || res.type == JSON_TYPE_NULL) return ETH_RPC_EXTRACT_NO_RESULT;
   *out_result = res;
-  return true;
+  return ETH_RPC_EXTRACT_OK;
+}
+
+/**
+ * Classifies `req->response` for a schema validator.
+ *
+ * A malformed body is rejected here (`req->error` set, response freed) so the
+ * caller cannot treat it as success. A well-formed envelope without a usable
+ * result is left untouched.
+ *
+ * @param req request whose `response` is the JSON-RPC body
+ * @param out_result receives the `result` value when this returns `true`
+ * @return `true` when `*out_result` is ready for the schema check
+ */
+static bool eth_rpc_take_result(data_request_t* req, json_t* out_result) {
+  switch (eth_rpc_extract_result(req, out_result)) {
+    case ETH_RPC_EXTRACT_OK:
+      return true;
+    case ETH_RPC_EXTRACT_NO_RESULT:
+      return false;
+    case ETH_RPC_EXTRACT_MALFORMED:
+      break;
+  }
+  c4_data_request_reject(req, "Invalid JSON response");
+  return false;
 }
 
 /**
@@ -119,7 +172,7 @@ static bool eth_rpc_extract_result(data_request_t* req, json_t* out_result) {
  */
 static void eth_validate_block_receipts(data_request_t* req) {
   json_t result = {0};
-  if (!eth_rpc_extract_result(req, &result)) return;
+  if (!eth_rpc_take_result(req, &result)) return;
   const char* err = json_validate_cached(result, "[" JSON_RECEIPTS_FIELDS "]", "Invalid results for Block Receipts: ");
   if (err) {
     c4_data_request_reject(req, err);
@@ -132,7 +185,7 @@ static void eth_validate_block_receipts(data_request_t* req) {
 /** Validator callback for `eth_getLogs` responses. */
 static void eth_validate_get_logs(data_request_t* req) {
   json_t result = {0};
-  if (!eth_rpc_extract_result(req, &result)) return;
+  if (!eth_rpc_take_result(req, &result)) return;
   const char* err = json_validate(result, "[" JSON_LOG_FIELDS "]", "Invalid results for Logs: ");
   if (err) {
     c4_data_request_reject(req, err);
@@ -145,7 +198,7 @@ static void eth_validate_get_logs(data_request_t* req) {
 /** Validator callback for `eth_getProof` responses. */
 static void eth_validate_get_proof(data_request_t* req) {
   json_t result = {0};
-  if (!eth_rpc_extract_result(req, &result)) return;
+  if (!eth_rpc_take_result(req, &result)) return;
   const char* err = json_validate(result, JSON_ETH_PROOF_FIELDS, "Invalid results for eth_getProof: ");
   if (err) {
     c4_data_request_reject(req, err);
@@ -593,62 +646,52 @@ c4_status_t c4_send_eth_rpc(prover_ctx_t* ctx, char* method, char* params, uint3
     buffer_free(&buffer);
     if (c4_state_is_pending(data_request)) return C4_PENDING;
     if (!data_request->error && data_request->response.data) {
-      // Responses can be large (block receipts > 800kB) and this function runs on every prover pass,
-      // so we walk the top-level properties exactly once and pick up `error` and `result` on the way
-      // instead of scanning the whole body for json_parse and again for each json_get.
-      const char* body     = (const char*) data_request->response.data;
-      const char* body_end = body + data_request->response.len;
-      // Stay inside `response.len`. The body is not guaranteed to be NUL-terminated,
-      // so an unbounded whitespace scan would read one byte past an all-whitespace payload.
-      while (body < body_end && (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n')) body++;
-      json_t response = {.type  = (body < body_end && *body == '{') ? JSON_TYPE_OBJECT : JSON_TYPE_INVALID,
-                         .start = body,
-                         .len   = (size_t) (body_end - body)};
-      json_t  error    = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
-      json_t  res      = {.type = JSON_TYPE_NOT_FOUND, .start = body, .len = 0};
-      bytes_t name     = NULL_BYTES;
-      json_t  prop     = json_next_value(response, &name, JSON_NEXT_FIRST);
-      for (; prop.type != JSON_TYPE_NOT_FOUND && prop.type != JSON_TYPE_INVALID; prop = json_next_value(prop, &name, JSON_NEXT_PROPERTY)) {
-        if (name.len == 5 && memcmp(name.data, "error", 5) == 0 && error.type == JSON_TYPE_NOT_FOUND)
-          error = prop;
-        else if (name.len == 6 && memcmp(name.data, "result", 6) == 0 && res.type == JSON_TYPE_NOT_FOUND)
-          res = prop;
-      }
-      if (prop.type == JSON_TYPE_INVALID) { // not an object, or the body is truncated / malformed
+      // Large success bodies (block receipts > 800kB) are walked once by
+      // `eth_rpc_extract_result`. Only a well-formed envelope without a usable
+      // result -- an error object, `result: null`, a missing result -- is read
+      // again with `json_get`. Those payloads are small.
+      json_t            res       = {0};
+      eth_rpc_extract_t extracted = eth_rpc_extract_result(data_request, &res);
+      if (extracted == ETH_RPC_EXTRACT_MALFORMED) {
         ctx->state.error = strdup("Invalid JSON response");
         return C4_ERROR;
       }
+      if (extracted == ETH_RPC_EXTRACT_NO_RESULT) {
+        json_t response = eth_rpc_response_object(data_request);
+        json_t error    = json_get(response, "error");
+        res             = json_get(response, "result");
 
-      if (error.type == JSON_TYPE_OBJECT) {
-        json_t code    = json_get(error, "code");
-        json_t message = json_get(error, "message");
-        if (code.len == 6 && strncmp(code.start, "-32602", 6) == 0)
-          RETRY_REQUEST(data_request);
-        else if (message.type == JSON_TYPE_STRING && is_state_lag_error(message.start, message.len) &&
-                 c4_state_retry_after(data_request, ETH_STATE_LAG_RETRY_DELAY_MS << data_request->retry_count, ETH_STATE_LAG_MAX_RETRIES))
-          return C4_PENDING;
-#ifdef ETH_OBLIVIOUS
-        else if (strcmp(method, "eth_getProof") == 0 && eth_is_oblivious_unavailable(response)) {
-          // Oblivious node reported the requested state as not yet available.
-          // Retry the SAME node after a short delay (bounded), instead of
-          // failing the whole proof. Covers the locally generated
-          // colibri_proofCall in hybrid mode whose eth_getProof requests are
-          // routed to the oblivious node by the host.
-          if (c4_state_retry_after(data_request, eth_oblivious_retry_delay(ctx->chain_id, data_request->retry_count), ETH_OBLIVIOUS_MAX_RETRIES))
+        if (error.type == JSON_TYPE_OBJECT) {
+          json_t code    = json_get(error, "code");
+          json_t message = json_get(error, "message");
+          if (code.len == 6 && strncmp(code.start, "-32602", 6) == 0)
+            RETRY_REQUEST(data_request);
+          else if (message.type == JSON_TYPE_STRING && is_state_lag_error(message.start, message.len) &&
+                   c4_state_retry_after(data_request, ETH_STATE_LAG_RETRY_DELAY_MS << data_request->retry_count, ETH_STATE_LAG_MAX_RETRIES))
             return C4_PENDING;
-          THROW_ERROR_WITH("oblivious node did not provide the proof within the retry budget for %s (params: %s) : %j", method, params, json_get(error, "message"));
-        }
+#ifdef ETH_OBLIVIOUS
+          else if (strcmp(method, "eth_getProof") == 0 && eth_is_oblivious_unavailable(response)) {
+            // Oblivious node reported the requested state as not yet available.
+            // Retry the SAME node after a short delay (bounded), instead of
+            // failing the whole proof. Covers the locally generated
+            // colibri_proofCall in hybrid mode whose eth_getProof requests are
+            // routed to the oblivious node by the host.
+            if (c4_state_retry_after(data_request, eth_oblivious_retry_delay(ctx->chain_id, data_request->retry_count), ETH_OBLIVIOUS_MAX_RETRIES))
+              return C4_PENDING;
+            THROW_ERROR_WITH("oblivious node did not provide the proof within the retry budget for %s (params: %s) : %j", method, params, json_get(error, "message"));
+          }
 #endif
-        else
-          THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s) : %j", method, params, json_get(error, "message"));
-      }
-      else if (error.type == JSON_TYPE_STRING)
-        THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s) : %j", method, params, error);
+          else
+            THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s) : %j", method, params, json_get(error, "message"));
+        }
+        else if (error.type == JSON_TYPE_STRING)
+          THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s) : %j", method, params, error);
 
-      if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID ||
-          (res.type == JSON_TYPE_NULL && (strcmp(method, "eth_getBlockReceipts") == 0)))
-        RETRY_REQUEST(data_request);
-      //      THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s): Invalid JSON response (no result)", method, params);
+        if (res.type == JSON_TYPE_NOT_FOUND || res.type == JSON_TYPE_INVALID ||
+            (res.type == JSON_TYPE_NULL && (strcmp(method, "eth_getBlockReceipts") == 0)))
+          RETRY_REQUEST(data_request);
+        //      THROW_ERROR_WITH("Error when calling eth-rpc for %s (params: %s): Invalid JSON response (no result)", method, params);
+      }
 
 #ifdef ETH_OBLIVIOUS
       // Feed the adaptive oblivious-retry learner. Only when at least one

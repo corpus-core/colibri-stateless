@@ -344,6 +344,75 @@ void test_eth_getBlockReceipts_validator_ignores_rpc_error(void) {
   c4_prover_free(ctx);
 }
 
+/** A body that is not a JSON object is a hard failure: the validator frees
+ *  the response and sets `req->error`. */
+void test_eth_getBlockReceipts_validator_rejects_malformed_json(void) {
+  prover_ctx_t* ctx      = c4_prover_create("eth_getBlockReceipts", "[\"0x1\"]", C4_CHAIN_MAINNET, 0);
+  json_t        block    = {.start = "\"0x1\"", .len = 5, .type = JSON_TYPE_STRING};
+  json_t        receipts = {0};
+
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, eth_getBlockReceipts(ctx, block, &receipts));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+  TEST_ASSERT_NOT_NULL(req->validate);
+
+  const char* body = "not-json";
+  req->response    = bytes((uint8_t*) strdup(body), (uint32_t) strlen(body));
+
+  req->validate(req);
+  TEST_ASSERT_FALSE(req->validated);
+  TEST_ASSERT_NULL(req->response.data);
+  TEST_ASSERT_NOT_NULL(req->error);
+  TEST_ASSERT_NOT_NULL(strstr(req->error, "Invalid JSON response"));
+
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, eth_getBlockReceipts(ctx, block, &receipts));
+  TEST_ASSERT_NOT_NULL(ctx->state.error);
+
+  c4_prover_free(ctx);
+}
+
+/** A truncated object is malformed even though it starts with `{`. */
+void test_eth_getBlockReceipts_validator_rejects_truncated_json(void) {
+  prover_ctx_t* ctx      = c4_prover_create("eth_getBlockReceipts", "[\"0x1\"]", C4_CHAIN_MAINNET, 0);
+  json_t        block    = {.start = "\"0x1\"", .len = 5, .type = JSON_TYPE_STRING};
+  json_t        receipts = {0};
+
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, eth_getBlockReceipts(ctx, block, &receipts));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+
+  const char* body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":";
+  req->response    = bytes((uint8_t*) strdup(body), (uint32_t) strlen(body));
+
+  req->validate(req);
+  TEST_ASSERT_FALSE(req->validated);
+  TEST_ASSERT_NULL(req->response.data);
+  TEST_ASSERT_NOT_NULL(req->error);
+
+  c4_prover_free(ctx);
+}
+
+/** `result: null` is a retry signal for receipts, not a hard validation error. */
+void test_eth_getBlockReceipts_validator_ignores_null_result(void) {
+  prover_ctx_t* ctx      = c4_prover_create("eth_getBlockReceipts", "[\"0x1\"]", C4_CHAIN_MAINNET, 0);
+  json_t        block    = {.start = "\"0x1\"", .len = 5, .type = JSON_TYPE_STRING};
+  json_t        receipts = {0};
+
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, eth_getBlockReceipts(ctx, block, &receipts));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+
+  const char* body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}";
+  req->response    = bytes((uint8_t*) strdup(body), (uint32_t) strlen(body));
+
+  req->validate(req);
+  TEST_ASSERT_FALSE(req->validated);
+  TEST_ASSERT_NOT_NULL(req->response.data);
+  TEST_ASSERT_NULL(req->error);
+
+  c4_prover_free(ctx);
+}
+
 void test_eth_get_logs_attaches_validator(void) {
   prover_ctx_t* ctx    = c4_prover_create("eth_getLogs", "[{}]", C4_CHAIN_MAINNET, 0);
   json_t        params = {.start = "{}", .len = 2, .type = JSON_TYPE_OBJECT};
@@ -418,6 +487,27 @@ void test_eth_get_logs_validator_ignores_rpc_error(void) {
 
   TEST_ASSERT_EQUAL_INT(C4_ERROR, eth_get_logs(ctx, params, &logs));
   TEST_ASSERT_NOT_NULL(ctx->state.error);
+
+  c4_prover_free(ctx);
+}
+
+void test_eth_get_logs_validator_rejects_malformed_json(void) {
+  prover_ctx_t* ctx    = c4_prover_create("eth_getLogs", "[{}]", C4_CHAIN_MAINNET, 0);
+  json_t        params = {.start = "{}", .len = 2, .type = JSON_TYPE_OBJECT};
+  json_t        logs   = {0};
+
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, eth_get_logs(ctx, params, &logs));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+  TEST_ASSERT_NOT_NULL(req->validate);
+
+  const char* body = "not-json";
+  req->response    = bytes((uint8_t*) strdup(body), (uint32_t) strlen(body));
+
+  req->validate(req);
+  TEST_ASSERT_FALSE(req->validated);
+  TEST_ASSERT_NULL(req->response.data);
+  TEST_ASSERT_NOT_NULL(req->error);
 
   c4_prover_free(ctx);
 }
@@ -502,6 +592,28 @@ void test_eth_get_proof_validator_ignores_rpc_error(void) {
 
   TEST_ASSERT_EQUAL_INT(C4_ERROR, eth_get_proof(ctx, addr, keys, &proof, 1));
   TEST_ASSERT_NOT_NULL(ctx->state.error);
+
+  c4_prover_free(ctx);
+}
+
+void test_eth_get_proof_validator_rejects_malformed_json(void) {
+  prover_ctx_t* ctx   = c4_prover_create("eth_getProof", "[\"0x0000000000000000000000000000000000000001\",[],\"0x1\"]", C4_CHAIN_MAINNET, 0);
+  json_t        addr  = {.start = k_proof_addr, .len = 44, .type = JSON_TYPE_STRING};
+  json_t        keys  = {.start = "[]", .len = 2, .type = JSON_TYPE_ARRAY};
+  json_t        proof = {0};
+
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, eth_get_proof(ctx, addr, keys, &proof, 1));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+  TEST_ASSERT_NOT_NULL(req->validate);
+
+  const char* body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":";
+  req->response    = bytes((uint8_t*) strdup(body), (uint32_t) strlen(body));
+
+  req->validate(req);
+  TEST_ASSERT_FALSE(req->validated);
+  TEST_ASSERT_NULL(req->response.data);
+  TEST_ASSERT_NOT_NULL(req->error);
 
   c4_prover_free(ctx);
 }
@@ -648,14 +760,19 @@ int main(void) {
   RUN_TEST(test_eth_getBlockReceipts_fallback_rejects_invalid_shape);
   RUN_TEST(test_eth_getBlockReceipts_skips_when_prevalidated);
   RUN_TEST(test_eth_getBlockReceipts_validator_ignores_rpc_error);
+  RUN_TEST(test_eth_getBlockReceipts_validator_rejects_malformed_json);
+  RUN_TEST(test_eth_getBlockReceipts_validator_rejects_truncated_json);
+  RUN_TEST(test_eth_getBlockReceipts_validator_ignores_null_result);
   RUN_TEST(test_eth_get_logs_attaches_validator);
   RUN_TEST(test_eth_get_logs_fallback_rejects_invalid_shape);
   RUN_TEST(test_eth_get_logs_skips_when_prevalidated);
   RUN_TEST(test_eth_get_logs_validator_ignores_rpc_error);
+  RUN_TEST(test_eth_get_logs_validator_rejects_malformed_json);
   RUN_TEST(test_eth_get_proof_attaches_validator);
   RUN_TEST(test_eth_get_proof_fallback_rejects_invalid_shape);
   RUN_TEST(test_eth_get_proof_skips_when_prevalidated);
   RUN_TEST(test_eth_get_proof_validator_ignores_rpc_error);
+  RUN_TEST(test_eth_get_proof_validator_rejects_malformed_json);
   RUN_TEST(test_response_validate_threshold_value);
   RUN_TEST(test_cl_fetch_signed_beacon_block_attaches_validator);
   RUN_TEST(test_cl_validate_response_ignores_json_body);
