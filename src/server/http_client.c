@@ -653,9 +653,11 @@ static void handle_curl_events() {
         tracing_finish(r->attempt_span);
         r->attempt_span = NULL;
       }
-      log_info(GREEN("   [curl ]") " %s -> OK %d bytes, %d ms from " BLUE("%s"),
-               c4_req_info(r->req->type, r->req->url, r->req->payload),
-               r->buffer.data.len, (int) response_time, server_name);
+      // Successful outgoing calls are verbose under load; only show them at debug level.
+      if (c4_get_log_level() >= LOG_DEBUG)
+        log_info(GREEN("   [curl ]") " %s -> OK %d bytes, %d ms from " BLUE("%s"),
+                 c4_req_info(r->req->type, r->req->url, r->req->payload),
+                 r->buffer.data.len, (int) response_time, server_name);
       r->req->response = response; // set the response
       cache_response(r);           // and write to cache
 
@@ -1214,8 +1216,9 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
     // callback will be called when the pending-request is done
   }
   else if (value) { // there is a cached response
-    // Cache hit - create response from cached data
-    log_info(GRAY("   [cache]") " %s", c4_req_info(r->req->type, r->req->url, r->req->payload));
+    // Cache hit - create response from cached data (verbose under load, debug only)
+    if (c4_get_log_level() >= LOG_DEBUG)
+      log_info(GRAY("   [cache]") " %s", c4_req_info(r->req->type, r->req->url, r->req->payload));
     r->req->response = bytes_dup(bytes(value, value_len));
     r->curl          = NULL; // Mark as done
     r->cached        = true;

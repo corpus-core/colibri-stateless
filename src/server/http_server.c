@@ -361,6 +361,9 @@ static char* method_str(data_request_method_t method) {
 }
 
 static void log_request(client_t* client) {
+  // The incoming-request line is only useful during debugging; the completion log
+  // (::[ OK ] / ::[ERR ]) already carries method, path and client id for normal runs.
+  if (c4_get_log_level() < LOG_DEBUG) return;
   if (strcmp(client->request.path, "/health") == 0) return;            // no healthcheck logging
   if (strcmp(client->request.path, "/healthcheck") == 0) return;       // no healthcheck logging
   if (strcmp(client->request.path, "/metrics") == 0) return;           // no metrics logging
@@ -789,7 +792,7 @@ static void on_write_complete(uv_write_t* req, int status) {
   else {
     // Keep-alive path: Reset client state for the next request
     reset_client_request_data(client);
-    llhttp_reset(&client->parser);  // Reset parser for the next request on this connection
+    llhttp_reset(&client->parser); // Reset parser for the next request on this connection
     client->phase            = C4_CLIENT_IDLE;
     client->request_start_ms = 0;
     client->keep_alive_idle  = true; // Now connection is idle, awaiting next keep-alive request
