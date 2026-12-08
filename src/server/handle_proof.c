@@ -669,7 +669,7 @@ void c4_set_batch_poster_precheck(c4_batch_poster_precheck_fn fn) {
 void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_str,
                                uint32_t version, prover_flags_t extra_flags,
                                bytes_t client_state, bytes_t witness_key, bytes_t last_block_hash,
-                               bytes_t batch_poster,
+                               bytes_t        batch_poster,
                                server_list_t* proxy_rpc, server_list_t* proxy_beacon,
                                const char* cache_control) {
   prover_flags_t flags = C4_PROVER_FLAG_UV_SERVER_CTX | http_server.prover_flags | extra_flags;

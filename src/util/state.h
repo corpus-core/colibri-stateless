@@ -275,24 +275,24 @@ typedef void (*data_request_validate_fn)(struct data_request* req);
  * Eth RPC, etc.) and support retry logic with node exclusion.
  */
 typedef struct data_request {
-  chain_id_t              chain_id;              ///< The blockchain chain ID for this request. The creator copies it from the prover, verifier, or RPC context. For `C4_DATA_TYPE_ETH_RPC` the host selects the RPC list for this chain. `0` means the creator did not set it and is not a valid routing key.
-  data_request_type_t     type;                  ///< Type of data source (Beacon API, Eth RPC, etc.)
-  data_request_encoding_t encoding;              ///< Encoding format for request/response (JSON or SSZ)
-  char*                   url;                   ///< URL endpoint for the request (may be NULL for RPC)
-  data_request_method_t   method;                ///< HTTP method to use (GET, POST, etc.)
-  bytes_t                 payload;               ///< Request payload data (e.g., for POST requests)
-  bytes_t                 response;              ///< Response data received from the request
-  uint16_t                response_node_index;   ///< Index of the node that responded with the result
-  uint16_t                node_exclude_mask;     ///< Bitlist marking nodes to exclude when retrying (bit 0 = index 0, max 16 nodes)
-  uint32_t                preferred_client_type; ///< Preferred beacon client type bitmask (0 = any client)
-  char*                   error;                 ///< Error message if request failed (NULL if no error)
-  struct data_request*    next;                  ///< Pointer to next request in linked list
-  bytes32_t               id;                    ///< Unique identifier for this request (32-byte hash)
-  uint32_t                ttl;                   ///< Cache time-to-live in seconds (0 = not cacheable). Used server-side to cache the response (e.g. memcached) and forwarded by hosts as a `Cache-Control: max-age=<n>` request header so a shared cache/CDN never returns a response older than this bound (e.g. short bound for `latest` block proofs).
-  uint32_t                delay;                 ///< Milliseconds the host must wait before (re-)executing this request (0 = no delay). Used for delayed same-node retries (e.g. oblivious node warm-up, or an Arbitrum header the feed already signed but the execution node has not imported). The HTTP server waits on a libuv timer and does not block its event loop. Bindings and the CLI sleep before issuing the request.
-  uint16_t                retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
-  bool                    validated;             ///< Whether the response has been validated
-  data_request_validate_fn validate;             ///< Optional response validator; NULL = no offload candidate. Request producers set this to the same schema/SSZ check they would otherwise run inline, so the HTTP server can offload large validations to a worker thread. See `data_request_validate_fn` for the full contract.
+  chain_id_t               chain_id;              ///< The blockchain chain ID for this request. The creator copies it from the prover, verifier, or RPC context. For `C4_DATA_TYPE_ETH_RPC` the host selects the RPC list for this chain. `0` means the creator did not set it and is not a valid routing key.
+  data_request_type_t      type;                  ///< Type of data source (Beacon API, Eth RPC, etc.)
+  data_request_encoding_t  encoding;              ///< Encoding format for request/response (JSON or SSZ)
+  char*                    url;                   ///< URL endpoint for the request (may be NULL for RPC)
+  data_request_method_t    method;                ///< HTTP method to use (GET, POST, etc.)
+  bytes_t                  payload;               ///< Request payload data (e.g., for POST requests)
+  bytes_t                  response;              ///< Response data received from the request
+  uint16_t                 response_node_index;   ///< Index of the node that responded with the result
+  uint16_t                 node_exclude_mask;     ///< Bitlist marking nodes to exclude when retrying (bit 0 = index 0, max 16 nodes)
+  uint32_t                 preferred_client_type; ///< Preferred beacon client type bitmask (0 = any client)
+  char*                    error;                 ///< Error message if request failed (NULL if no error)
+  struct data_request*     next;                  ///< Pointer to next request in linked list
+  bytes32_t                id;                    ///< Unique identifier for this request (32-byte hash)
+  uint32_t                 ttl;                   ///< Cache time-to-live in seconds (0 = not cacheable). Used server-side to cache the response (e.g. memcached) and forwarded by hosts as a `Cache-Control: max-age=<n>` request header so a shared cache/CDN never returns a response older than this bound (e.g. short bound for `latest` block proofs).
+  uint32_t                 delay;                 ///< Milliseconds the host must wait before (re-)executing this request (0 = no delay). Used for delayed same-node retries (e.g. oblivious node warm-up, or an Arbitrum header the feed already signed but the execution node has not imported). The HTTP server waits on a libuv timer and does not block its event loop. Bindings and the CLI sleep before issuing the request.
+  uint16_t                 retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
+  bool                     validated;             ///< Whether the response has been validated
+  data_request_validate_fn validate;              ///< Optional response validator; NULL = no offload candidate. Request producers set this to the same schema/SSZ check they would otherwise run inline, so the HTTP server can offload large validations to a worker thread. See `data_request_validate_fn` for the full contract.
 } data_request_t;
 
 /**
