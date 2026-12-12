@@ -121,6 +121,94 @@ void c4_eth_reset_chain_spec_registry(void);
 
 bool      c4_chain_genesis_validators_root(chain_id_t chain_id, bytes32_t genesis_validators_root);
 fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch);
+
+// Beacon `GET /eth/v1/config/fork_schedule`. The host prepends its beacon base URL.
+#define C4_FORK_SCHEDULE_PATH "eth/v1/config/fork_schedule"
+
+// A cached schedule older than this is fetched again. Mainnet publishes fork
+// epochs weeks ahead; 24h is short enough for testnets that set an epoch late.
+#define C4_FORK_SCHEDULE_MAX_AGE_MS (24ULL * 60ULL * 60ULL * 1000ULL)
+
+// Storage key, one record per chain. `%l` is the full `chain_id_t`.
+#define C4_FORK_SCHEDULE_STORAGE_KEY_FMT "fork_sched_%l"
+
+/**
+ * Returns true when the in-RAM beacon fork schedule for `chain_id` is present
+ * and younger than `C4_FORK_SCHEDULE_MAX_AGE_MS`.
+ *
+ * A timestamp in the future counts as stale.
+ *
+ * @param chain_id chain whose schedule to inspect
+ * @return true when a fresh RAM copy is installed
+ */
+bool c4_eth_fork_schedule_fresh(chain_id_t chain_id);
+
+/**
+ * Returns true when a beacon fork schedule for `chain_id` is installed in RAM,
+ * including one that is older than `C4_FORK_SCHEDULE_MAX_AGE_MS`.
+ *
+ * @param chain_id chain whose schedule to inspect
+ * @return true when a RAM copy is installed
+ */
+bool c4_eth_fork_schedule_loaded(chain_id_t chain_id);
+
+/**
+ * Loads the persisted fork schedule for `chain_id` into RAM.
+ *
+ * A fresh RAM copy is left in place. When `allow_stale` is false, a storage
+ * record older than `C4_FORK_SCHEDULE_MAX_AGE_MS` is not installed. A missing
+ * plugin, a bad version, or a non-monotonic table leaves RAM unchanged.
+ * A stored far-future epoch does not clear a finite built-in epoch. A fresh
+ * RAM schedule with a newer timestamp is not replaced.
+ *
+ * @param chain_id chain whose record to load
+ * @param allow_stale true accepts a record of any age
+ * @return true when RAM holds a schedule afterwards
+ */
+bool c4_eth_fork_schedule_load(chain_id_t chain_id, bool allow_stale);
+
+/**
+ * Parses a Beacon API `fork_schedule` body and installs it for `chain_id`.
+ *
+ * Finite beacon epochs replace the built-in table. A far-future epoch does not
+ * clear a finite built-in epoch. A version this build does not know is dropped
+ * and reported with `log_warn`. A non-monotonic result is rejected and the
+ * previous RAM schedule stays. A fresh RAM schedule with a newer timestamp is
+ * kept and this function returns false. Parsing uses only `body.len` bytes.
+ *
+ * @param chain_id chain the schedule belongs to
+ * @param body JSON object `{"data":[...]}`, not necessarily NUL-terminated
+ * @param fetched_at_ms Unix timestamp in milliseconds stored with the record
+ * @return true when the schedule was installed
+ */
+bool c4_eth_fork_schedule_install_json(chain_id_t chain_id, bytes_t body, uint64_t fetched_at_ms);
+
+/**
+ * Drops every in-RAM beacon fork schedule.
+ *
+ * Persistent storage is left untouched. `c4_eth_reset_caches` calls this.
+ */
+void c4_eth_fork_schedule_clear_ram(void);
+
+/**
+ * Drops the in-RAM schedule for `chain_id` and deletes its storage record.
+ *
+ * @param chain_id chain whose schedule to remove
+ */
+void c4_eth_fork_schedule_drop(chain_id_t chain_id);
+
+/**
+ * Activation epoch of `fork` on `chain_id`.
+ *
+ * Uses the beacon schedule when one is loaded, otherwise the built-in table.
+ * Phase0 returns 0. An unknown chain or a fork that is not on the schedule
+ * returns `UINT64_MAX` (`NOT_ASSIGNED_YET`).
+ *
+ * @param chain_id chain whose schedule to read
+ * @param fork fork id (`C4_FORK_PHASE0` .. `C4_FORK_MAX`)
+ * @return activation epoch, or `UINT64_MAX` when the fork is not scheduled
+ */
+uint64_t c4_eth_fork_activation_epoch(chain_id_t chain_id, fork_id_t fork);
 /**
  * Returns true if the chain has assigned an activation epoch to `fork`
  * (as opposed to leaving it unscheduled). Phase0 is genesis and always

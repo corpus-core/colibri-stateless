@@ -31,6 +31,7 @@
 #ifdef PAP
 #include "pap_tx_cache.h"
 #endif
+#include "logger.h"
 #include "ssz.h"
 #include "sync_committee.h"
 #include "verify.h"
@@ -398,13 +399,49 @@ bool c4_eth_verify_request(verify_ctx_t* ctx) {
   return c4_eth_dispatch_proof(ctx);
 }
 
+bool c4_eth_ensure_fork_schedule(verify_ctx_t* ctx) {
+  if (!ctx) return false;
+  chain_id_t chain_id = ctx->chain_id;
+  if (c4_eth_fork_schedule_fresh(chain_id)) return true;
+  if (c4_eth_fork_schedule_load(chain_id, false)) return true;
+
+  data_request_t* req = c4_state_get_data_request_by_url(&ctx->state, (char*) C4_FORK_SCHEDULE_PATH);
+  if (!req) {
+    data_request_t* new_req = safe_calloc(1, sizeof(data_request_t));
+    new_req->chain_id       = chain_id;
+    new_req->url            = bprintf(NULL, "%s", C4_FORK_SCHEDULE_PATH);
+    new_req->encoding       = C4_DATA_ENCODING_JSON;
+    new_req->method         = C4_DATA_METHOD_GET;
+    new_req->type           = C4_DATA_TYPE_BEACON_API;
+    c4_state_add_request(&ctx->state, new_req);
+    return false;
+  }
+  if (c4_state_is_pending(req)) return false;
+  if (req->error) {
+    log_warn("beacon fork schedule request failed for chain %l: %s", (uint64_t) chain_id, req->error);
+    if (!c4_eth_fork_schedule_loaded(chain_id))
+      c4_eth_fork_schedule_load(chain_id, true);
+    return true;
+  }
+  if (!c4_eth_fork_schedule_install_json(chain_id, req->response, current_unix_ms()) &&
+      !c4_eth_fork_schedule_loaded(chain_id))
+    c4_eth_fork_schedule_load(chain_id, true);
+  return true;
+}
+
 bool c4_eth_verify(verify_ctx_t* ctx) {
-  if (c4_chain_type(ctx->chain_id) != C4_CHAIN_TYPE_ETHEREUM || c4_eth_get_chain_spec(ctx->chain_id) == NULL) return false;
+  if (!ctx || c4_chain_type(ctx->chain_id) != C4_CHAIN_TYPE_ETHEREUM || c4_eth_get_chain_spec(ctx->chain_id) == NULL) return false;
+  // Test builds (-DTEST) must not emit this request: the recorded fixtures have
+  // no mock for it. A test that covers the schedule calls c4_eth_ensure_fork_schedule.
+#ifndef TEST
+  if (!c4_eth_ensure_fork_schedule(ctx)) return true;
+#endif
   return c4_eth_verify_request(ctx);
 }
 
 void c4_eth_reset_caches(void) {
   c4_header_cache_clear();
+  c4_eth_fork_schedule_clear_ram();
 #ifdef PAP
   pap_tx_cache_reset();
 #endif

@@ -247,9 +247,16 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   TRY_ADD_ASYNC(status, c4_send_internal_request(ctx, bprintf(&buf2, C4_PS_INTERNAL_PREFIX "%d/" C4_PS_BLOCKS_SSZ, block_period), NULL, 0, &blocks)); // get the blockd
   TRY_ASYNC(status);                                                                                                                                  // finish requests before continuing
 
-  uint32_t offset_period = (uint32_t) (chain->fork_epochs[C4_FORK_CAPELLA - 1] >> chain->epochs_per_period_bits);
-  json_t   data          = json_get(history_proof, "data"); // the main json-object
-  uint32_t summary_idx   = block_period - offset_period;    // index starting from the Capella fork, where the first HistoricalSummary was appended.
+  // Capella activation. Previously `fork_epochs[C4_FORK_CAPELLA - 1]`; the helper also sees a loaded beacon schedule.
+  // Keep the period math in uint64. A beacon epoch above 2^32 periods must not wrap the summary index.
+  uint64_t capella_epoch = c4_eth_fork_activation_epoch(ctx->chain_id, C4_FORK_CAPELLA);
+  if (capella_epoch == UINT64_MAX) THROW_ERROR("capella activation is not scheduled");
+  uint64_t offset_period = capella_epoch >> chain->epochs_per_period_bits;
+  if (block_period < offset_period) THROW_ERROR("block period is before the capella historical summaries");
+  uint64_t summary_idx64 = block_period - offset_period;
+  if (summary_idx64 > 0x7fffffffULL) THROW_ERROR("historical summary index is out of range");
+  json_t   data        = json_get(history_proof, "data"); // the main json-object
+  uint32_t summary_idx = (uint32_t) summary_idx64;        // index starting from the Capella fork, where the first HistoricalSummary was appended.
   uint32_t block_idx     = slot % 8192;                     // idx within the period
   // Sub-gindexes for the two SSZ sub-proofs we construct below. `historical_summaries`
   // remains a classical `List[HistoricalSummary, HISTORICAL_ROOTS_LIMIT]` (EIP-7688 keeps

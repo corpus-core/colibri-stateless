@@ -264,7 +264,10 @@ void c4_ps_schedule_verify_all_blocks_for_historical() {
   const chain_spec_t* chain = c4_eth_get_chain_spec((chain_id_t) http_server.chain_id);
   if (!chain || !chain->fork_epochs) return;
 
-  uint64_t offset_period = (uint64_t) (chain->fork_epochs[C4_FORK_BELLATRIX] >> chain->epochs_per_period_bits);
+  // `fork_epochs[C4_FORK_BELLATRIX]` is the Capella slot: enum value 2 equals `C4_FORK_CAPELLA - 1`.
+  uint64_t capella_epoch = c4_eth_fork_activation_epoch(chain->chain_id, C4_FORK_CAPELLA);
+  if (capella_epoch == UINT64_MAX) return;
+  uint64_t offset_period = capella_epoch >> chain->epochs_per_period_bits;
   if (latest_hist_period <= offset_period) return;
 
   // Do not verify the current (head) period itself; historical_summaries only cover completed periods.
@@ -353,7 +356,10 @@ void c4_ps_schedule_verify_period(uint64_t hist_period, uint64_t target_period) 
   const chain_spec_t* chain = c4_eth_get_chain_spec((chain_id_t) http_server.chain_id);
   if (!chain || !chain->fork_epochs) return;
 
-  uint64_t offset_period = (uint64_t) (chain->fork_epochs[C4_FORK_BELLATRIX] >> chain->epochs_per_period_bits);
+  // `fork_epochs[C4_FORK_BELLATRIX]` is the Capella slot: enum value 2 equals `C4_FORK_CAPELLA - 1`.
+  uint64_t capella_epoch = c4_eth_fork_activation_epoch(chain->chain_id, C4_FORK_CAPELLA);
+  if (capella_epoch == UINT64_MAX) return;
+  uint64_t offset_period = capella_epoch >> chain->epochs_per_period_bits;
   if (target_period < offset_period) return;
 
   verify_blocks_ctx_t* ctx = (verify_blocks_ctx_t*) safe_calloc(1, sizeof(verify_blocks_ctx_t));

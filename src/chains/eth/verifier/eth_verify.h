@@ -186,6 +186,36 @@ method_type_t c4_eth_classify_method(char* method, json_t params, verify_flags_t
 bool c4_eth_verify_request(verify_ctx_t* ctx);
 
 /**
+ * Makes sure `ctx->chain_id` has a beacon fork schedule before proof checks run.
+ *
+ * A fresh RAM copy returns immediately. Otherwise a fresh storage record is
+ * loaded. When neither is available, a `C4_DATA_TYPE_BEACON_API` GET of
+ * `C4_FORK_SCHEDULE_PATH` is added to `ctx->state` and the function returns
+ * false so `c4_verify` waits. A failed or rejected response keeps the previous
+ * schedule (stale RAM, else stale storage, else the built-in table) and
+ * verification continues.
+ *
+ * @param ctx verification context (chain id and state)
+ * @return true when verification may continue, false while the beacon request is in flight
+ */
+bool c4_eth_ensure_fork_schedule(verify_ctx_t* ctx);
+
+/**
+ * Ethereum entry point used by the generated verifier dispatcher.
+ *
+ * Production builds refresh the beacon fork schedule before
+ * `c4_eth_verify_request`. Builds compiled with `-DTEST` skip that request:
+ * the unit-test fixtures have no mock for it, and a test that wants the
+ * schedule calls `c4_eth_ensure_fork_schedule` itself. Returns false only when
+ * this module does not own `ctx->chain_id`. A pending schedule request still
+ * returns true; `c4_verify` reads `ctx->state`.
+ *
+ * @param ctx verification context
+ * @return true when this module handled the request
+ */
+bool c4_eth_verify(verify_ctx_t* ctx);
+
+/**
  * Builds the JSON-facing block object from a verified RLP execution header.
  *
  * `eth_getBlockByNumber` and `eth_getBlockByHash` use `body` for the transaction
@@ -435,7 +465,7 @@ bool eth_is_oblivious_unavailable(json_t response);
 #endif // ETH_OBLIVIOUS
 
 /**
- * Clears ETH in-process verifier caches (header cache, PAP tx cache).
+ * Clears ETH in-process verifier caches (header cache, beacon fork-schedule RAM, PAP tx cache).
  *
  * Registered via CMake `RESET_CACHES`. Persistent storage is left untouched.
  */

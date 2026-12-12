@@ -27,9 +27,36 @@
 #include "bytes.h"
 #include "crypto.h"
 #include "json.h"
+#include "logger.h"
+#include "plugin.h"
 #include "ssz.h"
 #include "state.h"
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+
+// Single-threaded WASM builds need no locking. The header cache uses the same split.
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#define SCHEDULE_LOCK()
+#define SCHEDULE_UNLOCK()
+#elif defined(_MSC_VER)
+#include <windows.h>
+static SRWLOCK g_schedule_lock = SRWLOCK_INIT;
+#define SCHEDULE_LOCK()   AcquireSRWLockExclusive(&g_schedule_lock)
+#define SCHEDULE_UNLOCK() ReleaseSRWLockExclusive(&g_schedule_lock)
+#else
+#include <pthread.h>
+static pthread_mutex_t g_schedule_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SCHEDULE_LOCK()   pthread_mutex_lock(&g_schedule_lock)
+#define SCHEDULE_UNLOCK() pthread_mutex_unlock(&g_schedule_lock)
+#endif
+
+// Bumped under SCHEDULE_LOCK whenever RAM epochs change. A digest-cache build
+// publishes only when this value is unchanged for the whole build.
+static uint64_t g_fork_schedule_gen;
+
+static void digest_cache_invalidate(chain_id_t chain_id);
+static void digest_cache_invalidate_all(void);
 
 // fork_epochs[n] = activation epoch of fork (n+1) (Altair ..).
 // 0 = active at genesis. NOT_ASSIGNED_YET = not scheduled. Terminated by FORKS_END.
@@ -250,14 +277,527 @@ bool c4_chain_genesis_validators_root(chain_id_t chain_id, bytes32_t genesis_val
   return false;
 }
 
+// One RAM slot per built-in chain plus every runtime registration. The built-in
+// `fork_epochs` arrays stay immutable; lookups copy this table when it is loaded.
+#define FORK_SCHEDULE_SLOT_COUNT ((int) (sizeof(chain_data) / sizeof(chain_data[0])) + ETH_CHAIN_SPEC_EXTRA_MAX)
+#define C4_FORK_SCHEDULE_RECORD_VERSION 1u
+#define C4_FORK_SCHEDULE_FLAG_UNKNOWN   1u
+// version, timestamp, C4_FORK_MAX epochs, flags, 4-byte unknown fork version
+#define C4_FORK_SCHEDULE_RECORD_LEN (1 + 8 + (8 * (int) C4_FORK_MAX) + 1 + 4)
+
+static const char* FORK_SCHEDULE_SCHEMA =
+    "{data:[{previous_version:bytes,current_version:bytes,epoch:suint}]}";
+
+typedef struct {
+  chain_id_t chain_id;
+  bool       loaded;
+  bool       unknown_fork;
+  uint64_t   fetched_at_ms;
+  uint8_t    unknown_version[4];
+  uint64_t   epochs[C4_FORK_MAX + 1]; // Altair .. Heze, then FORKS_END
+} fork_schedule_slot_t;
+
+static fork_schedule_slot_t g_fork_schedules[FORK_SCHEDULE_SLOT_COUNT];
+
+/**
+ * Returns true when `fetched_at_ms` is within `C4_FORK_SCHEDULE_MAX_AGE_MS` of `now`.
+ *
+ * @param fetched_at_ms Unix timestamp in milliseconds stored with the schedule
+ * @param now current Unix timestamp in milliseconds
+ * @return true when the record is still fresh
+ */
+static bool fetched_is_fresh(uint64_t fetched_at_ms, uint64_t now) {
+  if (!fetched_at_ms || now < fetched_at_ms) return false;
+  return now - fetched_at_ms <= C4_FORK_SCHEDULE_MAX_AGE_MS;
+}
+
+/**
+ * Writes the storage key for `chain_id` into `out`.
+ *
+ * `sbprintf` sizes the buffer with `sizeof` of a real array, so the formatting
+ * cannot land in the caller's pointer.
+ *
+ * @param chain_id chain the record belongs to
+ * @param out 100-byte key buffer
+ */
+static void schedule_key(chain_id_t chain_id, char out[100]) {
+  char tmp[100] = {0};
+  sbprintf(tmp, C4_FORK_SCHEDULE_STORAGE_KEY_FMT, (uint64_t) chain_id);
+  memcpy(out, tmp, sizeof(tmp));
+}
+
+/**
+ * Finds the RAM slot for `chain_id`. Caller holds `SCHEDULE_LOCK`.
+ *
+ * @param chain_id chain to find
+ * @param create true returns an empty slot when none is loaded yet
+ * @return slot, or NULL when `create` is false or the table is full
+ */
+static fork_schedule_slot_t* slot_for(chain_id_t chain_id, bool create) {
+  fork_schedule_slot_t* free_slot = NULL;
+  for (int i = 0; i < FORK_SCHEDULE_SLOT_COUNT; i++) {
+    fork_schedule_slot_t* slot = g_fork_schedules + i;
+    if (slot->loaded && slot->chain_id == chain_id) return slot;
+    if (!slot->loaded && !free_slot) free_slot = slot;
+  }
+  return create ? free_slot : NULL;
+}
+
+/**
+ * Copies the epoch table lookups should scan.
+ *
+ * A loaded beacon schedule is copied into `scratch` (Altair through Heze, then
+ * `FORKS_END`). Otherwise the built-in pointer is returned and `scratch` is unused.
+ *
+ * @param spec chain spec (must not be NULL)
+ * @param scratch `C4_FORK_MAX + 1` epochs, used only when a schedule is loaded
+ * @return epoch table terminated by `FORKS_END`, or NULL when `spec` has none
+ */
+static const uint64_t* effective_fork_epochs(const chain_spec_t* spec, uint64_t* scratch) {
+  if (!spec || !spec->fork_epochs) return NULL;
+  SCHEDULE_LOCK();
+  fork_schedule_slot_t* slot = slot_for(spec->chain_id, false);
+  if (!slot) {
+    SCHEDULE_UNLOCK();
+    return spec->fork_epochs;
+  }
+  memcpy(scratch, slot->epochs, sizeof(uint64_t) * ((size_t) C4_FORK_MAX + 1));
+  SCHEDULE_UNLOCK();
+  return scratch;
+}
+
+/**
+ * Returns true when finite epochs are non-decreasing and `NOT_ASSIGNED_YET` is only a suffix.
+ *
+ * @param epochs Altair .. Heze, length `n`
+ * @param n number of epochs
+ * @return true when the table is safe to install
+ */
+static bool epochs_monotonic(const uint64_t* epochs, int n) {
+  bool     saw_open = false;
+  bool     have     = false;
+  uint64_t prev     = 0;
+  for (int i = 0; i < n; i++) {
+    uint64_t epoch = epochs[i];
+    if (epoch == NOT_ASSIGNED_YET) {
+      saw_open = true;
+      continue;
+    }
+    if (epoch >= FORKS_END || saw_open) return false;
+    if (have && epoch < prev) return false;
+    prev = epoch;
+    have = true;
+  }
+  return true;
+}
+
+/**
+ * Copies the built-in activation epochs into `out`, padding missing slots with `NOT_ASSIGNED_YET`.
+ *
+ * @param spec chain spec whose `fork_epochs` to copy
+ * @param out `C4_FORK_MAX` epochs, Altair at index 0
+ */
+static void epochs_from_spec(const chain_spec_t* spec, uint64_t out[C4_FORK_MAX]) {
+  for (int i = 0; i < (int) C4_FORK_MAX; i++)
+    out[i] = NOT_ASSIGNED_YET;
+  if (!spec || !spec->fork_epochs) return;
+  for (int i = 0; i < (int) C4_FORK_MAX && spec->fork_epochs[i] != FORKS_END; i++)
+    out[i] = spec->fork_epochs[i];
+}
+
+/**
+ * Logs that the beacon schedule lists a fork this build cannot decode.
+ *
+ * @param chain_id chain the schedule belongs to
+ * @param version 4-byte fork version from the beacon node
+ */
+static void warn_unknown_fork(chain_id_t chain_id, const uint8_t version[4]) {
+  log_warn("beacon fork schedule for chain %l lists unsupported fork version 0x%x; this build supports forks through %d",
+           (uint64_t) chain_id, bytes((uint8_t*) version, 4), (int) C4_FORK_MAX);
+}
+
+/**
+ * Persists `epochs` under `fork_sched_<chain_id>`. A missing storage plugin drops the write.
+ *
+ * @param chain_id chain the record belongs to
+ * @param epochs `C4_FORK_MAX` activation epochs, Altair at index 0
+ * @param fetched_at_ms Unix timestamp in milliseconds
+ * @param unknown true when the beacon body contained a fork version this build does not know
+ * @param unknown_version 4 bytes logged again when the record is loaded, or NULL
+ */
+static void schedule_store(chain_id_t chain_id, const uint64_t* epochs, uint64_t fetched_at_ms, bool unknown, const uint8_t* unknown_version) {
+  storage_plugin_t storage = {0};
+  c4_get_storage_config(&storage);
+  if (!storage.set) return;
+  uint8_t record[C4_FORK_SCHEDULE_RECORD_LEN] = {0};
+  record[0]                                   = C4_FORK_SCHEDULE_RECORD_VERSION;
+  uint64_to_be(record + 1, fetched_at_ms);
+  for (int i = 0; i < (int) C4_FORK_MAX; i++)
+    uint64_to_be(record + 9 + (i * 8), epochs[i]);
+  record[9 + (8 * (int) C4_FORK_MAX)] = unknown ? C4_FORK_SCHEDULE_FLAG_UNKNOWN : 0;
+  if (unknown && unknown_version)
+    memcpy(record + 10 + (8 * (int) C4_FORK_MAX), unknown_version, 4);
+  char key[100] = {0};
+  schedule_key(chain_id, key);
+  storage.set(key, bytes(record, sizeof(record)));
+}
+
+/**
+ * Reads a stored schedule. The caller checks freshness and monotonicity.
+ *
+ * @param chain_id chain whose record to read
+ * @param epochs receives `C4_FORK_MAX` epochs
+ * @param fetched_at_ms receives the stored timestamp
+ * @param unknown receives whether an unsupported fork was present
+ * @param unknown_version receives those 4 version bytes
+ * @return true when a record of the current version and length was present
+ */
+static bool schedule_read(chain_id_t chain_id, uint64_t* epochs, uint64_t* fetched_at_ms, bool* unknown, uint8_t unknown_version[4]) {
+  storage_plugin_t storage = {0};
+  c4_get_storage_config(&storage);
+  if (!storage.get) return false;
+  char     key[100] = {0};
+  buffer_t buf      = {0};
+  schedule_key(chain_id, key);
+  if (!storage.get(key, &buf) || !buf.data.data || buf.data.len != C4_FORK_SCHEDULE_RECORD_LEN ||
+      buf.data.data[0] != C4_FORK_SCHEDULE_RECORD_VERSION) {
+    if (buf.data.data) safe_free(buf.data.data);
+    return false;
+  }
+  *fetched_at_ms = bytes_as_be(bytes(buf.data.data + 1, 8));
+  for (int i = 0; i < (int) C4_FORK_MAX; i++)
+    epochs[i] = bytes_as_be(bytes(buf.data.data + 9 + (i * 8), 8));
+  *unknown = (buf.data.data[9 + (8 * (int) C4_FORK_MAX)] & C4_FORK_SCHEDULE_FLAG_UNKNOWN) != 0;
+  memcpy(unknown_version, buf.data.data + 10 + (8 * (int) C4_FORK_MAX), 4);
+  safe_free(buf.data.data);
+  return true;
+}
+
+/**
+ * Installs `epochs` into RAM, invalidates the fork-digest cache, and writes storage.
+ *
+ * @param chain_id chain the schedule belongs to
+ * @param epochs `C4_FORK_MAX` epochs, Altair at index 0
+ * @param fetched_at_ms Unix timestamp in milliseconds
+ * @param unknown true when an unsupported fork version was seen
+ * @param unknown_version 4-byte version to log, or NULL
+ * @return true when the table was installed
+ */
+static bool commit_epochs(chain_id_t chain_id, const uint64_t* epochs, uint64_t fetched_at_ms, bool unknown, const uint8_t* unknown_version) {
+  if (!epochs_monotonic(epochs, (int) C4_FORK_MAX)) return false;
+  SCHEDULE_LOCK();
+  fork_schedule_slot_t* slot = slot_for(chain_id, false);
+  // A future timestamp is not fresh, so it cannot pin a schedule against a real update.
+  if (slot && fetched_is_fresh(slot->fetched_at_ms, current_unix_ms()) && slot->fetched_at_ms > fetched_at_ms) {
+    SCHEDULE_UNLOCK();
+    return false;
+  }
+  slot = slot_for(chain_id, true);
+  if (!slot) {
+    SCHEDULE_UNLOCK();
+    log_warn("beacon fork schedule for chain %l was not stored; the in-memory table is full", (uint64_t) chain_id);
+    return false;
+  }
+  slot->chain_id      = chain_id;
+  slot->fetched_at_ms = fetched_at_ms;
+  slot->unknown_fork  = unknown;
+  memset(slot->unknown_version, 0, 4);
+  if (unknown && unknown_version) memcpy(slot->unknown_version, unknown_version, 4);
+  for (int i = 0; i < (int) C4_FORK_MAX; i++)
+    slot->epochs[i] = epochs[i];
+  slot->epochs[C4_FORK_MAX] = FORKS_END;
+  slot->loaded              = true;
+  g_fork_schedule_gen++;
+  digest_cache_invalidate(chain_id);
+  SCHEDULE_UNLOCK();
+  schedule_store(chain_id, epochs, fetched_at_ms, unknown, unknown_version);
+  if (unknown && unknown_version) warn_unknown_fork(chain_id, unknown_version);
+  return true;
+}
+
+/**
+ * Drops the RAM slot for `chain_id` and invalidates its digest cache. Caller does not hold the lock.
+ *
+ * @param chain_id chain whose RAM schedule to drop
+ */
+static void fork_schedule_forget_ram(chain_id_t chain_id) {
+  SCHEDULE_LOCK();
+  for (int i = 0; i < FORK_SCHEDULE_SLOT_COUNT; i++) {
+    if (g_fork_schedules[i].loaded && g_fork_schedules[i].chain_id == chain_id)
+      memset(g_fork_schedules + i, 0, sizeof(g_fork_schedules[i]));
+  }
+  g_fork_schedule_gen++;
+  digest_cache_invalidate(chain_id);
+  SCHEDULE_UNLOCK();
+}
+
+/**
+ * Matches `version` against `spec`'s fork-version function.
+ *
+ * @param spec chain spec
+ * @param version 4-byte beacon fork version
+ * @return fork id, or -1 when no fork in `C4_FORK_PHASE0` .. `C4_FORK_MAX` produces `version`
+ */
+static int match_fork_version(const chain_spec_t* spec, const uint8_t version[4]) {
+  if (!spec || !spec->fork_version_func) return -1;
+  for (int fork = 0; fork <= (int) C4_FORK_MAX; fork++) {
+    uint8_t expected[4] = {0};
+    spec->fork_version_func(spec->chain_id, (fork_id_t) fork, expected);
+    if (memcmp(expected, version, 4) == 0) return fork;
+  }
+  return -1;
+}
+
+/**
+ * Returns the 0..15 value of a hex digit, or -1.
+ *
+ * @param c character to decode
+ * @return nibble value, or -1 when `c` is not hex
+ */
+static int fork_schedule_nibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+/**
+ * Decodes a beacon `epoch` string. `18446744073709551615` is `NOT_ASSIGNED_YET`.
+ *
+ * `json_as_uint64` parses decimals through a 20-byte stack buffer and would
+ * truncate that 20-digit value, and it treats a failed hex decode as 0. The
+ * digits are checked here so a bad token cannot be installed as epoch 0.
+ *
+ * @param epoch JSON string node
+ * @param ok set to false when the text is not a decimal or hex uint
+ * @return epoch value
+ */
+static uint64_t fork_schedule_epoch(json_t epoch, bool* ok) {
+  *ok = true;
+  if (epoch.type != JSON_TYPE_STRING || !epoch.start || epoch.len < 2) {
+    *ok = false;
+    return 0;
+  }
+  const char* text = epoch.start + 1;
+  size_t      n    = (size_t) epoch.len - 2;
+  if (n == 0 || n >= 32) {
+    *ok = false;
+    return 0;
+  }
+  if (n >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    const char* hex     = text + 2;
+    size_t      hex_len = n - 2;
+    while (hex_len > 0 && *hex == '0') {
+      hex++;
+      hex_len--;
+    }
+    if (hex_len == 0) return 0;
+    if (hex_len > 16) {
+      *ok = false;
+      return 0;
+    }
+    uint64_t value = 0;
+    for (size_t i = 0; i < hex_len; i++) {
+      int nibble = fork_schedule_nibble(hex[i]);
+      if (nibble < 0) {
+        *ok = false;
+        return 0;
+      }
+      value = (value << 4) | (uint64_t) nibble;
+    }
+    return value;
+  }
+  for (size_t i = 0; i < n; i++) {
+    if (text[i] < '0' || text[i] > '9') {
+      *ok = false;
+      return 0;
+    }
+  }
+  char digits[32] = {0};
+  memcpy(digits, text, n);
+  if (strcmp(digits, "18446744073709551615") == 0) return NOT_ASSIGNED_YET;
+  char* end = NULL;
+  errno     = 0;
+  unsigned long long value = strtoull(digits, &end, 10);
+  if (!end || end == digits || *end != '\0' || errno == ERANGE) {
+    *ok = false;
+    return 0;
+  }
+  return (uint64_t) value;
+}
+
+bool c4_eth_fork_schedule_fresh(chain_id_t chain_id) {
+  SCHEDULE_LOCK();
+  fork_schedule_slot_t* slot = slot_for(chain_id, false);
+  bool                  ok   = slot && fetched_is_fresh(slot->fetched_at_ms, current_unix_ms());
+  SCHEDULE_UNLOCK();
+  return ok;
+}
+
+/**
+ * Applies beacon epochs on top of the built-in table.
+ *
+ * `present == NULL` treats every `beacon` slot as set. A far-future beacon epoch
+ * does not replace a finite built-in epoch.
+ *
+ * @param spec chain spec
+ * @param present optional flags, one per Altair..Heze slot
+ * @param beacon epochs aligned with `present`
+ * @param merged receives the merged table
+ */
+static void merge_beacon_epochs(const chain_spec_t* spec, const bool* present, const uint64_t* beacon, uint64_t merged[C4_FORK_MAX]) {
+  epochs_from_spec(spec, merged);
+  for (int i = 0; i < (int) C4_FORK_MAX; i++) {
+    if (present && !present[i]) continue;
+    if (beacon[i] == NOT_ASSIGNED_YET) {
+      if (merged[i] >= FORKS_END) merged[i] = NOT_ASSIGNED_YET;
+      continue;
+    }
+    merged[i] = beacon[i];
+  }
+}
+
+bool c4_eth_fork_schedule_loaded(chain_id_t chain_id) {
+  SCHEDULE_LOCK();
+  bool ok = slot_for(chain_id, false) != NULL;
+  SCHEDULE_UNLOCK();
+  return ok;
+}
+
+bool c4_eth_fork_schedule_load(chain_id_t chain_id, bool allow_stale) {
+  if (c4_eth_fork_schedule_fresh(chain_id)) return true;
+  if (allow_stale && c4_eth_fork_schedule_loaded(chain_id)) return true;
+  const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
+  if (!spec) return false;
+  uint64_t epochs[C4_FORK_MAX] = {0};
+  uint64_t fetched_at_ms       = 0;
+  bool     unknown             = false;
+  uint8_t  unknown_version[4]  = {0};
+  if (!schedule_read(chain_id, epochs, &fetched_at_ms, &unknown, unknown_version)) return false;
+  if (!allow_stale && !fetched_is_fresh(fetched_at_ms, current_unix_ms())) return false;
+  uint64_t merged[C4_FORK_MAX];
+  merge_beacon_epochs(spec, NULL, epochs, merged);
+  if (!epochs_monotonic(merged, (int) C4_FORK_MAX)) {
+    log_warn("stored beacon fork schedule for chain %l is not monotonic; ignoring it", (uint64_t) chain_id);
+    return false;
+  }
+  return commit_epochs(chain_id, merged, fetched_at_ms, unknown, unknown ? unknown_version : NULL);
+}
+
+bool c4_eth_fork_schedule_install_json(chain_id_t chain_id, bytes_t body, uint64_t fetched_at_ms) {
+  const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
+  if (!spec) {
+    log_warn("beacon fork schedule for chain %l was ignored; the chain is not registered", (uint64_t) chain_id);
+    return false;
+  }
+  buffer_t json_buf = {0};
+  // buffer_append copies exactly body.len and does not write a terminator.
+  // json_parse scans until NUL, so the extra zero keeps that scan inside the allocation.
+  buffer_append(&json_buf, body);
+  buffer_append(&json_buf, bytes(NULL, 1));
+  json_t      root = json_parse((char*) json_buf.data.data);
+  const char* err  = json_validate(root, FORK_SCHEDULE_SCHEMA, "fork_schedule");
+  if (err) {
+    log_warn("beacon fork schedule for chain %l: %s", (uint64_t) chain_id, err);
+    safe_free((void*) err);
+    buffer_free(&json_buf);
+    return false;
+  }
+  json_t data = json_get(root, "data");
+  size_t n    = json_len(data);
+  if (n == 0) {
+    log_warn("beacon fork schedule for chain %l is empty", (uint64_t) chain_id);
+    buffer_free(&json_buf);
+    return false;
+  }
+
+  bool     present[C4_FORK_MAX] = {0};
+  uint64_t beacon[C4_FORK_MAX]  = {0};
+  bool     seen[C4_FORK_MAX + 1] = {0};
+  bool     unknown               = false;
+  uint8_t  unknown_version[4]    = {0};
+  bool     ok                    = true;
+  for (size_t i = 0; i < n && ok; i++) {
+    json_t  entry   = json_at(data, (int) i);
+    buffer_t ver_buf = {0};
+    bytes_t  version = json_as_bytes(json_get(entry, "current_version"), &ver_buf);
+    if (!version.data || version.len != 4) {
+      log_warn("beacon fork schedule for chain %l has a fork version that is not 4 bytes", (uint64_t) chain_id);
+      buffer_free(&ver_buf);
+      ok = false;
+      break;
+    }
+    bool     epoch_ok = true;
+    uint64_t epoch    = fork_schedule_epoch(json_get(entry, "epoch"), &epoch_ok);
+    if (!epoch_ok || (epoch >= FORKS_END && epoch != NOT_ASSIGNED_YET)) {
+      log_warn("beacon fork schedule for chain %l has an epoch this build cannot use", (uint64_t) chain_id);
+      buffer_free(&ver_buf);
+      ok = false;
+      break;
+    }
+    int fork = match_fork_version(spec, version.data);
+    if (fork < 0) {
+      if (!unknown) memcpy(unknown_version, version.data, 4);
+      unknown = true;
+      buffer_free(&ver_buf);
+      continue;
+    }
+    if (seen[fork]) {
+      log_warn("beacon fork schedule for chain %l repeats a fork version", (uint64_t) chain_id);
+      buffer_free(&ver_buf);
+      ok = false;
+      break;
+    }
+    seen[fork] = true;
+    buffer_free(&ver_buf);
+    if (fork == (int) C4_FORK_PHASE0) continue;
+    present[fork - 1] = true;
+    beacon[fork - 1]  = epoch;
+  }
+  buffer_free(&json_buf);
+  if (!ok) return false;
+
+  uint64_t merged[C4_FORK_MAX];
+  // A node that still reports FAR_FUTURE must not unschedule a fork this binary already knows.
+  merge_beacon_epochs(spec, present, beacon, merged);
+  if (!epochs_monotonic(merged, (int) C4_FORK_MAX)) {
+    if (unknown) warn_unknown_fork(chain_id, unknown_version);
+    log_warn("beacon fork schedule for chain %l is not monotonic; keeping the previous schedule", (uint64_t) chain_id);
+    return false;
+  }
+  return commit_epochs(chain_id, merged, fetched_at_ms, unknown, unknown ? unknown_version : NULL);
+}
+
+void c4_eth_fork_schedule_clear_ram(void) {
+  SCHEDULE_LOCK();
+  memset(g_fork_schedules, 0, sizeof(g_fork_schedules));
+  g_fork_schedule_gen++;
+  digest_cache_invalidate_all();
+  SCHEDULE_UNLOCK();
+}
+
+void c4_eth_fork_schedule_drop(chain_id_t chain_id) {
+  fork_schedule_forget_ram(chain_id);
+  storage_plugin_t storage = {0};
+  c4_get_storage_config(&storage);
+  if (!storage.del) return;
+  char key[100] = {0};
+  schedule_key(chain_id, key);
+  storage.del(key);
+}
+
 fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch) {
   const chain_spec_t* data = c4_eth_get_chain_spec(chain_id);
   if (!data) return C4_FORK_ALTAIR;
 
   // 0 is a valid activation epoch. FORKS_END and NOT_ASSIGNED_YET are both
-  // >= FORKS_END, so a single upper bound stops the scan.
+  // >= FORKS_END, so a single upper bound stops the scan. `i` stays inside
+  // the copied table: the sentinel occupies the last slot.
+  uint64_t       scratch[C4_FORK_MAX + 1];
+  const uint64_t* epochs = effective_fork_epochs(data, scratch);
+  if (!epochs) return C4_FORK_ALTAIR;
   int i = 0;
-  while (data->fork_epochs[i] != FORKS_END && epoch >= data->fork_epochs[i])
+  while (i <= (int) C4_FORK_MAX && epochs[i] != FORKS_END && epoch >= epochs[i])
     i++;
   return (fork_id_t) i;
 }
@@ -267,10 +807,13 @@ bool c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork) {
   if (!spec || !spec->fork_epochs || fork <= C4_FORK_PHASE0) return false;
   // fork_epochs[n] activates fork n+1. Stop at FORKS_END so an out-of-range
   // fork id cannot read past the table. NOT_ASSIGNED_YET is > FORKS_END.
+  uint64_t       scratch[C4_FORK_MAX + 1];
+  const uint64_t* epochs = effective_fork_epochs(spec, scratch);
+  if (!epochs) return false;
   unsigned want = (unsigned) fork - 1;
   unsigned n    = 0;
-  while (spec->fork_epochs[n] != FORKS_END) {
-    if (n == want) return spec->fork_epochs[n] < FORKS_END;
+  while (n <= (unsigned) C4_FORK_MAX && epochs[n] != FORKS_END) {
+    if (n == want) return epochs[n] < FORKS_END;
     n++;
   }
   return false;
@@ -282,9 +825,35 @@ static const ssz_def_t FORK_DATA[] = {
     SSZ_BYTES32("state")};
 static const ssz_def_t FORK_DATA_CONTAINER = SSZ_CONTAINER("ForkData", FORK_DATA);
 
+/**
+ * Activation epoch of `fork` on `spec`, including a loaded beacon schedule.
+ *
+ * Phase0 is 0. A fork past the sentinel returns `NOT_ASSIGNED_YET`.
+ *
+ * @param spec chain spec
+ * @param fork fork id
+ * @return activation epoch, or `NOT_ASSIGNED_YET` when the fork is absent
+ */
 static uint64_t fork_activation_epoch(const chain_spec_t* spec, fork_id_t fork) {
+  if (!spec || fork <= C4_FORK_PHASE0) return 0;
+  if (fork > C4_FORK_MAX) return NOT_ASSIGNED_YET;
+  uint64_t        scratch[C4_FORK_MAX + 1];
+  const uint64_t* epochs = effective_fork_epochs(spec, scratch);
+  if (!epochs) return NOT_ASSIGNED_YET;
+  unsigned want = (unsigned) fork - 1;
+  unsigned n    = 0;
+  while (n <= (unsigned) C4_FORK_MAX && epochs[n] != FORKS_END) {
+    if (n == want) return epochs[n];
+    n++;
+  }
+  return NOT_ASSIGNED_YET;
+}
+
+uint64_t c4_eth_fork_activation_epoch(chain_id_t chain_id, fork_id_t fork) {
   if (fork <= C4_FORK_PHASE0) return 0;
-  return spec->fork_epochs[(unsigned) fork - 1];
+  const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
+  if (!spec) return NOT_ASSIGNED_YET;
+  return fork_activation_epoch(spec, fork);
 }
 
 static fork_id_t fork_id_at_epoch(const chain_spec_t* spec, uint64_t epoch) {
@@ -359,6 +928,29 @@ typedef struct {
 
 static fork_digest_cache_t digest_caches[sizeof(chain_data) / sizeof(chain_data[0])];
 
+/**
+ * Drops the cached digests for one built-in chain so the next lookup rebuilds them.
+ *
+ * Registered chains have no digest cache. `chain_id` without a built-in spec is ignored.
+ *
+ * @param chain_id chain whose cache entry to clear
+ */
+static void digest_cache_invalidate(chain_id_t chain_id) {
+  const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
+  if (!spec) return;
+  int idx = (int) (spec - chain_data);
+  if (idx < 0 || idx >= (int) (sizeof(chain_data) / sizeof(chain_data[0]))) return;
+  digest_caches[idx].ready = false;
+}
+
+/**
+ * Drops every built-in fork-digest cache.
+ */
+static void digest_cache_invalidate_all(void) {
+  for (size_t i = 0; i < sizeof(digest_caches) / sizeof(digest_caches[0]); i++)
+    digest_caches[i].ready = false;
+}
+
 static bool cache_add(fork_digest_cache_t* cache, const uint8_t digest[4], fork_id_t fork) {
   if (cache->count >= MAX_FORK_DIGEST_CANDIDATES) return false;
   for (uint8_t i = 0; i < cache->count; i++) {
@@ -368,6 +960,21 @@ static bool cache_add(fork_digest_cache_t* cache, const uint8_t digest[4], fork_
   cache->forks[cache->count] = (int8_t) fork;
   cache->count++;
   return true;
+}
+
+/**
+ * Looks up `digest` in a fork-digest cache.
+ *
+ * @param cache cache to scan
+ * @param digest 4-byte fork digest
+ * @return matching fork, or `C4_FORK_INVALID`
+ */
+static fork_id_t digest_cache_find(const fork_digest_cache_t* cache, const uint8_t digest[4]) {
+  for (uint8_t i = 0; i < cache->count; i++) {
+    if (memcmp(cache->digests[i], digest, 4) == 0)
+      return (fork_id_t) cache->forks[i];
+  }
+  return C4_FORK_INVALID;
 }
 
 static void cache_build(const chain_spec_t* spec, fork_digest_cache_t* cache) {
@@ -403,10 +1010,24 @@ fork_id_t c4_eth_fork_from_digest(chain_id_t chain_id, const uint8_t digest[4]) 
   if (idx < 0 || idx >= (int) (sizeof(chain_data) / sizeof(chain_data[0])))
     return C4_FORK_INVALID;
   fork_digest_cache_t* cache = digest_caches + idx;
-  if (!cache->ready) cache_build(spec, cache);
-  for (uint8_t i = 0; i < cache->count; i++) {
-    if (memcmp(cache->digests[i], digest, 4) == 0)
-      return (fork_id_t) cache->forks[i];
+  // Build into a private copy. Publish it only when no schedule commit landed
+  // during the build, so a torn epoch mix is never marked ready.
+  for (int attempt = 0; attempt < 2; attempt++) {
+    SCHEDULE_LOCK();
+    bool                ready    = cache->ready;
+    fork_digest_cache_t snapshot = ready ? *cache : (fork_digest_cache_t) {0};
+    uint64_t            gen      = g_fork_schedule_gen;
+    SCHEDULE_UNLOCK();
+    if (ready) return digest_cache_find(&snapshot, digest);
+
+    fork_digest_cache_t built = {0};
+    cache_build(spec, &built);
+    if (!built.ready) return C4_FORK_INVALID;
+    SCHEDULE_LOCK();
+    bool same = g_fork_schedule_gen == gen;
+    if (same) *cache = built;
+    SCHEDULE_UNLOCK();
+    if (same) return digest_cache_find(&built, digest);
   }
   return C4_FORK_INVALID;
 }
@@ -522,7 +1143,8 @@ gindex_t c4_historic_block_gindex(chain_id_t chain_id, uint64_t block_slot, uint
   // `fork_epochs` off-by-one: `fork_epochs[n]` holds the activation epoch of
   // fork `n+1` (fork_epochs[0] = Altair, fork_epochs[1] = Bellatrix,
   // fork_epochs[2] = Capella), so Capella is `fork_epochs[C4_FORK_CAPELLA - 1]`.
-  uint64_t capella_epoch = chain->fork_epochs[C4_FORK_CAPELLA - 1];
+  // The helper reads that slot, or the beacon overlay when one is loaded.
+  uint64_t capella_epoch = c4_eth_fork_activation_epoch(chain_id, C4_FORK_CAPELLA);
   if (capella_epoch >= FORKS_END) return 0;
   uint64_t offset_period = capella_epoch >> chain->epochs_per_period_bits;
   uint64_t block_period  = block_slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits);
@@ -710,6 +1332,7 @@ bool c4_eth_register_chain(c4_state_t* state, json_t data) {
 void c4_eth_reset_chain_spec_registry(void) {
   for (uint32_t i = 0; i < eth_chain_data_extra_len; i++) {
     chain_spec_t* slot = &eth_chain_data_extra[i];
+    fork_schedule_forget_ram(slot->chain_id);
     safe_free((void*) slot->fork_epochs);
     safe_free((void*) slot->fork_versions);
     safe_free((void*) slot->blob_schedule);
