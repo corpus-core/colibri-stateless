@@ -231,6 +231,7 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "  -n <SIGNERS> if set, the verifier uses checkpoints signed by the given signers (multiple addresses are concatinated bytes with 20 bytes each)\n");
     fprintf(stderr, "  -P enable PAP (Pragmatic Adaptive Privacy) mode\n");
     fprintf(stderr, "  -W skip the Weak Subjectivity Period check (VERIFY_FLAG_SKIP_WSP_CHECK). SECURITY: only safe with an alternative trust anchor (witness signatures, hard-coded checkpoint, signed package).\n");
+    fprintf(stderr, "  -F skip the beacon fork-schedule refresh (VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK). The built-in fork epochs are used.\n");
     fprintf(stderr, "  -A <seconds> max age accepted for proofs targeting the \"latest\" block tag (eth_call/eth_estimateGas/colibri_simulateTransaction; default 60, 0 = disabled)\n");
     fprintf(stderr, "  -G generate and require an eth_getLogs completeness proof over the requested block range (proves no matching log was omitted)\n");
     fprintf(stderr, "  -N Nimbus CL compatibility for local proofs (slot-scan parent lookup, nimbus historical_summaries)\n");
@@ -368,6 +369,9 @@ int main(int argc, char* argv[]) {
             break;
           case 'W':
             verify_flags |= VERIFY_FLAG_SKIP_WSP_CHECK;
+            break;
+          case 'F':
+            verify_flags |= VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK;
             break;
           case 'G':
             logs_completeness = true;

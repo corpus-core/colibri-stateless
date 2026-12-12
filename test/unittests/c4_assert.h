@@ -269,6 +269,22 @@ static void set_state(chain_id_t chain_id, char* dirname) {
   closedir(dir);
 #endif
 }
+// Recorded fixtures have no beacon fork-schedule body. A missing file for that
+// URL is a failed fetch: the prover keeps the built-in table and continues.
+static void fulfill_recorded_request(data_request_t* req, const char* dirname) {
+  char  tmp[1024];
+  char* filename = c4_req_mockname(req);
+  snprintf(tmp, sizeof(tmp), "%s/%s", dirname, filename);
+  safe_free(filename);
+  bytes_t content = read_testdata(tmp);
+  if (!content.data && req->url && strcmp(req->url, C4_FORK_SCHEDULE_PATH) == 0) {
+    req->error = strdup("recorded fixture has no beacon fork schedule");
+    return;
+  }
+  TEST_ASSERT_NOT_NULL_MESSAGE(content.data, bprintf(NULL, "Did not find the testdata: %s", tmp));
+  req->response = content;
+}
+
 static void verify_count(char* dirname, char* method, char* args, chain_id_t chain_id, size_t count, prover_flags_t flags, verify_flags_t verify_flags, char* expected_result, bool remote_prover) {
 
 #ifdef PROVER_CACHE
@@ -280,6 +296,8 @@ static void verify_count(char* dirname, char* method, char* args, chain_id_t cha
   if ((flags & C4_PROVER_FLAG_NO_CACHE) == 0)
     set_state(chain_id, dirname);
 
+  // Recorded fixtures have no beacon fork-schedule response.
+  verify_flags |= VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK;
   c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create(method, args, chain_id, flags, verify_flags, remote_prover);
 
   bool done = false;
@@ -288,17 +306,8 @@ static void verify_count(char* dirname, char* method, char* args, chain_id_t cha
     data_request_t* req;
     switch (c4_rpc_execute(rpc_ctx)) {
       case C4_PENDING:
-        while ((req = c4_state_get_pending_request(c4_rpc_get_state(rpc_ctx)))) {
-          char tmp[1024];
-
-          char* filename = c4_req_mockname(req);
-          sprintf(tmp, "%s/%s", dirname, filename);
-          safe_free(filename);
-          //          printf("read : %s\n     %s\n", tmp, req->payload.data ? (char*) req->payload.data : "");
-          bytes_t content = read_testdata(tmp);
-          TEST_ASSERT_NOT_NULL_MESSAGE(content.data, bprintf(NULL, "Did not find the testdata: %s", tmp));
-          req->response = content;
-        }
+        while ((req = c4_state_get_pending_request(c4_rpc_get_state(rpc_ctx))))
+          fulfill_recorded_request(req, dirname);
         break;
 
       case C4_ERROR:

@@ -203,12 +203,12 @@ bool c4_eth_ensure_fork_schedule(verify_ctx_t* ctx);
 /**
  * Ethereum entry point used by the generated verifier dispatcher.
  *
- * Production builds refresh the beacon fork schedule before
- * `c4_eth_verify_request`. Builds compiled with `-DTEST` skip that request:
- * the unit-test fixtures have no mock for it, and a test that wants the
- * schedule calls `c4_eth_ensure_fork_schedule` itself. Returns false only when
- * this module does not own `ctx->chain_id`. A pending schedule request still
- * returns true; `c4_verify` reads `ctx->state`.
+ * Requests the beacon fork schedule before `c4_eth_verify_request` unless
+ * `VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK` is set. Recorded fixtures have no
+ * mock for that request and set the flag; the CLI leaves it unset. A test
+ * that wants the schedule calls `c4_eth_ensure_fork_schedule` itself. Returns
+ * false only when this module does not handle `ctx->chain_id`. A pending
+ * schedule request still returns true; `c4_verify` reads `ctx->state`.
  *
  * @param ctx verification context
  * @return true when this module handled the request

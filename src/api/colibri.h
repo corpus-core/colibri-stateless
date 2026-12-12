@@ -1009,7 +1009,7 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index);
  * @param trusted_checkpoint Optional trusted checkpoint as hex string (0x-prefixed, 66 chars),
  *                           or NULL/empty string to use the default checkpoint for this chain
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`, `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK`,
  *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF`.
  *              `VERIFY_FLAG_SKIP_WSP_CHECK` disables the Weak Subjectivity Period anchor
  *              against `checkpointz` for prover-supplied or self-fetched sync committee
@@ -1172,7 +1172,7 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
  * @param params The method parameters as a JSON array string (e.g., `[{"to":"0x...","data":"0x..."}, "latest"]`),
  *               or NULL if not available. Used in PAP mode to check cached data availability.
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`, `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK`,
  *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`;
  *              without it ZK sync data is rejected). Use `0` for default.
  * @return Method support type (see table below)
@@ -1290,7 +1290,7 @@ chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
  * @param chain_id The blockchain chain ID
  * @param prover_flags Flags for proof generation (see prover flag types)
  * @param verify_flags Flags for verification bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *                     `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`
+ *                     `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`, `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK`
  *                     (SECURITY: disables the Weak Subjectivity Period anchor; only safe with an
  *                     alternative trust anchor such as witness signatures or a hard-coded checkpoint),
  *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),

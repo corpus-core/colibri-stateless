@@ -35,8 +35,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Single-threaded WASM builds need no locking. The header cache uses the same split.
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// Single-thread WASM and the embedded target need no locking. The header cache uses the same pattern.
+#if (defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)) || defined(EMBEDDED)
 #define SCHEDULE_LOCK()
 #define SCHEDULE_UNLOCK()
 #elif defined(_MSC_VER)
@@ -279,7 +279,7 @@ bool c4_chain_genesis_validators_root(chain_id_t chain_id, bytes32_t genesis_val
 
 // One RAM slot per built-in chain plus every runtime registration. The built-in
 // `fork_epochs` arrays stay immutable; lookups copy this table when it is loaded.
-#define FORK_SCHEDULE_SLOT_COUNT ((int) (sizeof(chain_data) / sizeof(chain_data[0])) + ETH_CHAIN_SPEC_EXTRA_MAX)
+#define FORK_SCHEDULE_SLOT_COUNT        ((int) (sizeof(chain_data) / sizeof(chain_data[0])) + ETH_CHAIN_SPEC_EXTRA_MAX)
 #define C4_FORK_SCHEDULE_RECORD_VERSION 1u
 #define C4_FORK_SCHEDULE_FLAG_UNKNOWN   1u
 // version, timestamp, C4_FORK_MAX epochs, flags, 4-byte unknown fork version
@@ -616,8 +616,8 @@ static uint64_t fork_schedule_epoch(json_t epoch, bool* ok) {
   char digits[32] = {0};
   memcpy(digits, text, n);
   if (strcmp(digits, "18446744073709551615") == 0) return NOT_ASSIGNED_YET;
-  char* end = NULL;
-  errno     = 0;
+  char* end                = NULL;
+  errno                    = 0;
   unsigned long long value = strtoull(digits, &end, 10);
   if (!end || end == digits || *end != '\0' || errno == ERANGE) {
     *ok = false;
@@ -711,14 +711,14 @@ bool c4_eth_fork_schedule_install_json(chain_id_t chain_id, bytes_t body, uint64
     return false;
   }
 
-  bool     present[C4_FORK_MAX] = {0};
-  uint64_t beacon[C4_FORK_MAX]  = {0};
+  bool     present[C4_FORK_MAX]  = {0};
+  uint64_t beacon[C4_FORK_MAX]   = {0};
   bool     seen[C4_FORK_MAX + 1] = {0};
   bool     unknown               = false;
   uint8_t  unknown_version[4]    = {0};
   bool     ok                    = true;
   for (size_t i = 0; i < n && ok; i++) {
-    json_t  entry   = json_at(data, (int) i);
+    json_t   entry   = json_at(data, (int) i);
     buffer_t ver_buf = {0};
     bytes_t  version = json_as_bytes(json_get(entry, "current_version"), &ver_buf);
     if (!version.data || version.len != 4) {
@@ -786,6 +786,35 @@ void c4_eth_fork_schedule_drop(chain_id_t chain_id) {
   storage.del(key);
 }
 
+bool c4_eth_fork_schedule_ensure(c4_state_t* state, chain_id_t chain_id) {
+  if (!state) return false;
+  if (c4_eth_fork_schedule_fresh(chain_id)) return true;
+  if (c4_eth_fork_schedule_load(chain_id, false)) return true;
+
+  data_request_t* req = c4_state_get_data_request_by_url(state, (char*) C4_FORK_SCHEDULE_PATH);
+  if (!req) {
+    data_request_t* new_req = safe_calloc(1, sizeof(data_request_t));
+    new_req->chain_id       = chain_id;
+    new_req->url            = bprintf(NULL, "%s", C4_FORK_SCHEDULE_PATH);
+    new_req->encoding       = C4_DATA_ENCODING_JSON;
+    new_req->method         = C4_DATA_METHOD_GET;
+    new_req->type           = C4_DATA_TYPE_BEACON_API;
+    c4_state_add_request(state, new_req);
+    return false;
+  }
+  if (c4_state_is_pending(req)) return false;
+  if (req->error) {
+    log_warn("beacon fork schedule request failed for chain %l: %s", (uint64_t) chain_id, req->error);
+    if (!c4_eth_fork_schedule_loaded(chain_id))
+      c4_eth_fork_schedule_load(chain_id, true);
+    return true;
+  }
+  if (!c4_eth_fork_schedule_install_json(chain_id, req->response, current_unix_ms()) &&
+      !c4_eth_fork_schedule_loaded(chain_id))
+    c4_eth_fork_schedule_load(chain_id, true);
+  return true;
+}
+
 fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch) {
   const chain_spec_t* data = c4_eth_get_chain_spec(chain_id);
   if (!data) return C4_FORK_ALTAIR;
@@ -793,7 +822,7 @@ fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch) {
   // 0 is a valid activation epoch. FORKS_END and NOT_ASSIGNED_YET are both
   // >= FORKS_END, so a single upper bound stops the scan. `i` stays inside
   // the copied table: the sentinel occupies the last slot.
-  uint64_t       scratch[C4_FORK_MAX + 1];
+  uint64_t        scratch[C4_FORK_MAX + 1];
   const uint64_t* epochs = effective_fork_epochs(data, scratch);
   if (!epochs) return C4_FORK_ALTAIR;
   int i = 0;
@@ -807,7 +836,7 @@ bool c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork) {
   if (!spec || !spec->fork_epochs || fork <= C4_FORK_PHASE0) return false;
   // fork_epochs[n] activates fork n+1. Stop at FORKS_END so an out-of-range
   // fork id cannot read past the table. NOT_ASSIGNED_YET is > FORKS_END.
-  uint64_t       scratch[C4_FORK_MAX + 1];
+  uint64_t        scratch[C4_FORK_MAX + 1];
   const uint64_t* epochs = effective_fork_epochs(spec, scratch);
   if (!epochs) return false;
   unsigned want = (unsigned) fork - 1;

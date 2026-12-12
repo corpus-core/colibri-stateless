@@ -17,6 +17,7 @@
  * through to the "Unsupported method" branch.
  */
 
+#include "chain_spec.h"
 #include "colibri_common.h"
 #include "json.h"
 #include "prover.h"
@@ -92,6 +93,44 @@ void test_colibri_proofBlock_is_not_remote_delegated(void) {
 
 // The three block/header methods remain delegated so their immutable proofs stay
 // CDN-cacheable (regression guard for the delegation list).
+void test_local_prover_loads_fork_schedule_first(void) {
+  c4_eth_fork_schedule_drop(C4_CHAIN_MAINNET);
+  prover_ctx_t* ctx = c4_prover_create("eth_getBlockByNumber", "[\"0x1\",true]", C4_CHAIN_MAINNET, 0);
+  TEST_ASSERT_NOT_NULL(ctx);
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, c4_prover_execute(ctx));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+  TEST_ASSERT_EQUAL_STRING(C4_FORK_SCHEDULE_PATH, req->url);
+  TEST_ASSERT_NULL(req->next);
+  req->error = strdup("beacon unavailable");
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, c4_prover_execute(ctx));
+  data_request_t* next = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(next);
+  TEST_ASSERT_TRUE(next->url == NULL || strcmp(next->url, C4_FORK_SCHEDULE_PATH) != 0);
+  c4_prover_free(ctx);
+}
+
+void test_server_prover_skips_fork_schedule(void) {
+  c4_eth_fork_schedule_drop(C4_CHAIN_MAINNET);
+  prover_ctx_t* ctx = c4_prover_create("eth_getBlockByNumber", "[\"0x1\",true]", C4_CHAIN_MAINNET, C4_PROVER_FLAG_UV_SERVER_CTX);
+  TEST_ASSERT_NOT_NULL(ctx);
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, c4_prover_execute(ctx));
+  TEST_ASSERT_NULL(c4_state_get_data_request_by_url(&ctx->state, (char*) C4_FORK_SCHEDULE_PATH));
+  TEST_ASSERT_NOT_NULL(c4_state_get_pending_request(&ctx->state));
+  c4_prover_free(ctx);
+}
+
+void test_unknown_method_does_not_fetch_fork_schedule(void) {
+  c4_eth_fork_schedule_drop(C4_CHAIN_MAINNET);
+  prover_ctx_t* ctx = c4_prover_create("colibri_definitelyNotAMethod", "[]", C4_CHAIN_MAINNET, 0);
+  TEST_ASSERT_NOT_NULL(ctx);
+  c4_prover_execute(ctx);
+  TEST_ASSERT_NOT_NULL(ctx->state.error);
+  TEST_ASSERT_EQUAL_STRING(UNSUPPORTED_METHOD_MSG, ctx->state.error);
+  TEST_ASSERT_NULL(c4_state_get_data_request_by_url(&ctx->state, (char*) C4_FORK_SCHEDULE_PATH));
+  c4_prover_free(ctx);
+}
+
 void test_block_methods_are_remote_delegated(void) {
   TEST_ASSERT_TRUE(c4_is_remote_delegated_prover_method("eth_getBlockHeader"));
   TEST_ASSERT_TRUE(c4_is_remote_delegated_prover_method("eth_getBlockByNumber"));
@@ -108,5 +147,8 @@ int main(void) {
   RUN_TEST(test_l2_block_receipts_use_eth_router);
   RUN_TEST(test_colibri_proofBlock_is_not_remote_delegated);
   RUN_TEST(test_block_methods_are_remote_delegated);
+  RUN_TEST(test_local_prover_loads_fork_schedule_first);
+  RUN_TEST(test_server_prover_skips_fork_schedule);
+  RUN_TEST(test_unknown_method_does_not_fetch_fork_schedule);
   return UNITY_END();
 }

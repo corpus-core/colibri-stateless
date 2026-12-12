@@ -182,6 +182,10 @@ static bytes_t create_header_proof(void) {
       snprintf(tmp, sizeof(tmp), "%s/%s", HEADER_DIR, filename);
       safe_free(filename);
       req->response = read_testdata(tmp);
+      if (!req->response.data && req->url && strcmp(req->url, C4_FORK_SCHEDULE_PATH) == 0) {
+        req->error = strdup("recorded fixture has no beacon fork schedule");
+        continue;
+      }
       TEST_ASSERT_NOT_NULL_MESSAGE(req->response.data, tmp);
     }
   }
@@ -223,6 +227,10 @@ static void serve_pending(c4_state_t* state, const char* proof_file) {
     snprintf(tmp, sizeof(tmp), "%s/%s", HEADER_DIR, filename);
     safe_free(filename);
     req->response = read_testdata(tmp);
+    if (!req->response.data && req->url && strcmp(req->url, C4_FORK_SCHEDULE_PATH) == 0) {
+      req->error = strdup("recorded fixture has no beacon fork schedule");
+      continue;
+    }
     TEST_ASSERT_NOT_NULL_MESSAGE(req->response.data, bprintf(NULL, "Did not find the testdata: %s", tmp));
   }
 }

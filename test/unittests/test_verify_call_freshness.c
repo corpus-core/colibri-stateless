@@ -103,6 +103,10 @@ static void run_freshness_case(
         snprintf(tmp, sizeof(tmp), "%s/%s", dirname, filename);
         safe_free(filename);
         bytes_t content = read_testdata(tmp);
+        if (!content.data && req->url && strcmp(req->url, C4_FORK_SCHEDULE_PATH) == 0) {
+          req->error = strdup("recorded fixture has no beacon fork schedule");
+          continue;
+        }
         TEST_ASSERT_NOT_NULL_MESSAGE(content.data, tmp);
         req->response = content;
       }
@@ -144,8 +148,8 @@ static void run_freshness_case(
 
 #define ETH_CALL1_DIR    "eth_call1"
 #define ETH_CALL1_METHOD "eth_call"
-#define ETH_CALL1_ARGS_LATEST                                                                         \
-  "[{\"to\":\"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\","                                          \
+#define ETH_CALL1_ARGS_LATEST                                \
+  "[{\"to\":\"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\"," \
   "\"data\":\"0x70a0823100000000000000000000000037305b1cd40574e4c5ce33f8e8306be057fd7341\"},\"latest\"]"
 
 // :: Test 1: freshness check disabled (min_ts = 0) → success even on `latest`

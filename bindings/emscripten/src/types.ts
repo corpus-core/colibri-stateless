@@ -197,6 +197,14 @@ export interface Config extends ChainConfig {
      */
     skip_wsp_check?: boolean;
     /**
+     * If true, the verifier does not request `eth/v1/config/fork_schedule`
+     * (`VERIFY_FLAG_SKIP_FORK_SCHEDULE_CHECK`, bit `1 << 13`). The built-in
+     * fork epochs are used. Set it for recorded fixtures that have no beacon
+     * response. Leave it unset when a beacon API is available, so a newly
+     * scheduled fork is picked up without a release. Default: false.
+     */
+    skip_fork_schedule_check?: boolean;
+    /**
      * If true, each `rpc()` reloads the in-process EL header cache and header
      * tags from storage at start and writes them back on cleanup
      * (`VERIFY_FLAG_PERSIST_HEADER_CACHE`, bit `1 << 10`). Intended for

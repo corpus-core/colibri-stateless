@@ -198,6 +198,22 @@ void c4_eth_fork_schedule_clear_ram(void);
 void c4_eth_fork_schedule_drop(chain_id_t chain_id);
 
 /**
+ * Loads a beacon fork schedule into RAM before a proof is built or checked.
+ *
+ * A fresh RAM copy returns immediately. Otherwise a fresh storage record is
+ * loaded. When neither is available, a `C4_DATA_TYPE_BEACON_API` GET of
+ * `C4_FORK_SCHEDULE_PATH` is added and the function returns false so the host
+ * can fill it. A failed or rejected response keeps the previous schedule
+ * (stale RAM, else stale storage, else the built-in table) and returns true.
+ * The verifier and the local prover share this request.
+ *
+ * @param state state that collects the beacon request
+ * @param chain_id chain whose schedule to load
+ * @return true when proof work may continue, false while the beacon request is in flight
+ */
+bool c4_eth_fork_schedule_ensure(struct c4_state* state, chain_id_t chain_id);
+
+/**
  * Activation epoch of `fork` on `chain_id`.
  *
  * Uses the beacon schedule when one is loaded, otherwise the built-in table.

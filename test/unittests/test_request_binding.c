@@ -71,6 +71,10 @@ static void answer_from(c4_state_t* state, const char* dirname) {
     snprintf(tmp, sizeof(tmp), "%s/%s", dirname, filename);
     safe_free(filename);
     bytes_t content = read_testdata(tmp);
+    if (!content.data && req->url && strcmp(req->url, C4_FORK_SCHEDULE_PATH) == 0) {
+      req->error = strdup("recorded fixture has no beacon fork schedule");
+      continue;
+    }
     TEST_ASSERT_NOT_NULL_MESSAGE(content.data, tmp);
     req->response = content;
   }

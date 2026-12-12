@@ -142,6 +142,10 @@ function create_cache(dir) {
 
             if (fs.existsSync(`${dir}/${name}`))
                 return fs.readFileSync(`${dir}/${name}`);
+            // Recorded fixtures have no beacon body. A miss falls through to the
+            // host, which has no beacon API here, so the prover keeps the built-in table.
+            if (req.url === 'eth/v1/config/fork_schedule')
+                return null;
             throw new Error(`Testdata not found for: ${dir}/${name} for ${JSON.stringify(req, null, 2)}`)
         },
         set(req, data) {
@@ -188,7 +192,9 @@ export async function setup_fixture(Colibri, name) {
     // blocks are inevitably stale, so disable the freshness check here
     // (otherwise `eth_call`/simulate proofs fail with "proof for latest
     // too old"). The check itself is covered by test_verify_call_freshness.
-    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0 }
+    // The recordings have no beacon fork-schedule response. The refresh itself
+    // is covered by test_eth_fork_schedule.
+    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0, skip_fork_schedule_check: true }
     if (test_conf.trusted_blockhash)
         conf.trusted_checkpoint = test_conf.trusted_blockhash
     if (test_conf.include_code)
