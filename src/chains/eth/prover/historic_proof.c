@@ -257,7 +257,7 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   if (summary_idx64 > 0x7fffffffULL) THROW_ERROR("historical summary index is out of range");
   json_t   data        = json_get(history_proof, "data"); // the main json-object
   uint32_t summary_idx = (uint32_t) summary_idx64;        // index starting from the Capella fork, where the first HistoricalSummary was appended.
-  uint32_t block_idx     = slot % 8192;                     // idx within the period
+  uint32_t block_idx   = slot % 8192;                     // idx within the period
   // Sub-gindexes for the two SSZ sub-proofs we construct below. `historical_summaries`
   // remains a classical `List[HistoricalSummary, HISTORICAL_ROOTS_LIMIT]` (EIP-7688 keeps
   // it non-progressive), so both are fork-independent. The combined proof gindex is
