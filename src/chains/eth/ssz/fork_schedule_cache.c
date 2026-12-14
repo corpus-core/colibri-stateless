@@ -178,7 +178,7 @@ static void publish_overlay(fork_schedule_entry_t* slot, uint64_t* epochs,
                             uint8_t highest_fork, uint64_t fetched_at_ms) {
   slot->highest_fork         = highest_fork;
   slot->fetched_at_ms        = fetched_at_ms;
-  slot->unavailable_until_ms = 0; // a fresh overlay clears any negative cache
+  slot->unavailable_until_ms = 0;      // a fresh overlay clears any negative cache
   slot->fork_epochs          = epochs; // single-store publish
 }
 
@@ -302,7 +302,7 @@ bool c4_fork_schedule_cache_is_fresh(chain_id_t chain_id, uint64_t now_ms) {
 // / `NOT_ASSIGNED_YET`) are tolerated anywhere, as they represent
 // unscheduled forks. Returns true when the array is acceptable.
 static bool epochs_look_sane(const uint64_t* epochs) {
-  uint64_t prev     = 0;
+  uint64_t prev      = 0;
   bool     have_prev = false;
   for (unsigned i = 0; i < C4_FORK_MAX; i++) {
     uint64_t e = epochs[i];
@@ -378,61 +378,78 @@ static uint64_t builtin_epoch_for(const chain_spec_t* spec, unsigned slot_idx) {
   return (e >= FORKS_END) ? NOT_ASSIGNED_YET : e;
 }
 
-// Decides whether an `epoch` value from the Beacon response is safe to
-// store in `epochs[]`. The raw token is inspected BEFORE calling
-// `json_as_uint64` because that helper (a) silently truncates the decimal
-// representation at 19 characters (its internal scratch buffer in
-// `json_as_string` is only 20 bytes including NUL) and (b) accepts a
-// leading `-` and wraps it through `strtoull` into a huge unsigned
-// value. Both of those would bypass a naive `epoch >= FORKS_END`
-// post-check, so we validate the raw token first.
+// Result of parsing one `epoch` field from a Beacon-API fork-schedule
+// entry. Three outcomes, because the caller treats them very differently:
 //
-// Accepted shapes:
-//   - JSON number or quoted decimal with up to 18 digits (safely fits
-//     in uint64 and well below `FORKS_END`)
-//   - Quoted `0x`-prefixed hex with up to 15 significant nibbles
+//   - PARSE_EPOCH_OK: `*out` holds a usable activation epoch. Caller
+//     records it in the overlay slot.
 //
-// Anything longer, anything containing a `-`, or any value that still
-// lands at `>= FORKS_END` is refused (the caller treats the entry like
-// an unknown-fork entry and skips it).
-static bool parse_beacon_epoch(json_t epoch_json, uint64_t* out) {
-  if (epoch_json.type == JSON_TYPE_INVALID || !epoch_json.start || epoch_json.len == 0)
-    return false;
+//   - PARSE_EPOCH_UNSCHEDULED: the entry is a placeholder for a known
+//     future fork that has no scheduled activation yet. The Ethereum
+//     consensus-specs call this `FAR_FUTURE_EPOCH = 2^64 - 1` and every
+//     major client (Lodestar, Prysm, Lighthouse) emits such a row for
+//     the next not-yet-planned fork — it is NOT an error condition.
+//     Caller skips the entry silently (no "unknown fork" warning, no
+//     `highest_fork` bump) because the fork is simply not active.
+//
+//   - PARSE_EPOCH_INVALID: the token is malformed, negative, or lands
+//     at a value we cannot safely store (`>= FORKS_END`, which would
+//     collide with our in-array sentinels). Caller treats it as an
+//     unknown-fork entry.
+typedef enum {
+  PARSE_EPOCH_OK          = 0,
+  PARSE_EPOCH_UNSCHEDULED = 1,
+  PARSE_EPOCH_INVALID     = 2,
+} parse_epoch_result_t;
 
-  // Peel a single surrounding pair of quotes so we can inspect the raw
-  // number regardless of whether the Beacon payload used a JSON string
-  // (Beacon-API convention) or a bare JSON number.
-  const char* p   = epoch_json.start;
-  size_t      len = epoch_json.len;
-  if (*p == '"' && len >= 2 && p[len - 1] == '"') {
-    p++;
-    len -= 2;
-  }
-  if (len == 0) return false;
-  if (*p == '-') return false; // reject negatives before strtoull wraps them
+// Beacon-API fork-schedule JSON schema. Validated once per body in
+// `c4_fork_schedule_cache_apply_beacon_response`; after that the loop
+// can trust that `data` is an array of objects, each with a 0x-prefixed
+// `current_version` hex string and an `epoch` string of decimal digits
+// that fits into `uint64`. We DO NOT constrain `current_version` to a
+// specific byte length here (`bytes` accepts any length) because the
+// loop still needs to react to a wrong-length version with `continue`,
+// not with a fatal "whole body invalid".
+#define FORK_SCHEDULE_SCHEMA "{data:[{current_version:bytes,epoch:suint64}]}"
 
-  if (len >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
-    // Hex: skip leading zero nibbles and cap at 15 significant nibbles so
-    // the result cannot reach FORKS_END (which lives in the top uint64
-    // nibbles).
-    const char* hex     = p + 2;
-    size_t      hex_len = len - 2;
-    while (hex_len > 0 && *hex == '0') { hex++; hex_len--; }
-    if (hex_len > 15) return false;
-  }
-  else {
-    // Decimal: cap at 18 digits (max uint64 is 20 digits; we conservatively
-    // forbid values that could cross `FORKS_END = 0xFFFF…FFFE ≈ 1.8e19`).
-    for (size_t i = 0; i < len; i++) {
-      if (p[i] < '0' || p[i] > '9') return false; // non-digit → malformed
-    }
-    if (len > 18) return false;
+// `FAR_FUTURE_EPOCH` as serialised by the consensus-layer clients:
+// `UINT64_MAX = 2^64 - 1 = 18446744073709551615` (20 decimal digits).
+// Also the exact value of `NOT_ASSIGNED_YET`, so matching it means the
+// Beacon node is telling us "fork exists in my config but has no
+// activation scheduled yet" (common for Lodestar / Prysm / Lighthouse).
+#define FAR_FUTURE_EPOCH_DECIMAL "18446744073709551615"
+
+// Classifies an `epoch` field AFTER `json_validate("suint64")` has
+// already accepted it. Pre-conditions guaranteed by the schema:
+//   - `epoch_json` is a JSON STRING
+//   - its content is `[0-9]+` with length in `[1, 20]`
+//   - 20-digit tokens are `<= UINT64_MAX` (lexicographic check)
+//
+// This function only has to distinguish the three semantic cases:
+//   - `PARSE_EPOCH_UNSCHEDULED` for the `FAR_FUTURE_EPOCH` placeholder,
+//   - `PARSE_EPOCH_INVALID` for values that cannot fit into the overlay
+//     without colliding with the internal `FORKS_END` sentinel,
+//   - `PARSE_EPOCH_OK` for everything else, with `*out` set.
+//
+// 20-digit tokens other than `FAR_FUTURE_EPOCH` are refused up-front
+// because `json_as_uint64` has an internal 20-byte stack buffer that
+// truncates the token to 19 characters — a `>= FORKS_END` post-check
+// on its return value would otherwise miss values like `FORKS_END`
+// itself. In practice legitimate activation epochs are well below
+// `10^18`, so no real network ever reaches the 20-digit branch.
+static parse_epoch_result_t classify_validated_epoch(json_t epoch_json, uint64_t* out) {
+  const char* tok     = epoch_json.start + 1;   // skip opening quote
+  size_t      tok_len = (size_t) epoch_json.len - 2;
+
+  if (tok_len == 20) {
+    if (memcmp(tok, FAR_FUTURE_EPOCH_DECIMAL, 20) == 0) return PARSE_EPOCH_UNSCHEDULED;
+    return PARSE_EPOCH_INVALID; // any other 20-digit value is >= 10^19 > FORKS_END
   }
 
   uint64_t epoch = json_as_uint64(epoch_json);
-  if (epoch >= FORKS_END) return false;
+  if (epoch >= FORKS_END) return PARSE_EPOCH_INVALID; // safety net
   *out = epoch;
-  return true;
+  return PARSE_EPOCH_OK;
 }
 
 bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response) {
@@ -462,12 +479,26 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   scratch[response.len] = '\0';
 
   json_t root = json_parse(scratch);
-  json_t data = json_get(root, "data");
-  if (data.type != JSON_TYPE_ARRAY) {
+
+  // Validate the whole structure in one pass. After this returns NULL:
+  //   - `data` is a JSON array,
+  //   - every entry is an object with `current_version` (a `0x`-prefixed
+  //     hex string of some length) and `epoch` (a decimal digit string
+  //     that fits into `uint64`, i.e. negatives, non-digits and values
+  //     above `UINT64_MAX` are already rejected by the `suint64` type).
+  // All remaining per-entry checks in the loop below are therefore pure
+  // semantic concerns (byte length of the version, fork support in this
+  // build, FAR_FUTURE_EPOCH placeholder, `>= FORKS_END` sentinel guard).
+  const char* verr = json_validate(root, FORK_SCHEDULE_SCHEMA, "fork_schedule");
+  if (verr) {
+    log_warn("fork_schedule_cache: beacon body for chain %l rejected: %s",
+             (uint64_t) chain_id, verr);
+    safe_free((char*) verr);
     safe_free(scratch);
     return false;
   }
 
+  json_t data    = json_get(root, "data");
   size_t entries = json_len(data);
   if (entries == 0 || entries > 64) { // defensive upper bound, see plan
     safe_free(scratch);
@@ -485,26 +516,48 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   bool      any_known_mismatch = false;
 
   json_for_each_value(data, entry) {
-    json_t   version_json = json_get(entry, "current_version");
-    json_t   epoch_json   = json_get(entry, "epoch");
     uint8_t  version[4]   = {0};
     buffer_t version_buf  = stack_buffer(version);
-    bytes_t  parsed       = json_as_bytes(version_json, &version_buf);
-    if (!parsed.data || parsed.len != 4) continue;
+    // Schema guarantees `current_version` is a hex string, but not its
+    // byte length. A version that is not exactly 4 bytes cannot match
+    // any `fork_version_func` output and is quietly skipped.
+    if (json_as_bytes(json_get(entry, "current_version"), &version_buf).len != 4)
+      continue;
 
     uint64_t epoch = 0;
-    if (!parse_beacon_epoch(epoch_json, &epoch)) {
-      // Treat an out-of-range or negative epoch exactly like an unknown
-      // version: it cannot be assigned a slot and must not reset the
-      // publish gate below. See H2 in the security review.
-      saw_unknown_fork = true;
-      continue;
+    switch (classify_validated_epoch(json_get(entry, "epoch"), &epoch)) {
+      case PARSE_EPOCH_OK:
+        break;
+      case PARSE_EPOCH_UNSCHEDULED:
+        // `FAR_FUTURE_EPOCH` placeholder: the Beacon node knows the fork
+        // but has not scheduled an activation yet. Skip silently —
+        // no warning, no `highest_fork` bump, no `saw_unknown_fork`.
+        // Common case: Lodestar always emits such a row for the next
+        // planned-but-undated fork (e.g. a Sepolia body with a Heze
+        // entry at epoch 2^64-1 while the date is still being finalised).
+        continue;
+      case PARSE_EPOCH_INVALID:
+      default:
+        // Value sits above `FORKS_END` or in the 20-digit non-placeholder
+        // band; treat like an unknown version. See H2 in the security review.
+        saw_unknown_fork = true;
+        continue;
     }
 
     fork_id_t fork = match_fork_version(spec, version);
     if (fork == C4_FORK_INVALID) {
-      // Version unknown to this build. We only record that at least one
-      // extra fork was reported; we cannot assign it a slot in the overlay.
+      // Phase0 ("genesis") entries are often rendered with a fork version
+      // that this build's `fork_version_func` cannot reproduce — e.g.
+      // Sepolia emits `0x90000069` while our rule `0x6f + fork_id` would
+      // generate `0x9000006f` for fork=0. Treat an unknown version at
+      // `epoch == 0` as such a genesis-only artefact: no overlay slot,
+      // no `saw_unknown_fork` flag, no warning. The cache never needs a
+      // Phase0 version anyway (no fork_epochs slot, no fork_digest usage
+      // beyond the initial handshake, which has its own path).
+      if (epoch == 0) continue;
+      // Version unknown to this build AND at a non-genesis epoch: that is
+      // a real future fork we cannot assign to a slot. Record it so the
+      // post-publish warning fires.
       saw_unknown_fork = true;
       continue;
     }

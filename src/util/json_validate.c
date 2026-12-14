@@ -195,6 +195,31 @@ static const char* check_hex(json_t val, int len, bool isuint, const char* error
   return NULL;
 }
 
+// `suint64` is `suint` with content validation: the JSON must be a
+// STRING containing a non-empty, decimal, non-negative integer that
+// fits into a uint64. Required for Beacon-API payloads where an epoch
+// is encoded as `"12345"`: the plain `suint` type only checks that it
+// is a JSON string, so `"foo"` or `"-5"` would wrongly pass and later
+// crash `json_as_uint64` or wrap through `strtoull` into a huge
+// positive value. Accepts exactly `[0-9]+` with a max length of 20
+// characters, and for 20-character tokens checks that the value does
+// not exceed `UINT64_MAX = 18446744073709551615`.
+static const char* check_suint64(json_t val, const char* error_prefix) {
+  if (val.type != JSON_TYPE_STRING) ERROR("%sExpected suint64", error_prefix);
+  if (val.len < 3) ERROR("%sExpected non-empty decimal uint64 string", error_prefix); // "" is 2 bytes
+  size_t      content_len = (size_t) val.len - 2;
+  const char* p           = val.start + 1;
+  for (size_t i = 0; i < content_len; i++)
+    if (p[i] < '0' || p[i] > '9') ERROR("%sExpected decimal digits only for suint64", error_prefix);
+  if (content_len > 20) ERROR("%ssuint64 value too long (%d digits)", error_prefix, (uint32_t) content_len);
+  // UINT64_MAX = 18446744073709551615 (20 digits). A 20-digit token can
+  // still overflow uint64; compare lexicographically (equal length, ASCII-ordered).
+  static const char UINT64_MAX_DEC[] = "18446744073709551615";
+  if (content_len == 20 && memcmp(p, UINT64_MAX_DEC, 20) > 0)
+    ERROR("%ssuint64 value exceeds uint64 range", error_prefix);
+  return NULL;
+}
+
 static const char* check_block(json_t val, const char* error_prefix) {
   if (val.type != JSON_TYPE_STRING) ERROR("%sExpected block number", error_prefix);
   if (strncmp("\"latest\"", val.start, 8) == 0 || strncmp("\"safe\"", val.start, 6) == 0 ||
@@ -213,6 +238,9 @@ static const char* json_validate_def(json_t val, const char* def, const char* er
   if (strncmp(def, "hex32", 5) == 0) return check_hex(val, -32, false, error_prefix);
   if (strncmp(def, "bytes", 5) == 0) return check_hex(val, 0, false, error_prefix);
   if (strncmp(def, "uint", 4) == 0) return val.type == JSON_TYPE_NUMBER ? NULL : strdup("Expected uint");
+  // `suint64` MUST be checked before `suint` because `strncmp(def, "suint", 5)`
+  // would otherwise swallow the longer prefix first.
+  if (strncmp(def, "suint64", 7) == 0) return check_suint64(val, error_prefix ? error_prefix : "");
   if (strncmp(def, "suint", 5) == 0) return val.type == JSON_TYPE_STRING ? NULL : strdup("Expected suint");
   if (strncmp(def, "bool", 4) == 0) return val.type == JSON_TYPE_BOOLEAN ? NULL : strdup("Expected boolean");
   if (strncmp(def, "null", 4) == 0) return val.type == JSON_TYPE_NULL ? NULL : strdup("Expected null");

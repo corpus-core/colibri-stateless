@@ -198,8 +198,6 @@ static c4_status_t drain_inflight_fork_schedule(c4_rpc_ctx_t*   ctx,
 //     header documents that writer-side serialisation is the caller's
 //     responsibility outside of libuv-driven deployments.
 static c4_status_t enqueue_fork_schedule_request(c4_rpc_ctx_t* ctx, chain_id_t consensus) {
-  (void) consensus; // kept for symmetry with the former try_begin_fetch call
-
   // `chain_id` carries the consensus chain so the curl / HTTP server
   // routes to that chain's `beacon_api` list (or to `beacon_api_l1`
   // for an EEZ L2 whose L1 is mainnet).

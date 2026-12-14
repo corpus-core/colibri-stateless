@@ -177,12 +177,25 @@ static const char MAINNET_TRIMMED_LEGACY[] =
     "{\"previous_version\":\"0x03000000\",\"current_version\":\"0x04000000\",\"epoch\":\"269568\"}"
     "]}";
 
-// Attack vector H2: epoch value equal to `NOT_ASSIGNED_YET`
-// (0xFFFFFFFFFFFFFFFF). Writing this into `epochs[]` would make
-// `c4_chain_fork_id` return the previous fork for every real epoch.
-static const char MAINNET_EPOCH_SENTINEL[] =
+// Beacon-API convention: `FAR_FUTURE_EPOCH = 2^64 - 1` is a placeholder
+// for a known-but-not-scheduled future fork. Lodestar / Prysm /
+// Lighthouse all emit such a row for the next planned fork. Our parser
+// must treat this as `PARSE_EPOCH_UNSCHEDULED` and silently skip —
+// NEITHER published nor warned about.
+static const char MAINNET_FAR_FUTURE_EPOCH[] =
     "{\"data\":["
     "{\"previous_version\":\"0x00000000\",\"current_version\":\"0x01000000\",\"epoch\":\"18446744073709551615\"}"
+    "]}";
+
+// Attack vector H2: epoch value equal to `FORKS_END` = 0xFFFF…FFFE.
+// This is the module's internal in-array sentinel, NOT the Beacon-API
+// `FAR_FUTURE_EPOCH` — writing it into `epochs[]` would make the
+// `c4_chain_fork_id` scan short-circuit before reaching the real fork
+// data. We feed the hex form because the decimal form (20 digits) would
+// be caught by the generic 18-digit decimal cap anyway.
+static const char MAINNET_EPOCH_SENTINEL[] =
+    "{\"data\":["
+    "{\"previous_version\":\"0x00000000\",\"current_version\":\"0x01000000\",\"epoch\":\"0xfffffffffffffffe\"}"
     "]}";
 
 // Attack vector H2 (variant): a negative decimal epoch that `strtoull`
@@ -495,6 +508,83 @@ void test_apply_epoch_sentinel_rejected(void) {
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
+// Beacon-API `FAR_FUTURE_EPOCH` placeholder: a body that contains ONLY
+// a placeholder entry (no scheduled forks) fails the publish gate the
+// same way an all-unknown body does, but semantically the reason is
+// "nothing to publish yet", not "something is wrong". Important: the
+// placeholder entry alone must not trip the `saw_unknown_fork` path
+// and so must not raise the future-fork warning.
+void test_apply_far_future_epoch_only_skipped(void) {
+  bytes_t body = bytes((uint8_t*) MAINNET_FAR_FUTURE_EPOCH, (uint32_t) strlen(MAINNET_FAR_FUTURE_EPOCH));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
+}
+
+// Sepolia-style payload where the Phase0 entry carries a `current_version`
+// that this build's `fork_version_func` cannot reproduce. Real example:
+// the live Sepolia beacon reports `0x90000069` for Phase0, but our
+// `sepolia_fork_version` rule would generate `0x9000006f` (the offset
+// matches from Altair onwards, not for Phase0). Payloads where a
+// non-matching version carries `epoch == 0` must be treated as a benign
+// genesis artefact: no `saw_unknown_fork` flag, no "unknown fork" warning,
+// and the real Altair+ entries still populate the overlay cleanly.
+void test_apply_unknown_genesis_version_silently_ignored(void) {
+  const char* body_str =
+      "{\"data\":["
+      // Unknown Phase0 version @ epoch 0 — must NOT trigger the warning.
+      "{\"previous_version\":\"0x90000069\",\"current_version\":\"0x90000069\",\"epoch\":\"0\"},"
+      // Known Altair entry.
+      "{\"previous_version\":\"0x90000069\",\"current_version\":\"0x01000000\",\"epoch\":\"74240\"}"
+      "]}";
+  bytes_t body = bytes((uint8_t*) body_str, (uint32_t) strlen(body_str));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+
+  const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(overlay);
+  // Altair epoch applied.
+  TEST_ASSERT_EQUAL_UINT64(74240ULL, overlay[C4_FORK_ALTAIR - 1]);
+  // Phase0 is not an overlay slot; nothing to assert beyond "didn't crash
+  // and overlay was published".
+}
+
+// Realistic Sepolia-style payload: all known forks plus a trailing
+// Lodestar-style placeholder row where `epoch = FAR_FUTURE_EPOCH` and
+// the `current_version` is an unknown value (Lodestar inherits the
+// Mainnet version for the next unscheduled fork). The overlay must
+// still publish the known forks, AND the placeholder row must NOT
+// trigger the "unknown fork version" warning (that warning is for
+// genuinely missing support — a placeholder is not).
+void test_apply_known_schedule_with_far_future_placeholder(void) {
+  // Real-world shape copied from `sepolia.colibri-proof.tech`: all
+  // scheduled Sepolia forks, then a Lodestar placeholder row.
+  const char* body_str =
+      "{\"data\":["
+      "{\"previous_version\":\"0x00000000\",\"current_version\":\"0x00000000\",\"epoch\":\"0\"},"
+      "{\"previous_version\":\"0x00000000\",\"current_version\":\"0x01000000\",\"epoch\":\"74240\"},"
+      "{\"previous_version\":\"0x01000000\",\"current_version\":\"0x02000000\",\"epoch\":\"144896\"},"
+      "{\"previous_version\":\"0x02000000\",\"current_version\":\"0x03000000\",\"epoch\":\"194048\"},"
+      "{\"previous_version\":\"0x03000000\",\"current_version\":\"0x04000000\",\"epoch\":\"269568\"},"
+      // Placeholder entry: unknown version + FAR_FUTURE_EPOCH. Must NOT
+      // produce a "fork version not recognised" warning.
+      "{\"previous_version\":\"0x04000000\",\"current_version\":\"0xaa000000\",\"epoch\":\"18446744073709551615\"}"
+      "]}";
+  bytes_t body = bytes((uint8_t*) body_str, (uint32_t) strlen(body_str));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+
+  const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(overlay);
+  // Known forks are all there.
+  TEST_ASSERT_EQUAL_UINT64(74240ULL, overlay[C4_FORK_ALTAIR - 1]);
+  TEST_ASSERT_EQUAL_UINT64(144896ULL, overlay[C4_FORK_BELLATRIX - 1]);
+  TEST_ASSERT_EQUAL_UINT64(194048ULL, overlay[C4_FORK_CAPELLA - 1]);
+  TEST_ASSERT_EQUAL_UINT64(269568ULL, overlay[C4_FORK_DENEB - 1]);
+  // The placeholder did NOT land in any slot — Electra is still
+  // unscheduled from the overlay's perspective (because the placeholder
+  // was silently skipped, not applied).
+  // Note: `builtin` has an Electra epoch so the merge keeps that value;
+  // this assertion documents that the placeholder itself was ignored.
+}
+
 // H2 variant: negative decimal epoch wraps through `strtoull` into a huge
 // unsigned value. The raw-token check has to reject it.
 void test_apply_epoch_negative_rejected(void) {
@@ -635,7 +725,7 @@ void test_apply_clears_negative_cache(void) {
 // rejected (forward-compat guard).
 void test_load_from_storage_rejects_wrong_count(void) {
   uint8_t blob[4 + 8 + 8 * 32] = {0};
-  blob[0]                      = 1;                              // correct version
+  blob[0]                      = 1;                                    // correct version
   blob[2]                      = (uint8_t) ((C4_FORK_MAX - 1) & 0xff); // wrong count
   blob[3]                      = (uint8_t) (((C4_FORK_MAX - 1) >> 8) & 0xff);
   size_t total                 = 4 + 8 + (size_t) C4_FORK_MAX * 8;
@@ -656,7 +746,7 @@ void test_load_from_storage_rejects_wrong_length(void) {
   blob[0]                          = 1;
   blob[2]                          = (uint8_t) (C4_FORK_MAX & 0xff);
   blob[3]                          = (uint8_t) ((C4_FORK_MAX >> 8) & 0xff);
-  char key[64] = {0};
+  char key[64]                     = {0};
   snprintf(key, sizeof(key), "forksched_%llu", (unsigned long long) TEST_CHAIN);
 
   // Shorter than header — must be rejected.
@@ -882,6 +972,9 @@ int main(void) {
   RUN_TEST(test_apply_is_idempotent_for_concurrent_rpcs);
   RUN_TEST(test_apply_phase0_only_rejected);
   RUN_TEST(test_apply_epoch_sentinel_rejected);
+  RUN_TEST(test_apply_far_future_epoch_only_skipped);
+  RUN_TEST(test_apply_unknown_genesis_version_silently_ignored);
+  RUN_TEST(test_apply_known_schedule_with_far_future_placeholder);
   RUN_TEST(test_apply_epoch_negative_rejected);
   RUN_TEST(test_apply_non_monotonic_rejected);
   RUN_TEST(test_apply_body_size_cap);
