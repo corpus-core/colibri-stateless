@@ -4,8 +4,11 @@ Main Colibri client implementation
 
 import asyncio
 import json
+import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
 import aiohttp
 
@@ -44,6 +47,236 @@ def _get_native():
             # Fallback for development/testing without compiled module
             _native = False  # Mark as attempted but failed
     return _native if _native is not False else None
+
+
+# Path segments shorter than this are public route suffixes on the built-in
+# endpoints (`execution`, `consensus` are 9 characters), not API keys.
+_MIN_PATH_SECRET_LEN = 10
+# Query values and passwords shorter than this collide with ordinary words.
+_MIN_TOKEN_LEN = 8
+
+logger = logging.getLogger(__name__)
+
+# yarl rewrites `%2f` as `%2F`. Both spellings have to match.
+_PERCENT_HEX = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _log_endpoint(url: str) -> str:
+    """Return ``scheme://host[:port]`` safe to write to logs.
+
+    Userinfo, path, query, and fragment are omitted. Hosted RPC providers put
+    the API key in one of those (``https://host/<key>`` or ``?apikey=``).
+    """
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "<invalid-url>"
+    if not parts.scheme or not hostname:
+        return "<invalid-url>"
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = host if port is None else f"{host}:{port}"
+    return urlunsplit((parts.scheme, netloc, "", "", ""))
+
+
+def _escape_case_variants(value: str) -> List[str]:
+    """Return ``value`` with percent-hex in both cases (``%2f`` and ``%2F``)."""
+    if not value:
+        return []
+    found = [value]
+    if "%" not in value:
+        return found
+    upper = _PERCENT_HEX.sub(lambda match: match.group(0).upper(), value)
+    lower = _PERCENT_HEX.sub(lambda match: match.group(0).lower(), value)
+    for item in (upper, lower):
+        if item not in found:
+            found.append(item)
+    return found
+
+
+def _url_variants(url: str) -> List[str]:
+    """Spellings aiohttp may emit for the same URL.
+
+    Covers a trailing slash and yarl's uppercase percent-hex (``%2f`` → ``%2F``).
+    """
+    if not url:
+        return []
+    stripped = url.rstrip("/")
+    found: List[str] = []
+    candidates = [url, stripped]
+    if stripped:
+        candidates.append(stripped + "/")
+    for variant in candidates:
+        for form in _escape_case_variants(variant):
+            if form not in found:
+                found.append(form)
+    found.sort(key=len, reverse=True)
+    return found
+
+
+def _replace_token(
+    text: str,
+    token: str,
+    endpoint: str,
+    min_len: int,
+    plus: bool = False,
+) -> str:
+    """Replace a credential embedded in ``text``.
+
+    Tokens shorter than ``min_len`` are left in place. A token that appears in
+    the logged host (compared case-insensitively) is also left in place, so a
+    host label is not blanked when it differs only by case. Percent-escapes
+    are matched in both hex cases, because yarl uppercases them.
+    """
+    if not token or not text:
+        return text
+    forms: List[str] = []
+
+    def add(value: str) -> None:
+        for variant in _escape_case_variants(value):
+            if variant not in forms:
+                forms.append(variant)
+
+    add(token)
+    decoded = unquote(token)
+    if decoded != token:
+        add(decoded)
+    if plus:
+        decoded_plus = unquote_plus(token)
+        if decoded_plus != token and decoded_plus != decoded:
+            add(decoded_plus)
+    forms.sort(key=len, reverse=True)
+    endpoint_cf = endpoint.casefold()
+    for candidate in forms:
+        if len(candidate) < min_len:
+            continue
+        if candidate.casefold() in endpoint_cf:
+            continue
+        text = text.replace(candidate, "***")
+    return text
+
+
+def _scrub_url_secrets(text: str, url: str) -> str:
+    """Remove credential-bearing pieces of a configured server URL from ``text``.
+
+    Scheme and host are kept. Only the server URL is scrubbed this way: a
+    beacon or RPC request path may contain block hashes that are not secrets.
+    """
+    if not text or not url:
+        return text
+    endpoint = _log_endpoint(url)
+    for variant in _url_variants(url):
+        text = text.replace(variant, endpoint)
+    try:
+        parts = urlsplit(url)
+        # hostname and port raise ValueError for malformed IPv6 or ports.
+        _ = (parts.hostname, parts.port)
+    except ValueError:
+        return text
+
+    if "@" in parts.netloc:
+        userinfo = parts.netloc.rsplit("@", 1)[0]
+        if userinfo:
+            for form in _escape_case_variants(userinfo):
+                text = text.replace(form + "@", "***@")
+            decoded_userinfo = unquote(userinfo)
+            if decoded_userinfo != userinfo:
+                for form in _escape_case_variants(decoded_userinfo):
+                    text = text.replace(form + "@", "***@")
+            # The API key may be the username (`https://<key>@host`) or the password.
+            text = _replace_token(
+                text, userinfo.split(":", 1)[0], endpoint, _MIN_TOKEN_LEN
+            )
+            if ":" in userinfo:
+                text = _replace_token(
+                    text, userinfo.split(":", 1)[1], endpoint, _MIN_TOKEN_LEN
+                )
+            # `https://***@host/path` still names the host; drop the marker.
+            text = text.replace("***@", "")
+
+    if parts.path and parts.path not in ("", "/"):
+        for segment in parts.path.split("/"):
+            text = _replace_token(text, segment, endpoint, _MIN_PATH_SECRET_LEN)
+
+    if parts.query:
+        for form in _escape_case_variants(parts.query):
+            text = text.replace("?" + form, "")
+        decoded_query = unquote_plus(parts.query)
+        if decoded_query != parts.query:
+            text = text.replace("?" + decoded_query, "")
+        if "=" not in parts.query:
+            text = _replace_token(
+                text, parts.query, endpoint, _MIN_TOKEN_LEN, plus=True
+            )
+        for pair in parts.query.split("&"):
+            if not pair or "=" not in pair:
+                continue
+            value = pair.split("=", 1)[1]
+            if (
+                len(value) < _MIN_TOKEN_LEN
+                and len(unquote(value)) < _MIN_TOKEN_LEN
+                and len(unquote_plus(value)) < _MIN_TOKEN_LEN
+            ):
+                continue
+            for form in _escape_case_variants(pair):
+                text = text.replace(form, "***")
+            text = _replace_token(text, value, endpoint, _MIN_TOKEN_LEN, plus=True)
+
+    if parts.fragment and len(unquote(parts.fragment)) >= _MIN_PATH_SECRET_LEN:
+        text = text.replace("#" + parts.fragment, "")
+        text = _replace_token(text, parts.fragment, endpoint, _MIN_PATH_SECRET_LEN)
+    return text
+
+
+def _scrub_for_log(text: str, server: str, requested_url: str) -> str:
+    """Scrub a failure message down to the server scheme and host.
+
+    ``server`` is the configured endpoint (where the API key lives).
+    ``requested_url`` is the URL passed to aiohttp; connection timeouts embed
+    that exact string. Its path is not treated as a secret, so a block hash in
+    the request path stays available in the response body.
+    """
+    if not text:
+        return text
+    endpoint = _log_endpoint(requested_url or server)
+    for variant in _url_variants(requested_url):
+        text = text.replace(variant, endpoint)
+    return _scrub_url_secrets(text, server)
+
+
+def _log_http_failure(
+    server: str,
+    requested_url: str,
+    status: int,
+    body: str,
+    rpc: bool = False,
+) -> None:
+    """Log a non-200 response without credentials embedded in the URL."""
+    kind = "RPC HTTP" if rpc else "HTTP"
+    logger.warning(
+        "%s %s from %s: %s",
+        kind,
+        status,
+        _log_endpoint(requested_url),
+        _scrub_for_log(body, server, requested_url),
+    )
+
+
+def _log_request_exception(
+    server: str,
+    requested_url: str,
+    exc: Exception,
+    rpc: bool = False,
+) -> None:
+    """Log a transport failure without credentials embedded in the URL.
+
+    aiohttp's ``ConnectionTimeoutError`` includes the full request URL, so the
+    exception text is scrubbed before it is formatted.
+    """
+    detail = _scrub_for_log(str(exc), server, requested_url) or type(exc).__name__
+    label = "RPC request failed" if rpc else "Request failed"
+    logger.warning("%s for %s: %s", label, _log_endpoint(requested_url), detail)
 
 
 class Colibri:
@@ -168,6 +401,23 @@ class Colibri:
     def _get_default_checkpointz(chain_id: int) -> List[str]:
         """Get default checkpointz URLs for chain"""
         return default_checkpointz(chain_id)
+
+    def _scrub_configured_urls(self, text: str) -> str:
+        """Remove API keys embedded in this client's configured endpoint URLs."""
+        groups = (
+            self.provers,
+            self.eth_rpcs,
+            self.l1_eth_rpcs,
+            self.beacon_apis,
+            self.checkpointz,
+            self.oblivious_nodes,
+        )
+        for group in groups:
+            if not group:
+                continue
+            for url in group:
+                text = _scrub_url_secrets(text, url)
+        return text
 
     def _l1_chain_id(self) -> int:
         """L1 chain id that settles this client, from the native library."""
@@ -565,15 +815,20 @@ class Colibri:
                 except Exception as e:
                     native = _get_native()
                     if native:
-                        native.req_set_error(request.req_ptr, str(e), 0)
+                        native.req_set_error(
+                            request.req_ptr, self._scrub_configured_urls(str(e)), 0
+                        )
 
             except Exception as e:
-                # Handle any unexpected errors in request processing
-                print(f"Error handling request: {e}")
+                # Handle any unexpected errors in request processing.
+                # Scrub configured endpoints: a transport error can embed the
+                # full server URL, including an API key.
+                message = self._scrub_configured_urls(str(e))
+                logger.warning("Error handling request: %s", message)
                 native = _get_native()
                 if native and "req_ptr" in request_dict:
                     try:
-                        native.req_set_error(request_dict["req_ptr"], str(e), 0)
+                        native.req_set_error(request_dict["req_ptr"], message, 0)
                     except Exception:
                         pass  # Ignore errors in error reporting
 
@@ -634,10 +889,10 @@ class Colibri:
                             return await response.read()
                         else:
                             error_text = await response.text()
-                            print(f"HTTP {response.status} from {url}: {error_text}")
-                            
+                            _log_http_failure(server, url, response.status, error_text)
+
                 except Exception as e:
-                    print(f"Request failed for {url}: {e}")
+                    _log_request_exception(server, url, e)
                     continue
         
         raise HTTPError(f"All servers failed for request: {request.url}")
@@ -702,10 +957,12 @@ class Colibri:
                                 return result.get("result")
                         else:
                             error_text = await response.text()
-                            print(f"RPC HTTP {response.status} from {url}: {error_text}")
-                            
+                            _log_http_failure(
+                                url, url, response.status, error_text, rpc=True
+                            )
+
                 except Exception as e:
-                    print(f"RPC request failed for {url}: {e}")
+                    _log_request_exception(url, url, e, rpc=True)
                     continue
         
         raise RPCError(f"All RPC servers failed for {method}")
