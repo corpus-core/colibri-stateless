@@ -440,8 +440,15 @@ void test_is_fresh_respects_ttl_and_clock_skew(void) {
 
   uint64_t now = current_unix_ms();
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now + C4_FORK_SCHEDULE_MAX_AGE_MS - 1));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now + C4_FORK_SCHEDULE_MAX_AGE_MS + 1));
+  // Margin of 60s around the exact TTL boundary: `apply_beacon_response`
+  // captures its own `current_unix_ms()` internally, and `now` here is
+  // read a few syscalls later. A strict `MAX_AGE_MS - 1` / `+ 1` check
+  // would flip the moment the two timestamps diverge by one millisecond
+  // (observed under valgrind, which multiplies syscall latency easily
+  // past the 1ms mark). 60s stays well inside the real TTL semantics
+  // (24h) and well past any realistic jitter.
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now + C4_FORK_SCHEDULE_MAX_AGE_MS - 60000));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now + C4_FORK_SCHEDULE_MAX_AGE_MS + 60000));
 
   // A clock jumping backwards (host NTP correction, machine with no RTC)
   // must not spam the Beacon node either. The guard in `is_fresh` treats
