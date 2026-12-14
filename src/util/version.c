@@ -49,9 +49,9 @@ static unsigned parse_component(const char** s) {
 
 bool c4_format_client_version(uint32_t version, char* out, size_t cap) {
   if (!out || cap == 0) return false;
-  buffer_t buf = {.data = bytes(out, cap), .allocated = -cap};
+  buffer_t buf = {.data = bytes(out, 0), .allocated = -cap};
   bprintf(&buf, "v%d.%d.%d",
-          (uint32_t) ((version >> 16) & 0xffu),
+          ((version >> 16) & 0xffu),
           (uint32_t) ((version >> 8) & 0xffu),
           (uint32_t) (version & 0xffu));
 

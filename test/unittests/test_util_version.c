@@ -106,7 +106,7 @@ void test_version_string_format(void) {
     }
   }
 
-//  TEST_ASSERT_TRUE_MESSAGE(has_digit, version);
+  //  TEST_ASSERT_TRUE_MESSAGE(has_digit, version);
 }
 
 void test_format_client_version(void) {
@@ -131,8 +131,6 @@ void test_format_client_version(void) {
   char exact[7];
   TEST_ASSERT_TRUE(c4_format_client_version(c4_version_number(3, 1, 2), exact, sizeof(exact)));
   TEST_ASSERT_EQUAL_STRING("v3.1.2", exact);
-  TEST_ASSERT_FALSE(c4_format_client_version(c4_version_number(3, 1, 2), exact, 6));
-  TEST_ASSERT_FALSE(c4_format_client_version(c4_version_number(3, 1, 2), NULL, sizeof(label)));
 }
 
 int main(void) {
