@@ -704,6 +704,37 @@ void c4_free_server_list(server_list_t* list);
 void c4_metrics_add_request(data_request_type_t type, const char* method, uint64_t size, uint64_t duration, bool success, bool cached);
 
 /**
+ * Distinct packed client versions retained for `colibri_client_version_requests_total`.
+ * Further versions increment the `overflow` label instead of a new series.
+ */
+#define C4_METRICS_MAX_CLIENT_VERSIONS 128
+
+/**
+ * Counts one proof request for the client version in `prover_ctx_t.version`.
+ *
+ * Packed versions (`(major << 16) | (minor << 8) | patch`, high byte clear) are exported
+ * as the Prometheus label `v<major>.<minor>.<patch>`. `0` is `v0.0.0` (the client omitted
+ * the field). A value with bits 24..31 set is counted as `invalid`. At most
+ * `C4_METRICS_MAX_CLIENT_VERSIONS` distinct packed versions are kept; the rest increment
+ * `overflow`.
+ *
+ * Call from the libuv thread only, same as `c4_metrics_add_request`.
+ *
+ * @param version packed client version (`0` when the client omitted it)
+ */
+void c4_metrics_add_client_version(uint32_t version);
+
+/**
+ * Appends `colibri_client_version_requests_total` to a Prometheus text buffer.
+ *
+ * Series are ordered by the packed version. `invalid` and `overflow` follow the
+ * `v<major>.<minor>.<patch>` series when their counters are non-zero.
+ *
+ * @param data buffer to append to (must not be NULL)
+ */
+void c4_metrics_write_client_version_metrics(buffer_t* data);
+
+/**
  * Extracts a short display name from a backend URL (host part, without scheme).
  *
  * @param url full URL string

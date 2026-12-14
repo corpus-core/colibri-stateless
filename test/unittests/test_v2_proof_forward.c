@@ -165,6 +165,15 @@ void test_get_legacy_version_returns_503_without_v2_prover(void) {
                                "503 must not be cacheable");
   free(response);
 
+  // Path segment "3" is the packed version 3 (v0.0.3). The 503 returns before
+  // c4_try_forward_legacy_proof, so the handler must count it itself.
+  int   metrics_status = 0;
+  char* metrics        = send_http_request("GET", "/metrics", NULL, &metrics_status);
+  TEST_ASSERT_NOT_NULL(metrics);
+  TEST_ASSERT_EQUAL_INT(200, metrics_status);
+  TEST_ASSERT_NOT_NULL(strstr(metrics, "colibri_client_version_requests_total{version=\"v0.0.3\"} 1\n"));
+  free(metrics);
+
   teardown_if_up();
 }
 

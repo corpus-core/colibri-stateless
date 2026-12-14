@@ -611,6 +611,10 @@ bool c4_try_forward_legacy_proof(client_t* client, uint32_t version, const char*
   // so an unknown or below-3 version must not receive a 3.x proof.
   if (version >= c4_version_number(3, 0, 0)) return false;
 
+  // Pre-3.0 clients never reach the local prover. Count them anyway so the version
+  // metric still shows which legacy clients are calling.
+  c4_metrics_add_client_version(version);
+
   const char* origin = http_server.v2_prover;
   if (!origin || !*origin) {
     c4_write_error_response(client, 503, "Colibri must be updated to v3 to verify Glamsterdam blocks");
@@ -685,6 +689,7 @@ void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_
   req->proxy_beacon_servers = proxy_beacon;
   if (cache_control && *cache_control) req->cache_control = strdup(cache_control);
   ctx->version = version;
+  c4_metrics_add_client_version(version);
   if (client_state.data && client_state.len) {
     ctx->client_state = bytes_dup(client_state);
     if (ctx->client_state.len > 4) ctx->flags |= C4_PROVER_FLAG_INCLUDE_SYNC;
