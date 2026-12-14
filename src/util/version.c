@@ -22,6 +22,7 @@
  */
 
 #include "version.h"
+#include "bytes.h"
 #include <stdio.h>
 
 const uint8_t c4_protocol_version_bytes[4] = {CHAIN_TYPE, VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH};
@@ -48,11 +49,13 @@ static unsigned parse_component(const char** s) {
 
 bool c4_format_client_version(uint32_t version, char* out, size_t cap) {
   if (!out || cap == 0) return false;
-  int written = snprintf(out, cap, "v%u.%u.%u",
-                         (unsigned) ((version >> 16) & 0xffu),
-                         (unsigned) ((version >> 8) & 0xffu),
-                         (unsigned) (version & 0xffu));
-  return written > 0 && (size_t) written < cap;
+  buffer_t buf = {.data = bytes(out, cap), .allocated = -cap};
+  bprintf(&buf, "v%d.%d.%d",
+          (uint32_t) ((version >> 16) & 0xffu),
+          (uint32_t) ((version >> 8) & 0xffu),
+          (uint32_t) (version & 0xffu));
+
+  return true;
 }
 
 C4_VERSION_PURE uint32_t c4_current_version_number(void) {
