@@ -220,7 +220,32 @@ static void install_mock_plugin(void) {
   c4_set_storage_config(&p);
 }
 
+// Installs a plugin that pins `set` / `del` to NULL (non-writable) while
+// keeping a non-NULL `get` so `c4_get_storage_config` does NOT fall back
+// to the compiled-in `MEMORY_STORAGE` default. Lets the test exercise
+// the `if (!storage.set) return;` branch in `persist_slot` without the
+// default memory plugin silently absorbing the write and leaking its
+// static entries across the test lifetime (valgrind caught exactly this
+// in CI before this helper existed).
+static bool noop_get(char* key, buffer_t* out) {
+  (void) key;
+  (void) out;
+  return false;
+}
+
+static void install_readonly_plugin(void) {
+  storage_plugin_t p = {.get = noop_get, .set = NULL, .del = NULL, .max_sync_states = 3};
+  c4_set_storage_config(&p);
+}
+
 // Detaches the storage plugin so the next test sees an empty configuration.
+// Note: `c4_get_storage_config` falls back to the compile-time
+// `MEMORY_STORAGE` / `FILE_STORAGE` default if `storage_conf.get` is NULL,
+// so after this call the module still has a working storage backend — the
+// mock plugin's state is simply no longer reachable. This is fine for
+// cross-test isolation (the `setUp` reinstalls the mock plugin) but is
+// NOT suitable for testing "no storage plugin at all"; use
+// `install_noop_plugin` for that.
 static void detach_plugin(void) {
   storage_plugin_t empty = {0};
   c4_set_storage_config(&empty);
@@ -510,7 +535,7 @@ void test_apply_empty_data_rejected(void) {
 // publish to RAM. The missing `storage.set` is a best-effort drop, not
 // a failure.
 void test_apply_without_storage_still_publishes(void) {
-  detach_plugin();
+  install_readonly_plugin(); // set/del == NULL, exercises `!storage.set` branch
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
   TEST_ASSERT_NOT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
@@ -547,6 +572,13 @@ void test_overlay_refresh_old_pointer_stays_readable(void) {
   // Old pointer must still be walkable with its original epochs.
   TEST_ASSERT_EQUAL_UINT64(old_gloas, old_overlay[C4_FORK_GLOAS - 1]);
   TEST_ASSERT_EQUAL_UINT64(FORKS_END, old_overlay[C4_FORK_MAX]);
+
+  // Production intentionally leaks `old_overlay` so concurrent readers
+  // can keep walking it (see module comment). The test harness is the
+  // one call site that can prove no reader is still walking the old
+  // pointer, so we free it manually to keep valgrind clean. The
+  // `tearDown` will free `new_overlay` via `c4_fork_schedule_cache_reset`.
+  safe_free((void*) old_overlay);
 }
 
 // H4: `mark_unavailable` installs a negative-cache window so `is_fresh`
