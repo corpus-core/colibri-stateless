@@ -109,6 +109,32 @@ void test_version_string_format(void) {
 //  TEST_ASSERT_TRUE_MESSAGE(has_digit, version);
 }
 
+void test_format_client_version(void) {
+  char label[16];
+
+  TEST_ASSERT_TRUE(c4_format_client_version(c4_version_number(3, 1, 2), label, sizeof(label)));
+  TEST_ASSERT_EQUAL_STRING("v3.1.2", label);
+
+  TEST_ASSERT_TRUE(c4_format_client_version(0, label, sizeof(label)));
+  TEST_ASSERT_EQUAL_STRING("v0.0.0", label);
+
+  TEST_ASSERT_TRUE(c4_format_client_version(c4_version_number(10, 0, 7), label, sizeof(label)));
+  TEST_ASSERT_EQUAL_STRING("v10.0.7", label);
+
+  TEST_ASSERT_TRUE(c4_format_client_version(c4_version_number(255, 255, 255), label, sizeof(label)));
+  TEST_ASSERT_EQUAL_STRING("v255.255.255", label);
+
+  // Bits above the packed 24-bit layout are ignored by the formatter.
+  TEST_ASSERT_TRUE(c4_format_client_version(0x01030102u, label, sizeof(label)));
+  TEST_ASSERT_EQUAL_STRING("v3.1.2", label);
+
+  char exact[7];
+  TEST_ASSERT_TRUE(c4_format_client_version(c4_version_number(3, 1, 2), exact, sizeof(exact)));
+  TEST_ASSERT_EQUAL_STRING("v3.1.2", exact);
+  TEST_ASSERT_FALSE(c4_format_client_version(c4_version_number(3, 1, 2), exact, 6));
+  TEST_ASSERT_FALSE(c4_format_client_version(c4_version_number(3, 1, 2), NULL, sizeof(label)));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_version_string_valid);
@@ -116,5 +142,6 @@ int main(void) {
   RUN_TEST(test_print_version);
   RUN_TEST(test_print_version_null_name);
   RUN_TEST(test_version_string_format);
+  RUN_TEST(test_format_client_version);
   return UNITY_END();
 }

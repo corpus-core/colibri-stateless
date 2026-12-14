@@ -46,6 +46,15 @@ static unsigned parse_component(const char** s) {
   return n > 255u ? 255u : n;
 }
 
+bool c4_format_client_version(uint32_t version, char* out, size_t cap) {
+  if (!out || cap == 0) return false;
+  int written = snprintf(out, cap, "v%u.%u.%u",
+                         (unsigned) ((version >> 16) & 0xffu),
+                         (unsigned) ((version >> 8) & 0xffu),
+                         (unsigned) (version & 0xffu));
+  return written > 0 && (size_t) written < cap;
+}
+
 C4_VERSION_PURE uint32_t c4_current_version_number(void) {
   // Parse version from C4_VERSION (build-time macro) so the compiler can constant-fold
   // the entire function to a single constant. No sscanf: manual parsing avoids
