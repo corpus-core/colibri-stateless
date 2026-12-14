@@ -88,8 +88,9 @@ static void verify_hist_json_read_cb(void* user_data, file_data_t* files, int nu
   }
 
   buffer_append(&ctx->json_buf, files[0].data);
-  buffer_add_chars(&ctx->json_buf, ""); // ensure NULL-termination without changing length
-  ctx->json_doc = json_parse((char*) ctx->json_buf.data.data);
+  // The file bytes stay in `json_buf` for the rest of this verify walk.
+  // `json_parse_bytes` reads only `json_buf.data.len` and does not need a trailing NUL.
+  ctx->json_doc = json_parse_bytes(ctx->json_buf.data);
 
   ctx->data = json_get(ctx->json_doc, "data");
   if (ctx->data.type != JSON_TYPE_OBJECT) {

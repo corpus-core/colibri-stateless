@@ -19,52 +19,29 @@ static bytes_t nethermind_access_list_body(bytes_t payload, buffer_t* out) {
   if (!out || !payload.data || payload.len == 0) return payload;
   if (!bytes_contains(payload, "\"eth_createAccessList\"")) return payload;
 
-  // json_parse needs a trailing NUL. bytes_t does not promise one past len.
-  buffer_t tmp = {0};
-  buffer_grow(&tmp, (size_t) payload.len + 1);
-  buffer_append(&tmp, payload);
-  tmp.data.data[payload.len] = 0;
-
-  json_t root = json_parse((char*) tmp.data.data);
-  if (root.type != JSON_TYPE_OBJECT) {
-    buffer_free(&tmp);
-    return payload;
-  }
+  json_t root = json_parse_bytes(payload);
+  if (root.type != JSON_TYPE_OBJECT) return payload;
 
   json_t method = json_get(root, "method");
-  if (method.type != JSON_TYPE_STRING || method.len < 2 || method.start[0] != '"') {
-    buffer_free(&tmp);
-    return payload;
-  }
-  if (method.len - 2 != sizeof("eth_createAccessList") - 1 || memcmp(method.start + 1, "eth_createAccessList", method.len - 2) != 0) {
-    buffer_free(&tmp);
-    return payload;
-  }
+  if (method.type != JSON_TYPE_STRING || method.len < 2 || method.start[0] != '"') return payload;
+  if (method.len - 2 != sizeof("eth_createAccessList") - 1 || memcmp(method.start + 1, "eth_createAccessList", method.len - 2) != 0) return payload;
 
   json_t params = json_get(root, "params");
-  if (params.type != JSON_TYPE_ARRAY || params.len < 2 || params.start < (const char*) tmp.data.data || params.start + params.len > (const char*) tmp.data.data + payload.len) {
-    buffer_free(&tmp);
+  if (params.type != JSON_TYPE_ARRAY || params.len < 2 || params.start < (const char*) payload.data ||
+      (size_t) (params.start - (const char*) payload.data) + params.len > payload.len)
     return payload;
-  }
 
   size_t n = json_len(params);
-  if (n < 2 || n >= 4) {
-    buffer_free(&tmp);
-    return payload;
-  }
+  if (n < 2 || n >= 4) return payload;
 
-  size_t bracket = (size_t) (params.start - (const char*) tmp.data.data) + params.len - 1;
-  if (payload.data[bracket] != ']') {
-    buffer_free(&tmp);
-    return payload;
-  }
+  size_t bracket = (size_t) (params.start - (const char*) payload.data) + params.len - 1;
+  if (payload.data[bracket] != ']') return payload;
 
   buffer_append(out, bytes(payload.data, (uint32_t) bracket));
   buffer_add_chars(out, n == 2 ? ",null,false" : ",false");
   buffer_append(out, bytes(payload.data + bracket, payload.len - (uint32_t) bracket));
   buffer_grow(out, (size_t) out->data.len + 1);
   out->data.data[out->data.len] = 0;
-  buffer_free(&tmp);
   return out->data;
 }
 

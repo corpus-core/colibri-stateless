@@ -80,9 +80,10 @@ typedef enum {
  *
  * Whitespace is scanned only inside `response.len`, so an all-whitespace
  * payload cannot read one byte past the buffer. The returned `.len` runs to
- * the end of the buffer, not to the matching `}`. `json_next_value` still
- * scans until a NUL, so callers must NUL-terminate `response` (`curl` and
- * `strdup` paths do; a raw `bytes_dup` does not).
+ * the end of the buffer, not to the matching `}`. `json_next_value` stops at
+ * `start + len`, so the walk stays inside the response bytes. A NUL beyond
+ * `len` is not required (`curl` and `strdup` paths have one; a raw `bytes_dup`
+ * does not, and both are safe for this walk).
  *
  * @param req request whose `response` is the JSON-RPC body
  * @return object view, or `JSON_TYPE_INVALID` when the body is missing or not an object
@@ -140,8 +141,9 @@ static bool eth_rpc_cached_result(const data_request_t* req, json_t* out_result)
  * A body that is not a JSON object, or whose tokens do not parse, returns
  * `ETH_RPC_EXTRACT_MALFORMED`.
  *
- * `json_next_value` scans until a NUL. Callers must NUL-terminate `response`
- * (`curl` and `strdup` paths do; a raw `bytes_dup` does not).
+ * `json_next_value` stops at `response.start + response.len`. Callers must set
+ * that span to the readable object (`curl` and `strdup` paths are NUL-terminated;
+ * a raw `bytes_dup` is not, and does not need to be).
  *
  * @param req request whose `response` is the JSON-RPC body
  * @param out_result receives the `result` value on `ETH_RPC_EXTRACT_OK`
@@ -156,9 +158,9 @@ static eth_rpc_extract_t eth_rpc_extract_result(data_request_t* req, json_t* out
   json_t  error = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
   json_t  res   = {.type = JSON_TYPE_NOT_FOUND, .start = response.start, .len = 0};
   bytes_t name  = NULL_BYTES;
-  json_t  prop  = json_next_value(response, &name, JSON_NEXT_FIRST);
+  json_t  prop  = json_next_value(response, response, &name, JSON_NEXT_FIRST);
   for (; prop.type != JSON_TYPE_NOT_FOUND && prop.type != JSON_TYPE_INVALID;
-       prop = json_next_value(prop, &name, JSON_NEXT_PROPERTY)) {
+       prop = json_next_value(response, prop, &name, JSON_NEXT_PROPERTY)) {
     if (name.len == 5 && memcmp(name.data, "error", 5) == 0 && error.type == JSON_TYPE_NOT_FOUND)
       error = prop;
     else if (name.len == 6 && memcmp(name.data, "result", 6) == 0 && res.type == JSON_TYPE_NOT_FOUND)

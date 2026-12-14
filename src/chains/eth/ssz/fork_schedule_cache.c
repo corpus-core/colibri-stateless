@@ -454,8 +454,8 @@ static parse_epoch_result_t classify_validated_epoch(json_t epoch_json, uint64_t
 
 bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response) {
   if (!response.data || response.len == 0) return false;
-  // Cap the body up front so a hostile endpoint cannot stream a near-4 GiB
-  // payload and overflow `response.len + 1` into a zero allocation.
+  // Cap the body up front so a hostile endpoint cannot force a parse of a
+  // near-4 GiB payload.
   if (response.len > C4_FORK_SCHEDULE_MAX_BODY_BYTES) {
     // NOTE: project `bprintf` has its own format specifiers: `%l` = uint64,
     // `%d` = uint32. Plain `%u` would consume a `bytes_t` and crash.
@@ -467,18 +467,9 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
   if (!spec) return false;
 
-  // Defensively copy into a NUL-terminated scratch: Beacon bodies arrive
-  // via `data_request_t.response` which is a `bytes_t` (len + data) and
-  // is not guaranteed to have a NUL beyond `len`. `json_parse` walks the
-  // input looking for terminators; a missing NUL on a hostile / truncated
-  // payload could otherwise read one byte past the end. The scratch
-  // allocation is < 64 KiB (see body-size cap above) so the memory cost
-  // is bounded.
-  char* scratch = (char*) safe_malloc((size_t) response.len + 1);
-  memcpy(scratch, response.data, response.len);
-  scratch[response.len] = '\0';
-
-  json_t root = json_parse(scratch);
+  // Beacon bodies arrive as `bytes_t` and are not NUL-terminated past `len`.
+  // `json_parse_bytes` reads only that span.
+  json_t root = json_parse_bytes(response);
 
   // Validate the whole structure in one pass. After this returns NULL:
   //   - `data` is a JSON array,
@@ -494,14 +485,12 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
     log_warn("fork_schedule_cache: beacon body for chain %l rejected: %s",
              (uint64_t) chain_id, verr);
     safe_free((char*) verr);
-    safe_free(scratch);
     return false;
   }
 
   json_t data    = json_get(root, "data");
   size_t entries = json_len(data);
   if (entries == 0 || entries > 64) { // defensive upper bound, see plan
-    safe_free(scratch);
     return false;
   }
 
@@ -605,7 +594,6 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   // single-request kill switch against the client.
   if (!any_slot_populated) {
     safe_free(epochs);
-    safe_free(scratch);
     return false;
   }
 
@@ -617,7 +605,6 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
     log_warn("fork_schedule_cache: beacon response for chain %l is non-monotonic; dropping",
              (uint64_t) chain_id);
     safe_free(epochs);
-    safe_free(scratch);
     return false;
   }
 
@@ -627,7 +614,6 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   fork_schedule_entry_t* slot = obtain_slot(chain_id);
   if (!slot) {
     safe_free(epochs);
-    safe_free(scratch);
     return false;
   }
 
@@ -635,8 +621,6 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   publish_overlay(slot, epochs, highest_fork, now_ms);
   persist_slot(slot);
   warn_on_future_fork(slot, chain_id, highest_fork, "beacon");
-
-  safe_free(scratch);
   return true;
 }
 

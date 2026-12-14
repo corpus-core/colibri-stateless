@@ -39,29 +39,47 @@
 #define JSON_NULL_LEN  4
 
 /**
- * Skip whitespace characters and return pointer to next non-whitespace character.
- * @param data pointer to current position in string
- * @return pointer to next non-whitespace character, or NULL if end of string
+ * Report whether `p` addresses a byte the scanner may read.
+ * A set `limit` is an exclusive end. Either mode also stops at `'\0'`.
+ * @param p candidate address
+ * @param limit exclusive end of the readable range, or NULL to stop only at `'\0'`
+ * @return true when `*p` is inside the input
  */
-static const char* next_non_whitespace_token(const char* data) {
-  while (*data && isspace((unsigned char) *data)) data++;
-  return *data ? data : NULL;
+static bool json_readable(const char* p, const char* limit) {
+  if (limit) return p < limit && *p != '\0';
+  return p && *p != '\0';
+}
+
+/**
+ * Skip whitespace characters and return pointer to next non-whitespace character.
+ * The scan stops at `limit` when `limit` is set, and at `'\0'` in either mode.
+ * @param data pointer to current position in the input
+ * @param limit exclusive end of the readable range, or NULL to stop only at `'\0'`
+ * @return pointer to next non-whitespace character, or NULL if the input ends first
+ */
+static const char* next_non_whitespace_token(const char* data, const char* limit) {
+  if (!data) return NULL;
+  while (json_readable(data, limit) && isspace((unsigned char) *data)) data++;
+  return json_readable(data, limit) ? data : NULL;
 }
 
 /**
  * Find the matching end character for a JSON structure, handling nesting and string escapes.
  * Used to find closing brackets/braces while properly handling nested structures and quoted strings.
+ * The scan stops at `limit` when `limit` is set, and at `'\0'` in either mode.
  * @param pos current position after opening character
+ * @param limit exclusive end of the readable range, or NULL to stop only at `'\0'`
  * @param start opening character to match (e.g., '{', '[', '"')
  * @param end closing character to find (e.g., '}', ']', '"')
  * @return pointer to matching end character, or NULL if not found
  */
-static const char* find_end(const char* pos, char start, char end) {
+static const char* find_end(const char* pos, const char* limit, char start, char end) {
   int  level     = 1;
   bool in_string = start == '"';
-  for (; *pos; pos++) {
+  for (; json_readable(pos, limit); pos++) {
     if (in_string && *pos == '\\') {
-      if (!(*(++pos))) return NULL; // Skip escaped character
+      pos++;                                         // step onto the escaped character; the for-increment then moves past it
+      if (!json_readable(pos, limit)) return NULL;   // truncated escape
       continue;
     }
     if (*pos == start && !in_string)
@@ -81,12 +99,14 @@ static const char* find_end(const char* pos, char start, char end) {
 /**
  * Parse a JSON number and determine its length.
  * Supports integers, floats, and scientific notation.
+ * A number that runs up to `limit` or `'\0'` is complete.
  * @param start pointer to start of number
+ * @param limit exclusive end of the readable range, or NULL to stop only at `'\0'`
  * @return json_t structure with type JSON_TYPE_NUMBER and correct length
  */
-static json_t parse_number(const char* start) {
+static json_t parse_number(const char* start, const char* limit) {
   json_t json = json(JSON_TYPE_NUMBER, start, 0);
-  for (; *start; start++) {
+  for (; json_readable(start, limit); start++) {
     if (isdigit((unsigned char) *start) || *start == '.' || *start == '-' || *start == 'e' || *start == 'E')
       json.len++;
     else
@@ -95,30 +115,57 @@ static json_t parse_number(const char* start) {
   return json;
 }
 
-json_t json_parse(const char* data) {
+/**
+ * Match `true`, `false` or `null` without reading past `limit`.
+ * @param start first character of the literal
+ * @param limit exclusive end of the readable range, or NULL to stop only at `'\0'`
+ * @param lit expected literal text
+ * @param n length of `lit`
+ * @param type token type to return on a match
+ * @param base pointer stored on `JSON_TYPE_INVALID`
+ * @return the literal token, or `JSON_TYPE_INVALID` when the bytes differ or the span is shorter than `n`
+ */
+static json_t parse_literal(const char* start, const char* limit, const char* lit, size_t n, json_type_t type, const char* base) {
+  if (limit) {
+    if ((size_t) (limit - start) < n || memcmp(start, lit, n) != 0) return JSON_INVALID(base);
+  }
+  else if (strncmp(start, lit, n) != 0)
+    return JSON_INVALID(base);
+  return json(type, start, n);
+}
+
+/**
+ * Parse one JSON value.
+ * `limit == NULL` stops at `'\0'`. Otherwise the scanner never reads `limit` or past it.
+ * A token that is still open at that boundary is invalid.
+ * @param data start of the input; returned as `start` on `JSON_TYPE_INVALID`
+ * @param limit exclusive end, or NULL for a NUL-terminated string
+ * @return the parsed value, or `JSON_TYPE_INVALID` when the value is missing or truncated
+ */
+static json_t json_parse_limit(const char* data, const char* limit) {
   if (!data) return JSON_INVALID(NULL);
 
   json_t      invalid = JSON_INVALID(data);
-  const char* start   = next_non_whitespace_token(data);
+  const char* start   = next_non_whitespace_token(data, limit);
   const char* end     = NULL;
 
   if (!start) return invalid;
   switch (*start) {
     case '{':
-      end = find_end(start + 1, '{', '}');
-      return end ? json(JSON_TYPE_OBJECT, start, end - start + 1) : invalid;
+      end = find_end(start + 1, limit, '{', '}');
+      return end ? json(JSON_TYPE_OBJECT, start, (size_t) (end - start + 1)) : invalid;
     case '[':
-      end = find_end(start + 1, '[', ']');
-      return end ? json(JSON_TYPE_ARRAY, start, end - start + 1) : invalid;
+      end = find_end(start + 1, limit, '[', ']');
+      return end ? json(JSON_TYPE_ARRAY, start, (size_t) (end - start + 1)) : invalid;
     case '"':
-      end = find_end(start + 1, '"', '"');
-      return end ? json(JSON_TYPE_STRING, start, end - start + 1) : invalid;
+      end = find_end(start + 1, limit, '"', '"');
+      return end ? json(JSON_TYPE_STRING, start, (size_t) (end - start + 1)) : invalid;
     case 't':
-      return strncmp(start, "true", JSON_TRUE_LEN) ? invalid : json(JSON_TYPE_BOOLEAN, start, JSON_TRUE_LEN);
+      return parse_literal(start, limit, "true", JSON_TRUE_LEN, JSON_TYPE_BOOLEAN, data);
     case 'f':
-      return strncmp(start, "false", JSON_FALSE_LEN) ? invalid : json(JSON_TYPE_BOOLEAN, start, JSON_FALSE_LEN);
+      return parse_literal(start, limit, "false", JSON_FALSE_LEN, JSON_TYPE_BOOLEAN, data);
     case 'n':
-      return strncmp(start, "null", JSON_NULL_LEN) ? invalid : json(JSON_TYPE_NULL, start, JSON_NULL_LEN);
+      return parse_literal(start, limit, "null", JSON_NULL_LEN, JSON_TYPE_NULL, data);
     case '-':
     case '0':
     case '1':
@@ -130,42 +177,65 @@ json_t json_parse(const char* data) {
     case '7':
     case '8':
     case '9':
-      return parse_number(start);
+      return parse_number(start, limit);
     default:
       return invalid;
   }
   return invalid;
 }
 
-json_t json_next_value(json_t value, bytes_t* property_name, json_next_t type) {
-  if (value.type == JSON_TYPE_INVALID || value.type == JSON_TYPE_NOT_FOUND) return value;
-  const char* start = next_non_whitespace_token(value.start + (type == JSON_NEXT_FIRST ? 1 : value.len));
-  if (!start) return JSON_INVALID(start);
+json_t json_parse(const char* data) {
+  return json_parse_limit(data, NULL);
+}
+
+json_t json_parse_bytes(bytes_t src) {
+  if (!src.data || src.len == 0) return JSON_INVALID((const char*) src.data);
+  return json_parse_limit((const char*) src.data, (const char*) src.data + src.len);
+}
+
+json_t json_next_value(json_t container, json_t prev, bytes_t* property_name, json_next_t type) {
+  if (container.type == JSON_TYPE_INVALID || container.type == JSON_TYPE_NOT_FOUND) return container;
+  if (!container.start || container.len == 0) return JSON_INVALID(container.start);
+
+  const char* limit = container.start + container.len;
+  const char* cursor;
+  if (type == JSON_NEXT_FIRST) {
+    cursor = container.start + 1;
+  }
+  else {
+    if (!prev.start || prev.start < container.start || prev.start > limit) return JSON_INVALID(container.start);
+    if ((size_t) (limit - prev.start) < prev.len) return JSON_INVALID(container.start);
+    cursor = prev.start + prev.len;
+  }
+  if (cursor > limit) return JSON_INVALID(container.start);
+
+  const char* start = next_non_whitespace_token(cursor, limit);
+  if (!start) return JSON_INVALID(container.start);
   if (type != JSON_NEXT_FIRST) {
     if (*start == ',') {
-      start++;
-      start = next_non_whitespace_token(start);
-      if (!start) return JSON_INVALID(value.start);
+      start = next_non_whitespace_token(start + 1, limit);
+      if (!start) return JSON_INVALID(container.start);
     }
   }
   else
-    type = value.type == JSON_TYPE_OBJECT ? JSON_NEXT_PROPERTY : JSON_NEXT_VALUE;
+    type = container.type == JSON_TYPE_OBJECT ? JSON_NEXT_PROPERTY : JSON_NEXT_VALUE;
   if (*start == '}' || *start == ']') return JSON_NOT_FOUND(start);
 
   if (type == JSON_NEXT_PROPERTY) {
     if (*start != '"') return JSON_INVALID(start);
-    const char* end_name = find_end(start + 1, '"', '"');
-    if (!end_name) return JSON_INVALID(start);
+    const char* end_name = find_end(start + 1, limit, '"', '"');
+    if (!end_name) return JSON_INVALID(container.start);
     if (property_name) {
       property_name->data = (uint8_t*) start + 1;
-      property_name->len  = end_name - start - 1;
+      property_name->len  = (uint32_t) (end_name - start - 1);
     }
-    start = next_non_whitespace_token(end_name + 1);
-    if (!start || *start != ':') return JSON_INVALID(start);
-    start = next_non_whitespace_token(start + 1);
+    start = next_non_whitespace_token(end_name + 1, limit);
+    if (!start || *start != ':') return JSON_INVALID(start ? start : container.start);
+    start = next_non_whitespace_token(start + 1, limit);
+    if (!start) return JSON_INVALID(container.start);
   }
 
-  return json_parse(start);
+  return json_parse_limit(start, limit);
 }
 
 json_t json_get(json_t parent, const char* property) {
