@@ -36,10 +36,13 @@
 // ---------------------------------------------------------------------------
 //
 // We cap the overlay at a small number of simultaneously tracked consensus
-// chains. Each process typically only sees mainnet plus one or two testnets;
-// the cap is intentionally tight to catch runaway allocation (e.g. a bug
-// that cycles through forged chain ids).
-#define FORK_SCHEDULE_CACHE_MAX 8
+// chains. Server deployments routinely see mainnet plus Sepolia, Holesky,
+// Gnosis, Chiado and a handful of EEZ rollups, so the cap must comfortably
+// fit a typical multi-chain server without hitting the "table full"
+// warning. The cost is negligible (16 × sizeof(fork_schedule_entry_t) ≈
+// 640 B of BSS); the cap still catches a runaway allocation from a bug
+// that cycles through forged chain ids.
+#define FORK_SCHEDULE_CACHE_MAX 16
 
 // Fixed on-disk blob layout (little-endian). We write exactly `C4_FORK_MAX`
 // uint64 epochs so the blob size does not depend on the Beacon response.
@@ -73,13 +76,20 @@ typedef struct {
   uint64_t        fetched_at_ms;        // monotonic enough for TTL purposes
   uint64_t        unavailable_until_ms; // negative-cache deadline (0 = inactive)
   uint8_t         highest_fork;         // highest fork id observed in a Beacon response (may be > C4_FORK_MAX)
+  uint8_t         warned_future_fork;   // highest fork id already warned about this session (dedup across apply + load)
   uint8_t         fetch_in_progress;    // 0/1 guard, plain store; see `try_begin_fetch`
 } fork_schedule_entry_t;
 
 static fork_schedule_entry_t g_cache[FORK_SCHEDULE_CACHE_MAX] = {0};
 
 // Returns the slot for `chain_id`, or NULL. Does not allocate.
+//
+// Rejects `chain_id == 0` explicitly: that value is the "slot unused"
+// sentinel in `g_cache[]`, so a naive match would hand out whichever
+// unused slot comes first and then leak the write through the caller.
+// `obtain_slot` duplicates the same guard as a cross-file invariant.
 static fork_schedule_entry_t* find_slot(chain_id_t chain_id) {
+  if (chain_id == 0) return NULL;
   for (size_t i = 0; i < FORK_SCHEDULE_CACHE_MAX; i++) {
     if (g_cache[i].chain_id == chain_id) return &g_cache[i];
   }
@@ -108,11 +118,30 @@ static fork_schedule_entry_t* obtain_slot(chain_id_t chain_id) {
 
 // Allocates a fresh epochs array pre-filled with `NOT_ASSIGNED_YET` for
 // every fork slot and terminated by `FORKS_END`. Size is
-// `(C4_FORK_MAX + 1)` uint64.
+// `(C4_FORK_MAX + 1)` uint64. Used by the storage-reload path, which
+// already carries a complete slot table.
 static uint64_t* alloc_overlay_epochs(void) {
   uint64_t* buf = (uint64_t*) safe_calloc(C4_FORK_MAX + 1, sizeof(uint64_t));
   for (unsigned i = 0; i < C4_FORK_MAX; i++) buf[i] = NOT_ASSIGNED_YET;
   buf[C4_FORK_MAX] = FORKS_END;
+  return buf;
+}
+
+// Allocates a fresh overlay pre-populated with the built-in activation
+// epochs from `spec->fork_epochs`. Used by the Beacon-response path so
+// that an endpoint that trims legacy forks (e.g. returns only Capella +
+// Deneb) does not wipe the Altair / Bellatrix entries we already know
+// are correct. The caller then overwrites each slot the Beacon payload
+// actually reports. The `FORKS_END` terminator sits at position
+// `C4_FORK_MAX`, independent of how long the built-in table is.
+static uint64_t* alloc_overlay_epochs_from_builtin(const chain_spec_t* spec) {
+  uint64_t* buf = alloc_overlay_epochs();
+  if (!spec || !spec->fork_epochs) return buf;
+  for (unsigned i = 0; i < C4_FORK_MAX; i++) {
+    uint64_t e = spec->fork_epochs[i];
+    if (e == FORKS_END) break; // built-in table may be shorter than C4_FORK_MAX
+    buf[i] = e;                // tolerate NOT_ASSIGNED_YET: a shorter table is fine
+  }
   return buf;
 }
 
@@ -207,12 +236,32 @@ static void persist_slot(const fork_schedule_entry_t* slot) {
 
 // Emits a warning when the Beacon node reports forks beyond the local
 // build's `C4_FORK_MAX`. Called from both the Beacon-response path and
-// the storage-reload path so a fresh binary still warns after a restart
-// within the TTL window.
-static void warn_on_future_fork(chain_id_t chain_id, uint8_t highest_fork, const char* origin) {
-  if (highest_fork > (uint8_t) C4_FORK_MAX)
+// the storage-reload path. De-duplicated per `(slot, highest_fork)`
+// so an operator who cannot update colibri does not see the same
+// warning repeated at every restart and every 24h refresh — the
+// warning fires at most once per raised `highest_fork` for the life
+// of the process.
+//
+// Distinguishes two subtypes so the log message is honest:
+//   - highest_fork == C4_FORK_MAX + 1 is the "unknown version" sentinel
+//     set when the Beacon response contained a `current_version` that
+//     did not match any `fork_version_func` output (the fork id itself
+//     is NOT 9, we just saw a version we cannot name).
+//   - highest_fork > C4_FORK_MAX + 1 means the Beacon node genuinely
+//     advertises a fork id higher than this build knows about.
+static void warn_on_future_fork(fork_schedule_entry_t* slot, chain_id_t chain_id,
+                                uint8_t highest_fork, const char* origin) {
+  if (highest_fork <= (uint8_t) C4_FORK_MAX) return;
+  if (slot && slot->warned_future_fork >= highest_fork) return; // already reported
+  if ((unsigned) highest_fork == (unsigned) C4_FORK_MAX + 1u) {
+    log_warn("fork_schedule_cache: %s for chain %l mentions a fork version this build does not recognise; please update colibri",
+             origin, (uint64_t) chain_id);
+  }
+  else {
     log_warn("fork_schedule_cache: %s reports fork id %d for chain %l but this build only supports up to %d; please update colibri",
              origin, (int) highest_fork, (uint64_t) chain_id, (int) C4_FORK_MAX);
+  }
+  if (slot) slot->warned_future_fork = highest_fork;
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +355,7 @@ bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id) {
     return false;
   }
   publish_overlay(slot, epochs, highest, fetched);
-  warn_on_future_fork(chain_id, highest, "stored schedule");
+  warn_on_future_fork(slot, chain_id, highest, "stored schedule");
   return true;
 }
 
@@ -402,7 +451,13 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
   if (!spec) return false;
 
-  // Zero-copy parser mutates its input; copy into a NUL-terminated scratch.
+  // Defensively copy into a NUL-terminated scratch: Beacon bodies arrive
+  // via `data_request_t.response` which is a `bytes_t` (len + data) and
+  // is not guaranteed to have a NUL beyond `len`. `json_parse` walks the
+  // input looking for terminators; a missing NUL on a hostile / truncated
+  // payload could otherwise read one byte past the end. The scratch
+  // allocation is < 64 KiB (see body-size cap above) so the memory cost
+  // is bounded.
   char* scratch = (char*) safe_malloc((size_t) response.len + 1);
   memcpy(scratch, response.data, response.len);
   scratch[response.len] = '\0';
@@ -420,7 +475,11 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
     return false;
   }
 
-  uint64_t* epochs             = alloc_overlay_epochs();
+  // Merge semantics: start from the built-in table so a trimmed Beacon
+  // response (e.g. a devnet that only reports Capella + Deneb) cannot
+  // wipe the Altair / Bellatrix activations we shipped with. Each slot
+  // the response actually mentions below overrides the built-in value.
+  uint64_t* epochs             = alloc_overlay_epochs_from_builtin(spec);
   uint8_t   highest_fork       = 0;
   bool      saw_unknown_fork   = false;
   bool      any_slot_populated = false; // at least one Altair+ slot was written
@@ -523,7 +582,7 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
   uint64_t now_ms = current_unix_ms();
   publish_overlay(slot, epochs, highest_fork, now_ms);
   persist_slot(slot);
-  warn_on_future_fork(chain_id, highest_fork, "beacon");
+  warn_on_future_fork(slot, chain_id, highest_fork, "beacon");
 
   safe_free(scratch);
   return true;

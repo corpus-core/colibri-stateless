@@ -299,7 +299,8 @@ static const ssz_def_t FORK_DATA_CONTAINER = SSZ_CONTAINER("ForkData", FORK_DATA
 static uint64_t fork_activation_epoch(const chain_spec_t* spec, fork_id_t fork) {
   if (fork <= C4_FORK_PHASE0) return 0;
   if (fork > C4_FORK_MAX) return NOT_ASSIGNED_YET;
-  const uint64_t* epochs = effective_fork_epochs(spec ? spec->chain_id : 0, spec);
+  if (!spec) return NOT_ASSIGNED_YET;
+  const uint64_t* epochs = effective_fork_epochs(spec->chain_id, spec);
   if (!epochs) return NOT_ASSIGNED_YET;
   // The overlay array is always `C4_FORK_MAX` slots plus the `FORKS_END`
   // terminator, so `fork - 1` is bounded by `C4_FORK_MAX - 1`. Built-in

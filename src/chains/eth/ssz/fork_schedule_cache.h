@@ -45,11 +45,24 @@ extern "C" {
  * observes the correct fork once the Beacon node reports it.
  *
  * All helpers are prefixed with `c4_fork_schedule_cache_*`. The module is
- * intentionally lock-free: pointers are published with a single store after
- * the new table is fully initialised, and replaced tables are leaked rather
- * than freed in production so a concurrent reader can safely continue to
- * walk its local copy of the pointer. `c4_fork_schedule_cache_reset` is the
- * only point that frees everything and is reserved for test tear-down.
+ * intentionally lock-free on the READ side: pointers are published with a
+ * single store after the new table is fully initialised, and replaced
+ * tables are leaked rather than freed in production so a concurrent
+ * reader can safely continue to walk its local copy of the pointer.
+ *
+ * **Writer-side concurrency is the caller's responsibility.** Two writers
+ * racing against each other — e.g. two concurrent
+ * `c4_fork_schedule_cache_apply_beacon_response` calls for the same
+ * chain, or two different chain ids landing in the same free slot while
+ * `obtain_slot` scans — are NOT serialised by this module. The HTTP
+ * server guarantees this by running all phase-machine transitions on a
+ * single libuv event loop; standalone library callers that spawn threads
+ * must provide equivalent serialisation around the cache write path.
+ *
+ * `c4_fork_schedule_cache_reset` frees every published array; it is
+ * safe to call from the global `c4_reset_caches` hook as long as no
+ * verifier / prover request is in flight (see its own doc block for the
+ * use-after-free constraint).
  *
  * Storage key: `forksched_<chain_id>` (fixed-size blob, see
  * [`fork_schedule_cache.c`](fork_schedule_cache.c) for the layout).
@@ -183,14 +196,17 @@ void c4_fork_schedule_cache_mark_unavailable(chain_id_t chain_id, uint64_t now_m
 /**
  * Releases every overlay entry and every "fetch in progress" flag.
  *
- * **Test-only.** The deliberate "leak on publish" design (see module
- * comment) exists precisely so a concurrent reader can keep walking an
- * overlay array that was just replaced. `reset` violates that
- * invariant by freeing every published pointer, so calling it while any
- * thread may still be inside `c4_chain_fork_id` / `c4_chain_schedules_fork`
- * is a use-after-free. The exported `c4_reset_caches` entry point inherits
- * this constraint and must only be called when no verifier / prover
- * request is in flight.
+ * The deliberate "leak on publish" design (see module comment) exists
+ * precisely so a concurrent reader can keep walking an overlay array
+ * that was just replaced. `reset` violates that invariant by freeing
+ * every published pointer, so calling it while any thread may still be
+ * inside `c4_chain_fork_id` / `c4_chain_schedules_fork` is a
+ * use-after-free.
+ *
+ * Call sites: the per-module cache-clear hook wired into
+ * `c4_eth_reset_caches`, plus unit-test tear-down. Both the public
+ * `c4_reset_caches` entry point and the test harness must ensure no
+ * verifier / prover request is in flight when they call it.
  */
 void c4_fork_schedule_cache_reset(void);
 

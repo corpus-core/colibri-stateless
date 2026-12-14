@@ -166,6 +166,17 @@ static const char MAINNET_PHASE0_ONLY[] =
     "{\"previous_version\":\"0x00000000\",\"current_version\":\"0x00000000\",\"epoch\":\"0\"}"
     "]}";
 
+// Trimmed Beacon payload that only reports forks from Capella onward
+// (devnets / minimal Beacon configs sometimes do this). Without merge
+// semantics the overlay would wipe the Altair + Bellatrix entries we
+// ship with and `c4_chain_fork_id` would misclassify every pre-Capella
+// epoch as `C4_FORK_PHASE0` — see finding #2 in the second review.
+static const char MAINNET_TRIMMED_LEGACY[] =
+    "{\"data\":["
+    "{\"previous_version\":\"0x02000000\",\"current_version\":\"0x03000000\",\"epoch\":\"194048\"},"
+    "{\"previous_version\":\"0x03000000\",\"current_version\":\"0x04000000\",\"epoch\":\"269568\"}"
+    "]}";
+
 // Attack vector H2: epoch value equal to `NOT_ASSIGNED_YET`
 // (0xFFFFFFFFFFFFFFFF). Writing this into `epochs[]` would make
 // `c4_chain_fork_id` return the previous fork for every real epoch.
@@ -647,17 +658,26 @@ void test_chain_id_zero_rejected(void) {
 }
 
 // A6: the overlay table has a fixed capacity of `FORK_SCHEDULE_CACHE_MAX`
-// slots (8). The 9th distinct chain must be refused. We lean on
+// slots. The N+1-th distinct chain must be refused. We lean on
 // `try_begin_fetch` because it also goes through `obtain_slot` and does
-// not require a valid chain_spec.
+// not require a valid chain_spec. The exact cap is a compile-time
+// constant inside the module; we probe it by walking up until the first
+// refusal so a future bump of `FORK_SCHEDULE_CACHE_MAX` does not
+// mechanically break this test.
 void test_slot_table_full_rejected(void) {
-  // Chains 1..8 occupy the table.
-  for (uint64_t i = 1; i <= 8; i++)
-    TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch((chain_id_t) i));
-  // The 9th chain has no free slot and must be refused.
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_try_begin_fetch((chain_id_t) 9));
+  const uint64_t probe_limit = 256; // safety cap for the loop
+  uint64_t       filled      = 0;
+  for (uint64_t i = 1; i <= probe_limit; i++) {
+    if (!c4_fork_schedule_cache_try_begin_fetch((chain_id_t) i)) {
+      filled = i - 1;
+      break;
+    }
+  }
+  TEST_ASSERT_TRUE(filled >= 8); // sanity: at least the historical cap
+  TEST_ASSERT_TRUE(filled < probe_limit);
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_try_begin_fetch((chain_id_t) (filled + 1)));
   // Clean up to not leak claimed flags across tests.
-  for (uint64_t i = 1; i <= 8; i++)
+  for (uint64_t i = 1; i <= filled; i++)
     c4_fork_schedule_cache_end_fetch((chain_id_t) i);
 }
 
@@ -718,6 +738,66 @@ void test_chain_fork_activation_epoch_public_api(void) {
 }
 
 // `reset` must drop both overlays and fetch flags so unit tests can start
+// Review-2 finding #2: a Beacon node that trims legacy forks (reports
+// only Capella + Deneb) must NOT wipe the Altair / Bellatrix activations
+// we ship with. The overlay merges on top of `spec->fork_epochs`, so
+// `c4_chain_fork_id` still classifies pre-Capella epochs correctly.
+void test_apply_trimmed_response_preserves_builtin_altair_bellatrix(void) {
+  bytes_t body = bytes((uint8_t*) MAINNET_TRIMMED_LEGACY, (uint32_t) strlen(MAINNET_TRIMMED_LEGACY));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+
+  const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(overlay);
+
+  // Legacy entries are inherited from the built-in Mainnet table.
+  TEST_ASSERT_EQUAL_UINT64(74240ULL, overlay[C4_FORK_ALTAIR - 1]);
+  TEST_ASSERT_EQUAL_UINT64(144896ULL, overlay[C4_FORK_BELLATRIX - 1]);
+  // Beacon-reported entries override.
+  TEST_ASSERT_EQUAL_UINT64(194048ULL, overlay[C4_FORK_CAPELLA - 1]);
+  TEST_ASSERT_EQUAL_UINT64(269568ULL, overlay[C4_FORK_DENEB - 1]);
+
+  // Lookups for pre-Capella epochs still return the correct fork, not
+  // the pre-merge Phase0 downgrade the replace-semantics bug would have
+  // caused.
+  TEST_ASSERT_EQUAL_INT(C4_FORK_ALTAIR, c4_chain_fork_id(TEST_CHAIN, 74240ULL));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_BELLATRIX, c4_chain_fork_id(TEST_CHAIN, 144896ULL));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_CAPELLA, c4_chain_fork_id(TEST_CHAIN, 194048ULL));
+}
+
+// Review-2 finding #2 corollary: a Beacon value that disagrees with the
+// built-in table (= drift) must still override, i.e. merge is not a
+// "built-in wins" merge but a "beacon wins per reported slot" merge.
+void test_apply_overrides_builtin_on_drift(void) {
+  bytes_t body = bytes((uint8_t*) MAINNET_WITH_DRIFTED_CAPELLA,
+                       (uint32_t) strlen(MAINNET_WITH_DRIFTED_CAPELLA));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+
+  const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(overlay);
+  // Capella epoch comes from Beacon, not from the (stale) built-in 194048.
+  TEST_ASSERT_EQUAL_UINT64(200000ULL, overlay[C4_FORK_CAPELLA - 1]);
+  // Altair/Bellatrix remain the built-in values (not mentioned in the
+  // drifted body but mentioned in the full MAINNET_WITH_GLOAS fixture).
+  TEST_ASSERT_EQUAL_UINT64(74240ULL, overlay[C4_FORK_ALTAIR - 1]);
+  TEST_ASSERT_EQUAL_UINT64(144896ULL, overlay[C4_FORK_BELLATRIX - 1]);
+}
+
+// Review-2 finding #5 corollary: `find_slot(0)` must refuse to match
+// an unused slot. Public helpers that walk the cache for chain_id 0
+// therefore behave as "nothing is cached" rather than returning the
+// first free slot's state.
+void test_find_slot_zero_refused(void) {
+  // Populate slot 0 so the regression test has a real neighbour.
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
+  c4_fork_schedule_cache_end_fetch(TEST_CHAIN);
+
+  TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay((chain_id_t) 0));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh((chain_id_t) 0, current_unix_ms()));
+  // `end_fetch` must not crash on chain_id 0 either.
+  c4_fork_schedule_cache_end_fetch((chain_id_t) 0);
+  TEST_PASS();
+}
+
 // from a known state between runs.
 void test_reset_clears_everything(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
@@ -766,6 +846,9 @@ int main(void) {
   RUN_TEST(test_overlay_feeds_fork_digest_lookup);
   RUN_TEST(test_overlay_feeds_historic_block_gindex);
   RUN_TEST(test_chain_fork_activation_epoch_public_api);
+  RUN_TEST(test_apply_trimmed_response_preserves_builtin_altair_bellatrix);
+  RUN_TEST(test_apply_overrides_builtin_on_drift);
+  RUN_TEST(test_find_slot_zero_refused);
   RUN_TEST(test_reset_clears_everything);
   return UNITY_END();
 }
