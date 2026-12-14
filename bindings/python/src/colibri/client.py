@@ -301,6 +301,7 @@ class Colibri:
         prover_mode: Optional['ProverMode'] = None,
         checkpoint_witness_keys: Optional[str] = None,
         skip_wsp_check: bool = False,
+        skip_fork_schedule: bool = False,
         logs_completeness: bool = False,
         max_latest_age_seconds: int = 60,
         storage: Optional[ColibriStorage] = None,
@@ -331,6 +332,12 @@ class Colibri:
                 anchor (witness signatures, hard-coded checkpoint, signed package); disabling
                 raises the risk of long-range attacks across periods older than the WSP.
                 Default: False.
+            skip_fork_schedule: If True, set VERIFY_FLAG_SKIP_FORK_SCHEDULE (bit 1<<13) and skip
+                the automatic Beacon-API ``/eth/v1/config/fork_schedule`` refresh that overlays the
+                built-in ``fork_epochs`` table. Intended for recorded-fixture tests whose mock
+                data does not include a fork-schedule response. Production clients should leave
+                this off so new fork activation epochs are picked up even when the local release
+                is not up to date. Default: False.
             logs_completeness: If True, eth_getLogs produces and requires a completeness proof
                 over the requested block range (prover flag 1<<12, verify flag 1<<9), guaranteeing
                 that no matching log was omitted. Default: False.
@@ -360,6 +367,7 @@ class Colibri:
         self.prover_mode = prover_mode
         self.checkpoint_witness_keys = checkpoint_witness_keys
         self.skip_wsp_check = skip_wsp_check
+        self.skip_fork_schedule = skip_fork_schedule
         self.logs_completeness = logs_completeness
         self.max_latest_age_seconds = max_latest_age_seconds
         self.request_handler = request_handler
@@ -465,6 +473,8 @@ class Colibri:
             flags |= 1 << 9
         if self.zk_proof:
             flags |= 1 << 12
+        if self.skip_fork_schedule:
+            flags |= 1 << 13
         return flags
 
     def _get_min_latest_block_ts(self) -> int:

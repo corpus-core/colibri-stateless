@@ -146,6 +146,16 @@ class Colibri(
      */
     var skipWspCheck: Boolean = false,
     /**
+     * If true, the client skips the automatic Beacon-API
+     * `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+     * `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 shl 13`).
+     * Intended for recorded-fixture tests whose mock data does not include a
+     * fork-schedule response. Production clients should leave this off so
+     * new fork activation epochs are picked up from the Beacon node even when
+     * the local release is not up to date. Default: false.
+     */
+    var skipForkSchedule: Boolean = false,
+    /**
      * If true, `eth_getLogs` produces and requires a completeness proof over the requested
      * block range (prover flag `1 shl 12`, verify flag `1 shl 9`), guaranteeing that no
      * matching log was omitted. Default: false.
@@ -223,7 +233,8 @@ class Colibri(
                 (if (obliviousNodes.isNotEmpty()) (1L shl 6) else 0L) or
                 (if (skipWspCheck) (1L shl 7) else 0L) or
                 (if (logsCompleteness) (1L shl 9) else 0L) or
-                (if (zkProof) (1L shl 12) else 0L)
+                (if (zkProof) (1L shl 12) else 0L) or
+                (if (skipForkSchedule) (1L shl 13) else 0L)
     }
 
     /**

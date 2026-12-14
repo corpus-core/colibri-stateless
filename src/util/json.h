@@ -258,7 +258,9 @@ json_t json_dup(json_t json);
  *    - "hexuint"   : hex-encoded unsigned integer (no leading zeros, max 32 bytes)
  *    - "hex32"     : hex string with max 32 bytes length
  *    - "uint"      : JSON number (integer)
- *    - "suint"     : JSON string (integer) like "1234567890"
+ *    - "suint"     : JSON string (integer) like "1234567890" (type-only check, content not validated)
+ *    - "suint64"   : JSON string of decimal digits that fits into a uint64 (e.g. Beacon-API epochs).
+ *                    Rejects non-digits, negatives, and any value above `UINT64_MAX` (18446744073709551615).
  *    - "bool"      : JSON boolean (true/false)
  *    - "null"      : JSON null (useful in alternations, e.g. topics wildcards)
  *    - "block"     : block identifier (hex uint or "latest", "safe", "finalized")

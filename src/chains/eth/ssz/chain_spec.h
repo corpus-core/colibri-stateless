@@ -33,6 +33,15 @@ extern "C" {
 #include "json.h"
 #include "ssz.h"
 
+// Sentinels that terminate the per-chain `fork_epochs` arrays. `fork_epochs`
+// is an ascending sequence of activation epochs (one entry per fork id from
+// Altair upward). `NOT_ASSIGNED_YET` marks a known fork whose epoch has not
+// been scheduled yet; `FORKS_END` marks the end of the array. `FORKS_END`
+// MUST stay strictly less than `NOT_ASSIGNED_YET` so a single `>= FORKS_END`
+// test rejects both sentinels.
+#define NOT_ASSIGNED_YET 0xffffffffffffffffULL
+#define FORKS_END        0xfffffffffffffffeULL
+
 typedef enum {
   C4_FORK_PHASE0    = 0,
   C4_FORK_ALTAIR    = 1,
@@ -132,6 +141,23 @@ fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch);
  */
 bool                c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork);
 const chain_spec_t* c4_eth_get_chain_spec(chain_id_t id);
+
+/**
+ * Returns the activation epoch of `fork` on `chain_id`, honouring the
+ * Beacon-API overlay published by `fork_schedule_cache` (if present) and
+ * falling back to the built-in `fork_epochs` table otherwise.
+ *
+ * Returns `0` for `C4_FORK_PHASE0` (genesis), `NOT_ASSIGNED_YET` when the
+ * fork is not scheduled on `chain_id`, and `NOT_ASSIGNED_YET` when the
+ * chain is unknown. Use this helper instead of indexing `spec->fork_epochs`
+ * directly so a fork whose activation epoch was refreshed from the Beacon
+ * node is picked up uniformly across verifier, prover and server code paths.
+ *
+ * @param chain_id chain whose schedule to query
+ * @param fork fork id whose activation epoch to resolve
+ * @return activation epoch, `0` for Phase0, or `NOT_ASSIGNED_YET` when unscheduled
+ */
+uint64_t c4_chain_fork_activation_epoch(chain_id_t chain_id, fork_id_t fork);
 
 /**
  * Reports whether the sync-period gap from `from_period` to `to_period` is

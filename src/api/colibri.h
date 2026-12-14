@@ -1017,7 +1017,9 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index);
  *              hard-coded checkpoint, signed package) is in place.
  *              `VERIFY_FLAG_ACCEPT_ZK_PROOF` allows a prover-supplied `ZKSyncData` section.
  *              Without it the verifier rejects ZK sync data. Set it only when the host
- *              also requested a ZK sync proof. Use `0` for default.
+ *              also requested a ZK sync proof. `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              disables the automatic Beacon-API `/eth/v1/config/fork_schedule` refresh
+ *              (used by recorded-fixture tests that lack a mock response). Use `0` for default.
  * @return A new verification context pointer, or NULL if creation failed
  *
  * **Trusted Checkpoints**:
@@ -1174,7 +1176,9 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
  *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
  *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`;
- *              without it ZK sync data is rejected). Use `0` for default.
+ *              without it ZK sync data is rejected), `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              (skip the Beacon-API fork-schedule refresh; recorded-fixture tests only).
+ *              Use `0` for default.
  * @return Method support type (see table below)
  *
  * **Return Values**:
@@ -1294,7 +1298,9 @@ chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
  *                     (SECURITY: disables the Weak Subjectivity Period anchor; only safe with an
  *                     alternative trust anchor such as witness signatures or a hard-coded checkpoint),
  *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
- *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`).
+ *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
+ *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
+ *                     recorded-fixture tests only).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *

@@ -69,7 +69,7 @@ void test_simulate_pap_reverted_read_is_proven() {
   c4_prover_cache_cleanup(0xffffffffffffffffULL, 0);
 #endif
   set_state(C4_CHAIN_MAINNET, dir);
-  c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create("colibri_simulateTransaction", args, C4_CHAIN_MAINNET, C4_PROVER_FLAG_INCLUDE_CODE, VERIFY_FLAG_PAP, C4_PROVER_MODE_REMOTE);
+  c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create("colibri_simulateTransaction", args, C4_CHAIN_MAINNET, C4_PROVER_FLAG_INCLUDE_CODE, VERIFY_FLAG_PAP | VERIFY_FLAG_SKIP_FORK_SCHEDULE, C4_PROVER_MODE_REMOTE);
 
   bool        proof_call_seen = false;
   c4_status_t status;

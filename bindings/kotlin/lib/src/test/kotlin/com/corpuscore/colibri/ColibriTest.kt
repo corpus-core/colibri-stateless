@@ -293,7 +293,11 @@ class ColibriTest {
             includeCode = testConf.optBoolean("include_code", false),
             useAccesslist = testConf.optBoolean("use_accesslist", true),
             privacyMode = if (pap) PrivacyMode.BASIC else PrivacyMode.NONE,
-            maxLatestAgeSeconds = 0L
+            maxLatestAgeSeconds = 0L,
+            // Recorded fixtures do not ship a mock for the Beacon-API
+            // fork-schedule endpoint; skip the refresh so the harness only
+            // needs the request/response pairs it already stores.
+            skipForkSchedule = true
         )
 
         if (trusted_blockhash != null) {

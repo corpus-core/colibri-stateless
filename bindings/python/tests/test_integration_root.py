@@ -260,7 +260,8 @@ class TestSpecificIntegrationCases:
             use_accesslist=config.get('use_accesslist', True),
             storage=mock_storage,
             request_handler=mock_request_handler,
-            max_latest_age_seconds=0
+            max_latest_age_seconds=0,
+            skip_fork_schedule=True,
         )
         
         # Test method support
@@ -327,7 +328,8 @@ class TestSpecificIntegrationCases:
             use_accesslist=config.get('use_accesslist', True),
             storage=mock_storage,
             request_handler=mock_request_handler,
-            max_latest_age_seconds=0
+            max_latest_age_seconds=0,
+            skip_fork_schedule=True,
         )
         
         # Execute RPC call
