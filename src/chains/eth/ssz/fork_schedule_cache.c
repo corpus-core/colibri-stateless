@@ -77,7 +77,6 @@ typedef struct {
   uint64_t        unavailable_until_ms; // negative-cache deadline (0 = inactive)
   uint8_t         highest_fork;         // highest fork id observed in a Beacon response (may be > C4_FORK_MAX)
   uint8_t         warned_future_fork;   // highest fork id already warned about this session (dedup across apply + load)
-  uint8_t         fetch_in_progress;    // 0/1 guard, plain store; see `try_begin_fetch`
 } fork_schedule_entry_t;
 
 static fork_schedule_entry_t g_cache[FORK_SCHEDULE_CACHE_MAX] = {0};
@@ -592,23 +591,6 @@ void c4_fork_schedule_cache_mark_unavailable(chain_id_t chain_id, uint64_t now_m
   fork_schedule_entry_t* slot = obtain_slot(chain_id);
   if (!slot) return;
   slot->unavailable_until_ms = now_ms + C4_FORK_SCHEDULE_NEGATIVE_TTL_MS;
-}
-
-bool c4_fork_schedule_cache_try_begin_fetch(chain_id_t chain_id) {
-  fork_schedule_entry_t* slot = obtain_slot(chain_id);
-  if (!slot) return false;
-  // Plain read/write: losing the race is acceptable (two Beacon GETs; the
-  // publish step is idempotent and the storage write is atomic via the
-  // temp-file + rename pattern used by `file_set`).
-  if (slot->fetch_in_progress) return false;
-  slot->fetch_in_progress = 1;
-  return true;
-}
-
-void c4_fork_schedule_cache_end_fetch(chain_id_t chain_id) {
-  fork_schedule_entry_t* slot = find_slot(chain_id);
-  if (!slot) return;
-  slot->fetch_in_progress = 0;
 }
 
 void c4_fork_schedule_cache_reset(void) {

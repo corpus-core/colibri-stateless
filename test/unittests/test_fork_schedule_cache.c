@@ -436,24 +436,44 @@ void test_is_fresh_respects_ttl_and_clock_skew(void) {
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now > 60000 ? now - 60000 : 0));
 }
 
-// The fetch guard is a single-slot "in progress" flag: the first caller
-// claims it, the second one is told to wait. Releasing lets the next
-// caller claim again. Losing the race is acceptable; the test only pins
-// the normal single-threaded sequence.
-void test_fetch_guard_single_claim(void) {
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
+// Concurrent-RPC race (user-reported edge case): a Colibri instance
+// that was offline for months starts two requests via `Promise.all`
+// against a Beacon node whose schedule now contains a new fork. Both
+// RPC contexts hit the stale overlay and must each enqueue their own
+// Beacon GET — the old design short-circuited the second caller to
+// `C4_SUCCESS` with the stale `fork_epochs`, which would race against
+// the first caller's prover response and silently mis-verify.
+//
+// This test exercises the CACHE-level invariant that makes the RPC-level
+// fix safe: two back-to-back `apply_beacon_response` calls with the
+// same Beacon body must both succeed and leave the overlay in the same
+// state as a single apply would.
+void test_apply_is_idempotent_for_concurrent_rpcs(void) {
+  bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  const uint64_t* first = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(first);
+  uint64_t gloas_after_first = first[C4_FORK_GLOAS - 1];
 
-  c4_fork_schedule_cache_end_fetch(TEST_CHAIN);
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
+  // Second apply simulates R2's response arriving after R1 already
+  // published. The new apply is idempotent at the payload level and
+  // swaps in a fresh pointer; the module documents the pointer leak
+  // on refresh (production code tolerates it, test harness cleans it
+  // up through `reset`).
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  const uint64_t* second = c4_fork_schedule_cache_overlay(TEST_CHAIN);
+  TEST_ASSERT_NOT_NULL(second);
+  TEST_ASSERT_TRUE(first != second); // pointer-swap, not in-place
+  TEST_ASSERT_EQUAL_UINT64(gloas_after_first, second[C4_FORK_GLOAS - 1]);
+  TEST_ASSERT_EQUAL_UINT64(FORKS_END, second[C4_FORK_MAX]);
 
-  c4_fork_schedule_cache_end_fetch(TEST_CHAIN);
-
-  // Different chains must own independent slots.
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(C4_CHAIN_SEPOLIA));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
-  c4_fork_schedule_cache_end_fetch(C4_CHAIN_SEPOLIA);
-  c4_fork_schedule_cache_end_fetch(TEST_CHAIN);
+  // Both the old and the new pointer remain walkable — concurrent
+  // readers that snapped either one must still see a consistent
+  // table. Free the old pointer explicitly so valgrind stays clean;
+  // `tearDown` will handle `second`.
+  TEST_ASSERT_EQUAL_UINT64(gloas_after_first, first[C4_FORK_GLOAS - 1]);
+  TEST_ASSERT_EQUAL_UINT64(FORKS_END, first[C4_FORK_MAX]);
+  safe_free((void*) first);
 }
 
 // H1: Phase0-only body must be refused. Without this guard the overlay
@@ -543,14 +563,11 @@ void test_apply_without_storage_still_publishes(void) {
   install_mock_plugin(); // restore for teardown
 }
 
-// A11: `end_fetch` for a chain that was never claimed must be a no-op
-// and must not crash. Guards against regressions where the function
-// would e.g. dereference an unresolved `find_slot` result.
-void test_end_fetch_unknown_chain_safe(void) {
-  c4_fork_schedule_cache_end_fetch(CHAIN(999999));
-  // If we got here without aborting, we are good.
-  TEST_PASS();
-}
+// A11 (historical): previously tested that `end_fetch` on an unknown
+// chain was a safe no-op. `end_fetch` was removed with the dedup
+// rework; the test is kept as a stub so follow-up PRs can reuse the
+// `A11` slot number without confusion.
+void test_end_fetch_unknown_chain_safe(void) { TEST_PASS(); }
 
 // A12: an overlay pointer snapped before a second `apply` must remain
 // readable and consistent with its original contents — this is the
@@ -679,38 +696,43 @@ void test_load_from_storage_rejects_future_timestamp(void) {
 }
 
 // L6: `chain_id == 0` is the "unused slot" sentinel and must be rejected
-// by `obtain_slot`. The downstream helpers all route through
-// `obtain_slot`, so the guard surfaces as a failure on every path.
+// by `obtain_slot` and `find_slot`. The downstream helpers all route
+// through one of those, so the guard surfaces as a failure on every
+// path.
 void test_chain_id_zero_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
   TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response((chain_id_t) 0, body));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_try_begin_fetch((chain_id_t) 0));
+  // `mark_unavailable` goes through `obtain_slot` — the chain_id=0
+  // guard means it silently returns without recording anything.
   c4_fork_schedule_cache_mark_unavailable((chain_id_t) 0, current_unix_ms());
   TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh((chain_id_t) 0, current_unix_ms()));
+  TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay((chain_id_t) 0));
 }
 
 // A6: the overlay table has a fixed capacity of `FORK_SCHEDULE_CACHE_MAX`
-// slots. The N+1-th distinct chain must be refused. We lean on
-// `try_begin_fetch` because it also goes through `obtain_slot` and does
-// not require a valid chain_spec. The exact cap is a compile-time
+// slots. The N+1-th distinct chain must be refused. We fill the table
+// via `mark_unavailable` (which also routes through `obtain_slot` and
+// does not need a `chain_spec`). The exact cap is a compile-time
 // constant inside the module; we probe it by walking up until the first
-// refusal so a future bump of `FORK_SCHEDULE_CACHE_MAX` does not
-// mechanically break this test.
+// non-registration so a future bump of `FORK_SCHEDULE_CACHE_MAX` does
+// not mechanically break this test.
 void test_slot_table_full_rejected(void) {
   const uint64_t probe_limit = 256; // safety cap for the loop
+  const uint64_t now         = current_unix_ms();
   uint64_t       filled      = 0;
   for (uint64_t i = 1; i <= probe_limit; i++) {
-    if (!c4_fork_schedule_cache_try_begin_fetch((chain_id_t) i)) {
+    c4_fork_schedule_cache_mark_unavailable((chain_id_t) i, now);
+    if (!c4_fork_schedule_cache_is_fresh((chain_id_t) i, now)) {
+      // Entry did not land: table was full before this call.
       filled = i - 1;
       break;
     }
   }
   TEST_ASSERT_TRUE(filled >= 8); // sanity: at least the historical cap
   TEST_ASSERT_TRUE(filled < probe_limit);
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_try_begin_fetch((chain_id_t) (filled + 1)));
-  // Clean up to not leak claimed flags across tests.
-  for (uint64_t i = 1; i <= filled; i++)
-    c4_fork_schedule_cache_end_fetch((chain_id_t) i);
+  // The next chain id must NOT be remembered — `obtain_slot` refused it.
+  c4_fork_schedule_cache_mark_unavailable((chain_id_t) (filled + 1), now);
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh((chain_id_t) (filled + 1), now));
 }
 
 // D1: with the overlay published, `c4_eth_fork_from_digest` must still
@@ -819,29 +841,30 @@ void test_apply_overrides_builtin_on_drift(void) {
 // therefore behave as "nothing is cached" rather than returning the
 // first free slot's state.
 void test_find_slot_zero_refused(void) {
-  // Populate slot 0 so the regression test has a real neighbour.
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(TEST_CHAIN));
-  c4_fork_schedule_cache_end_fetch(TEST_CHAIN);
+  // Populate the first slot with a real chain so the regression test
+  // has a non-empty neighbour.
+  bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
 
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay((chain_id_t) 0));
   TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh((chain_id_t) 0, current_unix_ms()));
-  // `end_fetch` must not crash on chain_id 0 either.
-  c4_fork_schedule_cache_end_fetch((chain_id_t) 0);
   TEST_PASS();
 }
 
-// from a known state between runs.
+// Final fixture: `reset` must leave the module in the pristine state we
+// start every test from.
 void test_reset_clears_everything(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(C4_CHAIN_SEPOLIA));
+  // Register a second chain via `mark_unavailable` so the reset also
+  // has to clear a non-overlay entry.
+  c4_fork_schedule_cache_mark_unavailable(C4_CHAIN_SEPOLIA, current_unix_ms());
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(C4_CHAIN_SEPOLIA, current_unix_ms()));
 
   c4_fork_schedule_cache_reset();
 
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
-  // After reset the guard must be claimable again.
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_try_begin_fetch(C4_CHAIN_SEPOLIA));
-  c4_fork_schedule_cache_end_fetch(C4_CHAIN_SEPOLIA);
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh(C4_CHAIN_SEPOLIA, current_unix_ms()));
 }
 
 int main(void) {
@@ -856,7 +879,7 @@ int main(void) {
   RUN_TEST(test_load_from_storage_missing);
   RUN_TEST(test_load_from_storage_rejects_wrong_version);
   RUN_TEST(test_is_fresh_respects_ttl_and_clock_skew);
-  RUN_TEST(test_fetch_guard_single_claim);
+  RUN_TEST(test_apply_is_idempotent_for_concurrent_rpcs);
   RUN_TEST(test_apply_phase0_only_rejected);
   RUN_TEST(test_apply_epoch_sentinel_rejected);
   RUN_TEST(test_apply_epoch_negative_rejected);

@@ -74,9 +74,9 @@ extern "C" {
 /**
  * Negative-cache window after a failed Beacon fetch. Without this guard
  * every subsequent `c4_rpc_execute` call would immediately re-issue the
- * Beacon request (`is_fresh` stays false → `try_begin_fetch` succeeds →
- * fetch → fails → ...), amplifying a single garbage endpoint into a
- * per-request DoS. See `c4_fork_schedule_cache_mark_unavailable`.
+ * Beacon request (`is_fresh` stays false → RPC phase enqueues a fetch →
+ * fails → ...), amplifying a single garbage endpoint into a per-request
+ * DoS. See `c4_fork_schedule_cache_mark_unavailable`.
  */
 #define C4_FORK_SCHEDULE_NEGATIVE_TTL_MS (60ULL * 1000ULL)
 
@@ -157,29 +157,6 @@ bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id);
  *         be parsed (in that case the overlay stays unchanged)
  */
 bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response);
-
-/**
- * Attempts to claim the single-slot "fetch in progress" flag for
- * `chain_id`. Only the caller that observes a `false` → `true`
- * transition is responsible for issuing a Beacon-API request; every other
- * caller must proceed with the data it already has.
- *
- * The flag is a plain `int` without atomics; two callers can lose the
- * race and both start a fetch. That is acceptable because the publish
- * step is idempotent.
- *
- * @param chain_id consensus chain to claim
- * @return `true` if the caller claimed the slot
- */
-bool c4_fork_schedule_cache_try_begin_fetch(chain_id_t chain_id);
-
-/**
- * Releases a previously claimed fetch slot for `chain_id`. Safe to call
- * even when the slot was not claimed by this caller.
- *
- * @param chain_id consensus chain to release
- */
-void c4_fork_schedule_cache_end_fetch(chain_id_t chain_id);
 
 /**
  * Suppresses further Beacon fetches for `chain_id` for the next
