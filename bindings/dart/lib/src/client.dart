@@ -46,6 +46,7 @@ class Colibri {
     this.proverMode,
     this.checkpointWitnessKeys,
     this.skipWspCheck = false,
+    this.skipForkSchedule = false,
     this.logsCompleteness = false,
     this.maxLatestAgeSeconds = 60,
     this.logProverRequests = false,
@@ -108,6 +109,14 @@ class Colibri {
   /// signed package) is in place. Disabling raises the risk of long-range
   /// attacks across periods older than the WSP. Default: `false`.
   final bool skipWspCheck;
+  /// If true, the client skips the automatic Beacon-API
+  /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+  /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+  /// Intended for recorded-fixture tests whose mock data does not include a
+  /// fork-schedule response. Production clients should leave this off so
+  /// new fork activation epochs are picked up from the Beacon node even when
+  /// the local release is not up to date. Default: `false`.
+  final bool skipForkSchedule;
   /// If true, `eth_getLogs` produces and requires a completeness proof over the
   /// requested block range (prover flag `1 << 12`, verify flag `1 << 9`),
   /// guaranteeing that no matching log was omitted. Default: `false`.
@@ -187,13 +196,15 @@ class Colibri {
   /// PAP is enabled when [privacyMode] is basic or [obliviousNodes] is set (oblivious requires PAP).
   /// [skipWspCheck] adds `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`).
   /// [zkProof] adds `VERIFY_FLAG_ACCEPT_ZK_PROOF` (bit `1 << 12`).
+  /// [skipForkSchedule] adds `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (bit `1 << 13`).
   int _getVerifyFlags() {
     final pap = privacyMode == PrivacyMode.basic || obliviousNodes.isNotEmpty;
     return (pap ? 2 : 0)
         | (obliviousNodes.isNotEmpty ? (1 << 6) : 0)
         | (skipWspCheck ? (1 << 7) : 0)
         | (logsCompleteness ? (1 << 9) : 0)
-        | (zkProof ? (1 << 12) : 0);
+        | (zkProof ? (1 << 12) : 0)
+        | (skipForkSchedule ? (1 << 13) : 0);
   }
 
   /// Computes the lower bound for `block.timestamp` accepted on `"latest"`

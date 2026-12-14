@@ -27,7 +27,9 @@
 #include "plugin.h"
 #include "version.h"
 #ifdef CHAIN_ETH
+#include "fork_schedule_cache.h"
 #include "header_cache.h"
+#include "logger.h"
 #include "sync_committee.h"
 #ifdef PROVER
 void c4_prover_header_tags_save(chain_id_t chain_id);
@@ -80,6 +82,171 @@ static void rpc_save_header_cache(c4_rpc_ctx_t* ctx) {
 #else
 static void rpc_load_header_cache(c4_rpc_ctx_t* ctx) { (void) ctx; }
 static void rpc_save_header_cache(c4_rpc_ctx_t* ctx) { (void) ctx; }
+#endif
+
+#ifdef CHAIN_ETH
+// Chain id whose Beacon-API `/eth/v1/config/fork_schedule` the current
+// request should consult. For an EEZ L2 the schedule belongs to the L1
+// it settles on; `c4_get_l1_chain_id_for_l2` already returns the L2's
+// own id for plain L1 chains, so this single call covers both cases.
+static chain_id_t consensus_chain_for_fork_schedule(chain_id_t chain_id) {
+  return c4_get_l1_chain_id_for_l2(chain_id);
+}
+
+// Returns `true` when `chain_id` resolves to a consensus chain whose
+// built-in spec is known locally AND whose family actually needs a
+// Beacon-API fork schedule (OP-Stack and Arbitrum skip the refresh
+// because their L1-anchor flow does not route through this helper yet).
+static bool fork_schedule_chain_eligible(chain_id_t chain_id) {
+  chain_type_t t = c4_chain_type(chain_id);
+  if (t != C4_CHAIN_TYPE_ETHEREUM && t != C4_CHAIN_TYPE_EEZ) return false;
+  return c4_eth_get_chain_spec(consensus_chain_for_fork_schedule(chain_id)) != NULL;
+}
+
+// Removes the fork-schedule request from `ctx->rpc_state.requests` (if
+// present) and frees it. The invariant the FORK_SCHEDULE phase enforces
+// is that at most ONE outstanding request with the fork-schedule URL
+// exists at a time (we gate emission on the module-wide "fetch in
+// progress" flag). The walk below tolerates other entries ahead of or
+// behind us even though no existing code path enqueues anything while
+// the FORK_SCHEDULE phase is active — losing that resilience to a
+// future caller would silently leak both requests.
+static void rpc_drop_fork_schedule_request(c4_rpc_ctx_t* ctx) {
+  data_request_t** link = &ctx->rpc_state.requests;
+  for (data_request_t* req = *link; req; link = &req->next, req = req->next) {
+    if (!req->url || strcmp(req->url, C4_FORK_SCHEDULE_BEACON_PATH) != 0) continue;
+    *link = req->next;
+    c4_request_free(req);
+    return;
+  }
+}
+
+// ::: fork-schedule refresh helpers
+//
+// `rpc_check_fork_schedule` is the public entry point used by the phase
+// machine; the two static helpers below factor out the "an answer has
+// arrived" path and the "no request outstanding, emit one" path so the
+// top-level function reads like a small decision tree.
+
+// Returns the "in-flight" fork-schedule `data_request_t` for this ctx,
+// or NULL if none is pending. Matches on URL rather than list position
+// so the helper stays safe against future callers that might push a
+// different request onto the list before we drain this one.
+static data_request_t* find_inflight_fork_schedule_request(c4_rpc_ctx_t* ctx) {
+  for (data_request_t* req = ctx->rpc_state.requests; req; req = req->next) {
+    if (req->url && strcmp(req->url, C4_FORK_SCHEDULE_BEACON_PATH) == 0)
+      return req;
+  }
+  return NULL;
+}
+
+// Consumes a pending fork-schedule response (success or error) and
+// returns `C4_PENDING` while the host has not provided a body yet.
+// Returns `C4_SUCCESS` once the response has been applied (or
+// explicitly degraded to the built-in table + negative cache).
+static c4_status_t drain_inflight_fork_schedule(c4_rpc_ctx_t* ctx,
+                                                data_request_t* req,
+                                                chain_id_t consensus,
+                                                uint64_t now_ms) {
+  if (req->response.data && req->response.len) {
+    if (!c4_fork_schedule_cache_apply_beacon_response(consensus, req->response)) {
+      // Not log_warn: this is the graceful-degradation path, not an
+      // operator-facing anomaly. The fallback to the built-in table is
+      // documented behaviour.
+      log_info("fork_schedule_cache: beacon response for chain %l could not be parsed; keeping existing schedule", (uint64_t) consensus);
+      // Prevent an endless refresh loop (H4): mark the chain as
+      // unavailable for `C4_FORK_SCHEDULE_NEGATIVE_TTL_MS` so the next
+      // `c4_rpc_execute` iteration falls back to the built-in table
+      // instead of re-firing the same broken request.
+      c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
+    }
+    c4_fork_schedule_cache_end_fetch(consensus);
+    rpc_drop_fork_schedule_request(ctx);
+    return C4_SUCCESS;
+  }
+  if (req->error) {
+    log_warn("fork_schedule_cache: beacon fetch for chain %l failed: %s", (uint64_t) consensus, req->error);
+    c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
+    c4_fork_schedule_cache_end_fetch(consensus);
+    rpc_drop_fork_schedule_request(ctx);
+    return C4_SUCCESS;
+  }
+  return C4_PENDING;
+}
+
+// Builds and appends a Beacon-API GET for the fork schedule. Returns
+// `C4_PENDING` so the phase machine waits for the host to deliver a
+// response; returns `C4_SUCCESS` when a concurrent caller is already
+// fetching (we fall back to the built-in table for this RPC call).
+static c4_status_t enqueue_fork_schedule_request(c4_rpc_ctx_t* ctx, chain_id_t consensus) {
+  // Avoid emitting a second concurrent fetch. Losing the race is cheap
+  // (one extra Beacon GET); never blocking the RPC call is the
+  // important property.
+  if (!c4_fork_schedule_cache_try_begin_fetch(consensus))
+    return C4_SUCCESS;
+
+  // `chain_id` carries the consensus chain so the curl / HTTP server
+  // routes to that chain's `beacon_api` list (or to `beacon_api_l1`
+  // for an EEZ L2 whose L1 is mainnet).
+  data_request_t* req = (data_request_t*) safe_calloc(1, sizeof(data_request_t));
+  req->type           = C4_DATA_TYPE_BEACON_API;
+  req->method         = C4_DATA_METHOD_GET;
+  req->encoding       = C4_DATA_ENCODING_JSON;
+  req->chain_id       = consensus;
+  req->url            = strdup(C4_FORK_SCHEDULE_BEACON_PATH);
+  // Advertise a short upstream cache lifetime (15 min) so a chain that
+  // activates a new fork is picked up quickly even when a CDN or shared
+  // beacon proxy sits between the client and the Beacon node. The
+  // *local* freshness window stays at `C4_FORK_SCHEDULE_MAX_AGE_MS`
+  // (24 h) — the request is only emitted when the local overlay has
+  // expired.
+  req->ttl = C4_FORK_SCHEDULE_UPSTREAM_TTL_SEC;
+  c4_state_add_request(&ctx->rpc_state, req);
+  return C4_PENDING;
+}
+
+// Drives the fork-schedule refresh at the start of `c4_rpc_execute`.
+//
+// Return values:
+//   - `C4_SUCCESS` — the request should proceed, because one of:
+//     * the user set `VERIFY_FLAG_SKIP_FORK_SCHEDULE`,
+//     * the chain family (OP / Arbitrum) does not use this path,
+//     * the RAM overlay is fresh (`is_fresh` includes the negative cache),
+//     * a pending Beacon response has just been applied / degraded, or
+//     * another caller is already fetching and we fall back to the built-in table.
+//   - `C4_PENDING` — the host must deliver the Beacon response first.
+//   - never `C4_ERROR`: a failed refresh falls back to the built-in table
+//     and warns, but must not block the user's RPC call.
+static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
+  if (ctx->verify_flags & VERIFY_FLAG_SKIP_FORK_SCHEDULE) return C4_SUCCESS;
+  if (!fork_schedule_chain_eligible(ctx->chain_id)) return C4_SUCCESS;
+
+  chain_id_t consensus = consensus_chain_for_fork_schedule(ctx->chain_id);
+  uint64_t   now_ms    = current_unix_ms();
+
+  // Fast path: RAM already has a fresh overlay.
+  if (c4_fork_schedule_cache_is_fresh(consensus, now_ms)) return C4_SUCCESS;
+
+  // Warm the RAM overlay from storage before deciding whether to fetch.
+  // An entry that is still inside the TTL window ends the walk; a stale
+  // entry stays in RAM (and in `spec->fork_epochs`) as a fallback while
+  // the Beacon request runs.
+  if (!c4_fork_schedule_cache_overlay(consensus))
+    c4_fork_schedule_cache_load_from_storage(consensus);
+  if (c4_fork_schedule_cache_is_fresh(consensus, now_ms)) return C4_SUCCESS;
+
+  // In-flight response path takes priority: if we already emitted the
+  // request, finish draining it before considering a new one.
+  data_request_t* inflight = find_inflight_fork_schedule_request(ctx);
+  if (inflight) return drain_inflight_fork_schedule(ctx, inflight, consensus, now_ms);
+
+  return enqueue_fork_schedule_request(ctx, consensus);
+}
+#else
+static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
+  (void) ctx;
+  return C4_SUCCESS;
+}
 #endif
 
 // Returns the newest verified block hash the local verifier can still resolve from its
@@ -863,6 +1030,15 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
   if (!ctx) return C4_ERROR;
   switch (ctx->phase) {
     case RPC_PHASE_INIT: {
+      // Refresh the Beacon-API fork schedule BEFORE anything else:
+      // `c4_get_method_type`, the hybrid cache lookups below, and every
+      // prover/verifier step reach into `c4_chain_fork_id`, so a stale
+      // overlay would misroute an RPC that straddles a fork activation.
+      // Returning here keeps the rest of INIT idempotent on re-entry.
+      if (rpc_check_fork_schedule(ctx) == C4_PENDING) {
+        ctx->phase = RPC_PHASE_FORK_SCHEDULE;
+        return C4_PENDING;
+      }
       // Must run before `get_last_block_hash` / hybrid cache lookups so a replay
       // advertises the same `last_block_hash` the original request did.
       rpc_load_header_cache(ctx);
@@ -903,6 +1079,18 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
       break;
     }
 
+    case RPC_PHASE_FORK_SCHEDULE: {
+      c4_status_t fs = rpc_check_fork_schedule(ctx);
+      if (fs == C4_PENDING) return C4_PENDING;
+      // Fork schedule settled (success or degraded to built-in): resume
+      // the INIT path from the top so the normal classification runs.
+      // The recursive call is bounded: after a successful apply /
+      // mark_unavailable, `is_fresh` returns true and the INIT branch
+      // will not re-enter RPC_PHASE_FORK_SCHEDULE on this call.
+      ctx->phase = RPC_PHASE_INIT;
+      return c4_rpc_execute(ctx);
+    }
+
     case RPC_PHASE_PROVING:
       return rpc_handle_proving(ctx);
 
@@ -934,6 +1122,7 @@ c4_state_t* c4_rpc_get_state(c4_rpc_ctx_t* ctx) {
         return &ctx->request_prover->ctx->state;
       return &ctx->verifier.state;
     case RPC_PHASE_RPC:
+    case RPC_PHASE_FORK_SCHEDULE:
       return &ctx->rpc_state;
     case RPC_PHASE_DONE:
       return &ctx->verifier.state;
@@ -945,6 +1134,14 @@ c4_state_t* c4_rpc_get_state(c4_rpc_ctx_t* ctx) {
 void c4_rpc_ctx_free(c4_rpc_ctx_t* ctx) {
   if (!ctx) return;
   rpc_save_header_cache(ctx);
+#ifdef CHAIN_ETH
+  // Release the "fetch in progress" slot if the context is torn down
+  // while a Beacon fork-schedule request is still outstanding. Leaving
+  // it set would stall every later RPC on this chain for the rest of
+  // the process lifetime.
+  if (ctx->phase == RPC_PHASE_FORK_SCHEDULE && fork_schedule_chain_eligible(ctx->chain_id))
+    c4_fork_schedule_cache_end_fetch(consensus_chain_for_fork_schedule(ctx->chain_id));
+#endif
   free_request_prover(ctx);
   if (ctx->method) free(ctx->method);
   if (ctx->params) free(ctx->params);

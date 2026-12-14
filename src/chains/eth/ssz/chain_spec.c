@@ -20,12 +20,10 @@
  *
  * SPDX-License-Identifier: MIT
  */
-#define NOT_ASSIGNED_YET 0xffffffffffffffffULL
-#define FORKS_END        0xfffffffffffffffeULL // must stay < NOT_ASSIGNED_YET
-
 #include "chain_spec.h"
 #include "bytes.h"
 #include "crypto.h"
+#include "fork_schedule_cache.h"
 #include "json.h"
 #include "ssz.h"
 #include "state.h"
@@ -250,27 +248,43 @@ bool c4_chain_genesis_validators_root(chain_id_t chain_id, bytes32_t genesis_val
   return false;
 }
 
+// Returns the `fork_epochs` array the lookup functions should consult for
+// `chain_id`. The Beacon-API overlay (`fork_schedule_cache`) wins over the
+// built-in table so a chain that activates a scheduled fork at a different
+// epoch than the compiled-in constant is still classified correctly. The
+// overlay pointer is snapped into a local once, so a concurrent publish
+// cannot swap the array mid-scan.
+static const uint64_t* effective_fork_epochs(chain_id_t chain_id, const chain_spec_t* spec) {
+  const uint64_t* overlay = c4_fork_schedule_cache_overlay(chain_id);
+  if (overlay) return overlay;
+  return spec ? spec->fork_epochs : NULL;
+}
+
 fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch) {
-  const chain_spec_t* data = c4_eth_get_chain_spec(chain_id);
+  const chain_spec_t* data   = c4_eth_get_chain_spec(chain_id);
   if (!data) return C4_FORK_ALTAIR;
+  const uint64_t*     epochs = effective_fork_epochs(chain_id, data);
+  if (!epochs) return C4_FORK_ALTAIR;
 
   // 0 is a valid activation epoch. FORKS_END and NOT_ASSIGNED_YET are both
   // >= FORKS_END, so a single upper bound stops the scan.
   int i = 0;
-  while (data->fork_epochs[i] != FORKS_END && epoch >= data->fork_epochs[i])
+  while (epochs[i] != FORKS_END && epoch >= epochs[i])
     i++;
   return (fork_id_t) i;
 }
 
 bool c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork) {
   const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
-  if (!spec || !spec->fork_epochs || fork <= C4_FORK_PHASE0) return false;
+  if (!spec || fork <= C4_FORK_PHASE0) return false;
+  const uint64_t* epochs = effective_fork_epochs(chain_id, spec);
+  if (!epochs) return false;
   // fork_epochs[n] activates fork n+1. Stop at FORKS_END so an out-of-range
   // fork id cannot read past the table. NOT_ASSIGNED_YET is > FORKS_END.
   unsigned want = (unsigned) fork - 1;
   unsigned n    = 0;
-  while (spec->fork_epochs[n] != FORKS_END) {
-    if (n == want) return spec->fork_epochs[n] < FORKS_END;
+  while (epochs[n] != FORKS_END) {
+    if (n == want) return epochs[n] < FORKS_END;
     n++;
   }
   return false;
@@ -284,7 +298,26 @@ static const ssz_def_t FORK_DATA_CONTAINER = SSZ_CONTAINER("ForkData", FORK_DATA
 
 static uint64_t fork_activation_epoch(const chain_spec_t* spec, fork_id_t fork) {
   if (fork <= C4_FORK_PHASE0) return 0;
-  return spec->fork_epochs[(unsigned) fork - 1];
+  if (fork > C4_FORK_MAX) return NOT_ASSIGNED_YET;
+  const uint64_t* epochs = effective_fork_epochs(spec ? spec->chain_id : 0, spec);
+  if (!epochs) return NOT_ASSIGNED_YET;
+  // The overlay array is always `C4_FORK_MAX` slots plus the `FORKS_END`
+  // terminator, so `fork - 1` is bounded by `C4_FORK_MAX - 1`. Built-in
+  // tables may be shorter but are also terminated by `FORKS_END`, so we
+  // defensively walk to the first sentinel. A plain `NOT_ASSIGNED_YET`
+  // slot (unscheduled fork) must NOT short-circuit the walk — the caller
+  // may still ask for a later fork; only `FORKS_END` ends the table.
+  unsigned idx = (unsigned) fork - 1;
+  for (unsigned n = 0; n <= idx; n++) {
+    if (epochs[n] == FORKS_END) return NOT_ASSIGNED_YET;
+  }
+  return epochs[idx];
+}
+
+uint64_t c4_chain_fork_activation_epoch(chain_id_t chain_id, fork_id_t fork) {
+  const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
+  if (!spec) return NOT_ASSIGNED_YET;
+  return fork_activation_epoch(spec, fork);
 }
 
 static fork_id_t fork_id_at_epoch(const chain_spec_t* spec, uint64_t epoch) {
@@ -518,12 +551,16 @@ gindex_t c4_historic_block_gindex(chain_id_t chain_id, uint64_t block_slot, uint
   if (!chain) return 0;
 
   // Historic-direct proofs only exist for blocks whose slot has a corresponding
-  // entry in `historical_summaries`, which was introduced with Capella. Note the
-  // `fork_epochs` off-by-one: `fork_epochs[n]` holds the activation epoch of
-  // fork `n+1` (fork_epochs[0] = Altair, fork_epochs[1] = Bellatrix,
-  // fork_epochs[2] = Capella), so Capella is `fork_epochs[C4_FORK_CAPELLA - 1]`.
-  uint64_t capella_epoch = chain->fork_epochs[C4_FORK_CAPELLA - 1];
-  if (capella_epoch >= FORKS_END) return 0;
+  // entry in `historical_summaries`, which was introduced with Capella. Route
+  // through `fork_activation_epoch` so the Beacon-API overlay (if published)
+  // wins over the built-in `fork_epochs` table — otherwise a chain that
+  // schedules Capella at a different epoch than the compiled-in constant
+  // would compute a `summary_idx` against the stale offset and reject
+  // historic-direct proofs. The helper also walks defensively to the
+  // `FORKS_END` terminator so a plugin-registered chain with a shorter
+  // `fork_epochs` array cannot cause an out-of-bounds read.
+  uint64_t capella_epoch = fork_activation_epoch(chain, C4_FORK_CAPELLA);
+  if (capella_epoch == NOT_ASSIGNED_YET) return 0;
   uint64_t offset_period = capella_epoch >> chain->epochs_per_period_bits;
   uint64_t block_period  = block_slot >> (chain->slots_per_epoch_bits + chain->epochs_per_period_bits);
   if (block_period < offset_period) return 0;

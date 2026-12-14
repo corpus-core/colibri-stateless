@@ -197,6 +197,16 @@ export interface Config extends ChainConfig {
      */
     skip_wsp_check?: boolean;
     /**
+     * If true, the client skips the automatic Beacon-API
+     * `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+     * `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+     * Intended for recorded-fixture tests whose mock data does not include a
+     * fork-schedule response. Production clients should leave this off so
+     * fork activation epochs are picked up from the Beacon node even when
+     * the local release is not up to date. Default: false.
+     */
+    skip_fork_schedule?: boolean;
+    /**
      * If true, each `rpc()` reloads the in-process EL header cache and header
      * tags from storage at start and writes them back on cleanup
      * (`VERIFY_FLAG_PERSIST_HEADER_CACHE`, bit `1 << 10`). Intended for

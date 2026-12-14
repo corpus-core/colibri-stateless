@@ -105,6 +105,7 @@ set(VERIFIER_SOURCES
   ssz/verify_types.c
   ssz/beacon_types.c
   ssz/chain_spec.c
+  ssz/fork_schedule_cache.c
   ssz/beacon_denep.c
   ssz/beacon_electra.c
   ssz/beacon_gloas.c

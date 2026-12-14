@@ -247,7 +247,15 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   TRY_ADD_ASYNC(status, c4_send_internal_request(ctx, bprintf(&buf2, C4_PS_INTERNAL_PREFIX "%d/" C4_PS_BLOCKS_SSZ, block_period), NULL, 0, &blocks)); // get the blockd
   TRY_ASYNC(status);                                                                                                                                  // finish requests before continuing
 
-  uint32_t offset_period = (uint32_t) (chain->fork_epochs[C4_FORK_CAPELLA - 1] >> chain->epochs_per_period_bits);
+  // Route through `c4_chain_fork_activation_epoch` so the Beacon-API fork-schedule
+  // overlay wins over the built-in `fork_epochs` table (otherwise a Capella
+  // activation refreshed from the Beacon node would be ignored here and the
+  // summary index computed against a stale offset). The helper also walks
+  // defensively, so a plugin-registered chain with a shorter `fork_epochs`
+  // cannot cause an out-of-bounds read.
+  uint64_t capella_epoch = c4_chain_fork_activation_epoch(chain->chain_id, C4_FORK_CAPELLA);
+  if (capella_epoch == NOT_ASSIGNED_YET) THROW_ERROR("historic-direct proof requires Capella to be scheduled");
+  uint32_t offset_period = (uint32_t) (capella_epoch >> chain->epochs_per_period_bits);
   json_t   data          = json_get(history_proof, "data"); // the main json-object
   uint32_t summary_idx   = block_period - offset_period;    // index starting from the Capella fork, where the first HistoricalSummary was appended.
   uint32_t block_idx     = slot % 8192;                     // idx within the period

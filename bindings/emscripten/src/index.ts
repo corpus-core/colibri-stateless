@@ -161,6 +161,7 @@ export default class C4Client {
     if (this.config.skip_wsp_check) this.verify_flags |= (1 << 7);
     if (this.config.logs_completeness) { this.flags |= (1 << 12); this.verify_flags |= (1 << 9); }
     if (this.config.persist_header_cache) this.verify_flags |= (1 << 10);
+    if (this.config.skip_fork_schedule) this.verify_flags |= (1 << 13);
 
     if (!this.config.warningHandler)
       this.config.warningHandler = async (req: RequestArguments, message: string) => console.warn(message)
