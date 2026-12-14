@@ -1012,20 +1012,38 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
   if (!ctx) return C4_ERROR;
   switch (ctx->phase) {
     case RPC_PHASE_INIT: {
-      // Refresh the Beacon-API fork schedule BEFORE anything else:
-      // `c4_get_method_type`, the hybrid cache lookups below, and every
-      // prover/verifier step reach into `c4_chain_fork_id`, so a stale
-      // overlay would misroute an RPC that straddles a fork activation.
-      // Returning here keeps the rest of INIT idempotent on re-entry.
-      if (rpc_check_fork_schedule(ctx) == C4_PENDING) {
-        ctx->phase = RPC_PHASE_FORK_SCHEDULE;
-        return C4_PENDING;
+      // Classify the method FIRST. `c4_get_method_type` is a pure
+      // string-matching dispatcher (chain plugins run `strcmp` over a
+      // static method-name table) and does NOT touch `c4_chain_fork_id`,
+      // so it is safe to run before the Beacon-API refresh. Classify
+      // only once per request: the recursive re-entry from
+      // RPC_PHASE_FORK_SCHEDULE already has `method_type` populated and
+      // must not re-parse `params` (that would redo work and could
+      // confuse diagnostic output if the caller mutated `params`).
+      if (ctx->method_type == METHOD_UNDEFINED)
+        ctx->method_type = c4_get_method_type(ctx->chain_id, ctx->method,
+                                              json_parse(ctx->params), ctx->verify_flags);
+
+      // Only methods that actually reach into the fork-id lookups during
+      // proving / verifying need the Beacon-API fork schedule to be fresh:
+      //   - METHOD_PROOFABLE: the prover walks consensus data.
+      //   - METHOD_LOCAL: PAP call simulation and signed-tx packaging may
+      //     consult chain-fork rules (evmone hardfork gating, tx-type
+      //     selection), so keep the refresh on the safe side.
+      // UNPROOFABLE goes straight to the host RPC, and UNDEFINED /
+      // NOT_SUPPORTED short-circuits to an error below — skipping the
+      // refresh for them avoids forcing offline mocks / direct-passthrough
+      // proxies to serve a Beacon endpoint they never need.
+      if (ctx->method_type == METHOD_PROOFABLE || ctx->method_type == METHOD_LOCAL) {
+        if (rpc_check_fork_schedule(ctx) == C4_PENDING) {
+          ctx->phase = RPC_PHASE_FORK_SCHEDULE;
+          return C4_PENDING;
+        }
       }
+
       // Must run before `get_last_block_hash` / hybrid cache lookups so a replay
       // advertises the same `last_block_hash` the original request did.
       rpc_load_header_cache(ctx);
-      ctx->method_type = c4_get_method_type(ctx->chain_id, ctx->method,
-                                            json_parse(ctx->params), ctx->verify_flags);
       switch (ctx->method_type) {
         case METHOD_PROOFABLE:
           // Capture client_state + chain-specific cache snapshots ONCE per request, before any
