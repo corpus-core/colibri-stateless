@@ -211,21 +211,6 @@ bool verify_block_receipts_proof_for(verify_ctx_t* ctx, ssz_ob_t receipts_proof,
 typedef struct evm_call_ctx evm_call_ctx_t;
 
 /**
- * Shared EVM call verification for `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction`.
- *
- * Validates JSON args, parses state overrides, runs the EVM, processes the
- * result according to `ctx->method`, and verifies accounts against the proof.
- * The caller must populate `evm->accounts` before calling and is responsible
- * for chain-specific state root verification using `evm->state_root` afterwards.
- * Cleanup via `evm_call_ctx_free()`.
- *
- * @param ctx verification context (method is detected automatically)
- * @param evm call context with `accounts` populated; outputs written on return
- * @return true on success, false on verification failure
- */
-bool verify_evm_call(verify_ctx_t* ctx, evm_call_ctx_t* evm);
-
-/**
  * Computes the EIP-191 `personal_sign` digest for a 32-byte message.
  *
  * The digest is `keccak256("\\x19Ethereum Signed Message:\\n32" || message)`.

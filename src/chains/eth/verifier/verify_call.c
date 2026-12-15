@@ -481,33 +481,6 @@ static c4_status_t run_evm_call(verify_ctx_t* ctx, evm_call_ctx_t* evm, bool cap
   return status;
 }
 
-// shared helper: match the EVM result against the expected value
-static bool match_evm_result(verify_ctx_t* ctx, evm_call_ctx_t* evm, bool is_simulate, bool is_estimate) {
-  bool match = is_simulate   ? match_simulate_result(ctx, evm)
-               : is_estimate ? match_estimate_result(ctx, evm)
-                             : match_call_result(ctx, evm);
-  if (!match) RETURN_VERIFY_ERROR(ctx, is_simulate ? "Simulation result mismatch" : "Call result mismatch");
-  return true;
-}
-
-bool verify_evm_call(verify_ctx_t* ctx, evm_call_ctx_t* evm) {
-  bool is_simulate = ctx->method && strcmp(ctx->method, "colibri_simulateTransaction") == 0;
-  bool is_estimate = ctx->method && strcmp(ctx->method, "eth_estimateGas") == 0;
-
-  CHECK_JSON_VERIFY(ctx->args, "[{to:address,data:bytes,gas?:hexuint,value?:hexuint,gasPrice?:hexuint,from?:address},block?,{*:{balance?:hexuint,code?:bytes,state?:{*:bytes32},stateDiff?:{*:bytes32}}}?]", "Invalid transaction");
-
-  ssz_ob_t ssz_accounts = (ctx->proof.def && ctx->proof.def->type != SSZ_TYPE_NONE) ? ssz_get(&ctx->proof, "accounts") : (ssz_ob_t) {0};
-
-  if (!evm->accounts && ssz_accounts.def)
-    evm->accounts = call_accounts_from_ssz(ssz_accounts);
-
-  if (!prepare_evm_call(ctx, evm, true)) return false;
-  if (run_evm_call(ctx, evm, is_simulate) != C4_SUCCESS) return false;
-  if (!match_evm_result(ctx, evm, is_simulate, is_estimate)) return false;
-  if (!c4_eth_verify_accounts(ctx, ssz_accounts, evm->state_root)) RETURN_VERIFY_ERROR(ctx, "Failed to verify accounts");
-  return true;
-}
-
 // :: PAP Phase C + D helpers
 
 /**
