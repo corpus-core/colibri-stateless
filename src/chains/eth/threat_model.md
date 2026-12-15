@@ -117,7 +117,7 @@ The cross-check applies uniformly to all three sync paths:
 | ---------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Verifier-driven LightClient updates**  | Verifier fetches `light_client/updates` itself when bridging a gap larger than the WSP.   | Before the LCU apply loop, the verifier fetches `head/finality_checkpoints` and the matching `LightClientBootstrap`, verifies its header root against checkpointz and its full `currentSyncCommittee` Merkle branch against `header.stateRoot`, then compares `hash_tree_root(bootstrap.currentSyncCommittee.pubkeys)` against the LCU-supplied `nextSyncCommittee.pubkeys` for the period preceding the bootstrap-anchor period. |
 | **Prover-supplied `LCSyncData`**         | Prover pushes a batch of `light_client/updates` whose finalized header crosses the WSP.   | The prover embeds a `checkpoint_proof` (slim `LightClientBootstrap`-derived anchor) in the `bootstrap` union field. After applying the LCUs, the verifier reconstructs `sync_committee_root` from the LCU-tail pubkeys and the bootstrap's `aggregate_pubkey`, then walks the embedded Merkle branch to the anchor header's `stateRoot` and anchors the header against `checkpointz`. |
-| **Prover-supplied `ZKSyncData`**         | Prover pushes a recursive ZK proof for a sync committee period beyond the WSP.            | First choice: if `checkpoint_witness_keys` are configured **and** the prover delivered matching `signatures`, the EIP-191 signatures over the attested header are verified. Otherwise: the prover embeds a `checkpoint_proof` in the `checkpoint` union and the verifier cross-checks `hash_tree_root(zk_proof.pubkeys)` against the bootstrap's currentSyncCommittee root before anchoring the bootstrap header against `checkpointz`. |
+| **Prover-supplied `ZKSyncData`**         | Prover pushes a recursive ZK proof for a sync committee period beyond the WSP.            | If `checkpoint_witness_keys` are configured, `ZKSyncData` is rejected: this path used to verify the EIP-191 signatures over the witness-signed checkpoint header (linked to the attested header by a header chain) as its first choice, but nothing in the payload binds `pubkeys` to a signed header. Hosts with witness keys sync with light client updates until the witness-signed header comes with a committee branch. Otherwise: the prover embeds a `checkpoint_proof` in the `checkpoint` union and the verifier cross-checks `hash_tree_root(zk_proof.pubkeys)` against the bootstrap's currentSyncCommittee root before anchoring the bootstrap header against `checkpointz`. The header-only `checkpoint` variants (`signature`, `historic`, `headerChain`) are rejected on this path: a canonical header does not bind `pubkeys`, so accepting them would leave the committee bound by the Groth16 proof alone. Builds with `USE_CHECKPOINTZ=OFF` and no witness keys reject `ZKSyncData` for the same reason. |
 
 The WSP boundary itself is derived from `spec->weak_subjectivity_epochs` (a Colibri-side value, defaulting to a value below the protocol's own WSP estimate so that the anchor is checked well before validators can safely exit).
 
@@ -156,7 +156,7 @@ container valid across Deneb (depth 5), Electra/Fulu (depth 6), and Gloas (depth
 
 #### When the check is skipped
 
-* **`USE_CHECKPOINTZ=OFF` build** -- intended for devices without HTTP access (e.g. Bluetooth-only embedded targets). The check is compiled out; an explicit trusted checkpoint in the configuration is the only anchor.
+* **`USE_CHECKPOINTZ=OFF` build** -- intended for devices without HTTP access (e.g. Bluetooth-only embedded targets). The check is compiled out; an explicit trusted checkpoint in the configuration is the only anchor. Such builds reject prover-supplied `ZKSyncData` unless `checkpoint_witness_keys` are configured, and sync with light client updates instead.
 * **`VERIFY_FLAG_SKIP_WSP_CHECK`** (runtime, bit `1 << 7`) -- exposed via `skipWspCheck` / `skip_wsp_check` in every binding. Allows hosts that already have an alternative trust anchor (hard-coded checkpoint, witness signatures, attested OS package) to skip the round-trip. **Default is off.** Disabling the check is an explicit security trade-off that must be documented in the host application.
 * **Within the WSP** -- no round-trip is performed when the sync gap is smaller than `spec->weak_subjectivity_epochs`; the kept anchor is the previously verified checkpoint chain.
 
@@ -186,7 +186,16 @@ Each path commits the new sync committee state only after the cross-check has su
   verified first (binds `pub_keys` to the recursive genesis anchor), then
   `c4_verify_checkpoint_proof` cross-checks `hash_tree_root(pub_keys)` against the
   bootstrap's currentSyncCommittee root *before* the new period is committed via
-  `c4_set_sync_period`. Witness-key deployments stay on the EIP-191 signature path.
+  `c4_set_sync_period`. Witness-key deployments stayed on the EIP-191 signature path; they now reject `ZKSyncData` (see the table above).
+
+* Every light client update batch -- the prover-supplied `LCSyncData` list and the
+  verifier-fetched `light_client/updates` response -- must name each attested period
+  exactly once and in ascending order without gaps. Both WSP pre-scans read the first
+  update of the bootstrap period, while the apply loop persists every update; with a
+  repeated period, an attacker holding an old committee's keys could put a matching
+  update first and a forged one later. `LCSyncData` is checked before the pre-scan;
+  the verifier-fetched stream stops at the first out-of-sequence update, before it
+  reaches the apply callback.
 
 The pre-scan ordering for `LCSyncData` is load-bearing: without it, a long-range
 attack with compromised pre-WSP validator keys could persist forged sync committees

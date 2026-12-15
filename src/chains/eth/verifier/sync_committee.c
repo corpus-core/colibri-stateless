@@ -177,6 +177,31 @@ static ssz_ob_t lcu_finalized_beacon(ssz_ob_t* update) {
   return ssz_get(&finalized, "beacon");
 }
 
+/**
+ * Check that a light client update continues a batch with the next attested period.
+ *
+ * A batch must name every period exactly once and in order. A repeated period would let
+ * an attacker holding an old committee's keys put a matching update first (where the
+ * WSP cross-check looks) and a forged one later (which the apply loop would persist last).
+ *
+ * @param ctx Verification context receiving the error
+ * @param update SSZ-validated light client update
+ * @param spec Chain spec used to map the attested slot to its period
+ * @param last_period Attested period of the previous update; updated on success
+ * @param has_last false for the first update of a batch; set to true on success
+ * @return true if the update's attested period is the first or the previous one plus one
+ */
+static bool check_lcu_sequence(verify_ctx_t* ctx, ssz_ob_t* update, const chain_spec_t* spec, uint32_t* last_period, bool* has_last) {
+  ssz_ob_t attested        = ssz_get(update, "attestedHeader");
+  ssz_ob_t attested_beacon = ssz_get(&attested, "beacon");
+  uint32_t period          = (uint32_t) period_for_slot(ssz_get_uint64(&attested_beacon, "slot"), spec);
+  if (*has_last && period != *last_period + 1)
+    RETURN_VERIFY_ERROR(ctx, "light client updates must cover contiguous periods without duplicates!");
+  *last_period = period;
+  *has_last    = true;
+  return true;
+}
+
 static bool update_light_client_update(verify_ctx_t* ctx, ssz_ob_t* update) {
 
   bytes32_t sync_root             = {0};
@@ -223,61 +248,6 @@ static bool update_light_client_update(verify_ctx_t* ctx, ssz_ob_t* update) {
   uint32_t            period = (attested_slot >> (spec->slots_per_epoch_bits + spec->epochs_per_period_bits)) + 1;
   return c4_set_sync_period(period, ssz_get(&sync_committee, "pubkeys").bytes, ctx->chain_id, previous_pubkeys_hash);
 }
-static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_t attested_header, ssz_ob_t signatures) {
-  if (!checkpoint_ob.def || strcmp(checkpoint_ob.def->name, ETH_SSZ_NAME_HEADER_CHAIN))
-    RETURN_VERIFY_ERROR(ctx, "invalid checkpoint, must be a headerChain!");
-  ssz_ob_t  signed_header = ssz_get(&checkpoint_ob, "header");
-  bytes32_t checkpoint    = {0};
-  if (memcmp(attested_header.bytes.data, signed_header.bytes.data, 112)) {
-    ssz_ob_t  headers           = ssz_get(&checkpoint_ob, "headers"); // the intermediate headers between the current block and the block with the signature
-    uint32_t  header_count      = ssz_len(headers);                   // the number of intermediate headers
-    bytes32_t last_block_root   = {0};                                // last block root calculated from the current header
-    uint8_t   header_bytes[112] = {0};                                // temp blockheader while calculating
-    ssz_ob_t  header_ob         = {.bytes = bytes(header_bytes, 112), .def = attested_header.def};
-    ssz_hash_tree_root(attested_header, last_block_root);
-
-    for (size_t i = 0; i < header_count; i++) {
-      ssz_ob_t h = ssz_at(headers, i);                  // we copy into the ssz header structure because the headers are only 80 bytes since the do not hold the parentRoot.
-      memcpy(header_bytes, h.bytes.data, 16);           // slot and proposerIndex
-      memcpy(header_bytes + 16, last_block_root, 32);   // parent root
-      memcpy(header_bytes + 48, h.bytes.data + 16, 64); // state root and body root
-      ssz_hash_tree_root(header_ob, last_block_root);   // compute the root of the header
-    }
-
-    if (memcmp(last_block_root, ssz_get(&signed_header, "parentRoot").bytes.data, 32))
-      RETURN_VERIFY_ERROR(ctx, "invalid parent root in zkproof for header proof!");
-    log_debug_full("verified all %d headers", header_count);
-  }
-
-  if (signatures.def->type != SSZ_TYPE_LIST) RETURN_VERIFY_ERROR(ctx, "invalid signatures!");
-  ssz_hash_tree_root(signed_header, checkpoint);
-  uint32_t signatures_len = ssz_len(signatures);
-  if (signatures_len == 0) return ctx->witness_keys.len == 0;
-  if (signatures_len > 16) RETURN_VERIFY_ERROR(ctx, "invalid number of signatures!");
-  uint32_t witness_keys_found = 0;
-  for (uint32_t i = 0; i < signatures_len; i++) {
-    uint8_t   pub_keys[64] = {0};
-    address_t address      = {0};
-    bytes32_t digest       = {0};
-    log_debug_full("verifiy %d of %d signatures", i, signatures_len);
-
-    c4_eth_eip191_digest_32(checkpoint, digest);
-    if (!secp256k1_recover(digest, ssz_at(signatures, i).bytes, pub_keys))
-      RETURN_VERIFY_ERROR(ctx, "invalid signature!");
-    keccak(bytes(pub_keys, 64), pub_keys);
-    memcpy(address, pub_keys + 12, 20);
-    if (bytes_all_zero(bytes(address, 20)))
-      RETURN_VERIFY_ERROR(ctx, "invalid signature!");
-    for (int j = 0, i = 0; j < ctx->witness_keys.len; j += 20, i++) {
-      if (memcmp(address, ctx->witness_keys.data + j, 20) == 0) {
-        witness_keys_found |= 1 << i;
-        break;
-      }
-    }
-  }
-  if (witness_keys_found != (1 << ctx->witness_keys.len / 20) - 1) RETURN_VERIFY_ERROR(ctx, "some witness keys are missing!");
-  return true;
-}
 /**
  * Determine the highest cached sync committee period for the given chain.
  * Returns 0 if no periods are stored.
@@ -319,6 +289,15 @@ static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
   }
 
   uint32_t updates_len = ssz_len(updates);
+
+  // Reject duplicate or skipped periods before the pre-scan below picks "the" LCU of a
+  // period and before the apply loop persists anything.
+  uint32_t last_period = 0;
+  bool     has_last    = false;
+  for (uint32_t i = 0; i < updates_len; i++) {
+    ssz_ob_t update = ssz_union(ssz_at(updates, i));
+    if (!check_lcu_sequence(ctx, &update, spec, &last_period, &has_last)) return C4_ERROR;
+  }
 
 #ifdef USE_CHECKPOINTZ
   // CheckpointProof pre-scan: run the bootstrap-pubkeys cross-check *before* the apply
@@ -407,7 +386,6 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   ssz_ob_t            header                = ssz_get(&ctx->sync_data, "header");
   uint64_t            attested_slot         = ssz_get_uint64(&header, "slot");
   ssz_ob_t            pub_keys              = ssz_get(&ctx->sync_data, "pubkeys");
-  ssz_ob_t            signatures            = ssz_get(&ctx->sync_data, "signatures");
   uint32_t            period                = (attested_slot >> (spec->slots_per_epoch_bits + spec->epochs_per_period_bits)) + 1;
   c4_chain_state_t    chain_state           = c4_get_chain_state(ctx->chain_id);
 
@@ -428,23 +406,26 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   // this function on the next loop iteration -- so any work done *before* a PENDING
   // return is paid for twice. Pushing the ZK-proof past every PENDING-capable step
   // makes the second pass cheap (cached checkpointz response → straight through to
-  // the ZK-proof). Witness-anchor and synchronous SSZ accessors stay first because
-  // they cannot return PENDING.
-  bool have_witness_anchor = ctx->witness_keys.len > 0 && ssz_len(signatures) > 0;
-  if (have_witness_anchor) {
-    if (!verify_signatures(ctx, ssz_get(&ctx->sync_data, "checkpoint"), header, signatures))
-      RETURN_VERIFY_ERROR_STATUS(ctx, "invalid checkpoint signatures!");
-  }
-  else if (ctx->witness_keys.len > 0) {
-    // Witness keys configured but no signatures supplied -- this is a configuration mismatch.
-    RETURN_VERIFY_ERROR_STATUS(ctx, "checkpoint_witness_keys configured but prover did not deliver witness signatures");
-  }
-  else {
+  // the ZK-proof). The witness-key rejection and synchronous SSZ accessors stay first
+  // because they cannot return PENDING.
+
+  // ZK sync data is not accepted with checkpoint witness keys for now. The witnesses
+  // sign the headerChain checkpoint header (EIP-191 over its hash_tree_root, every
+  // configured key required), and the headerChain links it to the attested header via
+  // parent roots -- but the payload has no Merkle branch from a signed header's stateRoot
+  // to `pubkeys`, so the committee would be bound by the Groth16 proof alone. Missing
+  // signatures with configured keys were rejected as a configuration mismatch before.
+  // Re-enable once the witness-signed header comes with a committee branch (e.g. the
+  // attested header's nextSyncCommitteeBranch + aggregatePubkey); hosts with witness
+  // keys sync with light client updates meanwhile.
+  if (ctx->witness_keys.len > 0)
+    RETURN_VERIFY_ERROR_STATUS(ctx, "ZK sync data cannot be anchored by checkpoint_witness_keys: witness signatures do not bind the sync committee");
+  {
 #ifdef USE_CHECKPOINTZ
     // Groth16 on BN254 is not a second factor, so the anchor runs for every ZK sync,
     // not only when `wsp_exceeded(spec, cached_highest_period(ctx->chain_id), period)`.
-    // Restore that gate once sync proofs are SP1 compressed proofs. Witness signatures
-    // above stay the anchor for that path; this branch has none.
+    // Restore that gate once sync proofs are SP1 compressed proofs. ZK sync with witness
+    // keys is rejected above, so checkpointz is the only anchor of this path.
     {
       ssz_ob_t checkpoint = ssz_get(&ctx->sync_data, "checkpoint");
 
@@ -462,27 +443,24 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
         TRY_ASYNC(c4_verify_checkpoint_proof(ctx, checkpoint, zk_pubkeys_root, period));
       }
       else {
-        // Legacy headerChain / signature / historic variants: anchor only
-        // the checkpoint header itself against checkpointz (no committee cross-check).
-        // Anchor against the checkpoint header (epoch boundary by construction in
-        // `period_store_zk_ssz.c`), NOT the attested header (typically mid-epoch);
-        // checkpointz only serves epoch-boundary blocks. `historic` carries the
-        // same `header` field as `headerChain`, so both share the anchor logic.
-        bool      have_header_field = checkpoint.def && (strcmp(checkpoint.def->name, ETH_SSZ_NAME_HEADER_CHAIN) == 0 ||
-                                                    strcmp(checkpoint.def->name, ETH_SSZ_NAME_HISTORIC) == 0);
-        ssz_ob_t  anchor_header     = have_header_field
-                                          ? ssz_get(&checkpoint, "header")
-                                          : header; // signature has no embedded anchor header; falls back to attested
-        uint64_t  anchor_slot       = ssz_get_uint64(&anchor_header, "slot");
-        bytes32_t anchor_root       = {0};
-        ssz_hash_tree_root(anchor_header, anchor_root);
-        c4_status_t wsp_status = c4_verify_checkpointz_root(ctx, anchor_slot, anchor_root);
-        if (wsp_status == C4_PENDING) return C4_PENDING;
-        if (wsp_status == C4_ERROR) RETURN_VERIFY_ERROR_STATUS(ctx, "Weak subjectivity check failed for ZK sync data");
+        // Legacy headerChain / signature / historic variants are rejected. They anchored
+        // only the checkpoint header itself against checkpointz (no committee cross-check):
+        // the checkpoint header (epoch boundary by construction in `period_store_zk_ssz.c`),
+        // NOT the attested header (typically mid-epoch), because checkpointz only serves
+        // epoch-boundary blocks; `historic` carries the same `header` field as
+        // `headerChain`, and `signature` has no embedded anchor header and fell back to the
+        // attested header. A real header does not bind `pubkeys`: only the Groth16 proof
+        // did, so a prover could downgrade to one of these variants and pair a canonical
+        // header with a committee from a forged proof. Provers send `CheckpointProof` to
+        // clients from version 1.1.28 on whenever no witness keys are configured.
+        RETURN_VERIFY_ERROR_STATUS(ctx, "ZK sync data requires a CheckpointProof anchor binding the sync committee");
       }
     }
 #else
-    log_warn("ZK sync data requires a checkpointz anchor but USE_CHECKPOINTZ is disabled -- anchor cannot be verified");
+    // Without checkpointz and without witness keys nothing but the Groth16 proof would vouch
+    // for `pubkeys`, so ZK sync data is rejected instead of only logging a warning.
+    // Hosts in such builds keep syncing with light client updates (zk_proof disabled).
+    RETURN_VERIFY_ERROR_STATUS(ctx, "ZK sync data requires a checkpointz anchor or checkpoint witness keys, but USE_CHECKPOINTZ is disabled");
 #endif
   }
 
@@ -579,8 +557,11 @@ void c4_eth_unknown_lcu_fork_error(c4_state_t* state, const uint8_t digest[4]) {
  * @return true if all updates were processed successfully, false otherwise
  */
 INTERNAL bool c4_process_light_client_updates(verify_ctx_t* ctx, bytes_t light_client_updates, bool (*process_update)(verify_ctx_t*, ssz_ob_t*)) {
-  uint64_t length  = 0;
-  bool     success = true;
+  uint64_t            length      = 0;
+  bool                success     = true;
+  const chain_spec_t* spec        = c4_eth_get_chain_spec(ctx->chain_id);
+  uint32_t            last_period = 0;
+  bool                has_last    = false;
 
   // Per-update ssz_is_valid only. The enclosing list request stays
   // unvalidated until a list-level check exists.
@@ -615,6 +596,13 @@ INTERNAL bool c4_process_light_client_updates(verify_ctx_t* ctx, bytes_t light_c
     if (!ssz_is_valid(light_client_update_ob, true, &ctx->state)) {
       success = false;
       c4_state_add_error(&ctx->state, "Invalid SSZ structure in light client update");
+      break;
+    }
+
+    // The verifier-driven WSP cross-check reads the first LCU of the bootstrap period;
+    // a later duplicate of that period must not reach the apply callback.
+    if (!check_lcu_sequence(ctx, &light_client_update_ob, spec, &last_period, &has_last)) {
+      success = false;
       break;
     }
 
