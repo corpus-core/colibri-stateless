@@ -262,18 +262,10 @@ static void append_proxy_fields(buffer_t* payload, c4_rpc_ctx_t* ctx) {
 static bool promote_prover_request_to_get(data_request_t* req, c4_rpc_ctx_t* ctx) {
   if (ctx->prover_mode == C4_PROVER_MODE_PROXY) return false;
 
-  // json_parse mutates its input, so copy the payload into a NUL-terminated scratch buffer.
-  char* scratch = safe_malloc(req->payload.len + 1);
-  memcpy(scratch, req->payload.data, req->payload.len);
-  scratch[req->payload.len] = '\0';
-
-  json_t root    = json_parse(scratch);
+  json_t root    = json_parse_bytes(req->payload);
   json_t jmethod = json_get(root, "method");
   json_t jparams = json_get(root, "params");
-  if (jmethod.type != JSON_TYPE_STRING || jparams.type != JSON_TYPE_ARRAY) {
-    safe_free(scratch);
-    return false;
-  }
+  if (jmethod.type != JSON_TYPE_STRING || jparams.type != JSON_TYPE_ARRAY) return false;
 
   char*    method_str = bprintf(NULL, "%j", jmethod);
   char*    url        = NULL;
@@ -286,7 +278,6 @@ static bool promote_prover_request_to_get(data_request_t* req, c4_rpc_ctx_t* ctx
       ctx->client_state, ctx->witness_keys,
       &url, &ttl);
   safe_free(method_str);
-  safe_free(scratch);
 
   if (!ok || !url) return false;
 
@@ -775,13 +766,9 @@ static c4_status_t rpc_handle_unproofable(c4_rpc_ctx_t* ctx) {
   }
 
   if (ctx->rpc_state.requests->response.data) {
-    // make it null terminated
     bytes_t resp = ctx->rpc_state.requests->response;
-    char*   tmp  = safe_malloc(resp.len + 1);
-    memcpy(tmp, resp.data, resp.len);
-    tmp[resp.len] = '\0';
 
-    json_t rpc_json  = json_parse(tmp);
+    json_t rpc_json  = json_parse_bytes(resp);
     json_t rpc_error = json_get(rpc_json, "error");
 
     if (rpc_error.type != JSON_TYPE_NOT_FOUND) {
@@ -789,7 +776,6 @@ static c4_status_t rpc_handle_unproofable(c4_rpc_ctx_t* ctx) {
       ctx->error = (msg.type == JSON_TYPE_STRING)
                        ? bprintf(NULL, "%j", msg)
                        : bprintf(NULL, "RPC error");
-      safe_free(tmp);
       ctx->phase = RPC_PHASE_DONE;
       return C4_ERROR;
     }
@@ -799,11 +785,9 @@ static c4_status_t rpc_handle_unproofable(c4_rpc_ctx_t* ctx) {
       ctx->phase         = RPC_PHASE_DONE;
       ctx->verifier.data = (ssz_ob_t) {.def = &ssz_json_def, .bytes = bytes_dup(bytes((uint8_t*) rpc_result.start, rpc_result.len))};
       ctx->verifier.flags |= VERIFY_FLAG_FREE_DATA;
-      safe_free(tmp);
       return C4_SUCCESS;
     }
     else {
-      safe_free(tmp);
       ctx->error = bprintf(NULL, "RPC result is not found");
       ctx->phase = RPC_PHASE_DONE;
       return C4_ERROR;
@@ -829,13 +813,8 @@ static prover_ctx_t* create_prover_from_request(c4_rpc_ctx_t* rpc_ctx, data_requ
     req->error = strdup("Empty or oversized prover request payload");
     return NULL;
   }
-  char* tmp = safe_malloc(req->payload.len + 1);
-  memcpy(tmp, req->payload.data, req->payload.len);
-  tmp[req->payload.len] = '\0';
-
-  json_t root = json_parse(tmp);
+  json_t root = json_parse_bytes(req->payload);
   if (root.type != JSON_TYPE_OBJECT) {
-    safe_free(tmp);
     req->error = strdup("Invalid prover request payload");
     return NULL;
   }
@@ -843,14 +822,12 @@ static prover_ctx_t* create_prover_from_request(c4_rpc_ctx_t* rpc_ctx, data_requ
   json_t params = json_get(root, "params");
 
   if (method.type != JSON_TYPE_STRING || params.type == JSON_TYPE_NOT_FOUND) {
-    safe_free(tmp);
     req->error = strdup("Invalid prover request payload");
     return NULL;
   }
 
   char* method_str = bprintf(NULL, "%j", method);
   char* params_str = bprintf(NULL, "%j", params);
-  safe_free(tmp);
 
   // A verifier may ask for a proof of another chain than the one of the request (the
   // request names it in `chain_id`); without one the proof is for the chain of the request.
@@ -890,18 +867,14 @@ bool c4_is_remote_delegated_prover_method(const char* method) {
 static bool is_remote_delegated_method(data_request_t* req) {
   if (req->method != C4_DATA_METHOD_POST) return req->method == C4_DATA_METHOD_GET;
   if (!req->payload.data || !req->payload.len || req->payload.len > (UINT32_MAX - 1)) return false;
-  char* tmp = safe_malloc(req->payload.len + 1);
-  memcpy(tmp, req->payload.data, req->payload.len);
-  tmp[req->payload.len] = '\0';
-  json_t root           = json_parse(tmp);
-  json_t method         = json_get(root, "method");
-  bool   remote         = false;
+  json_t root   = json_parse_bytes(req->payload);
+  json_t method = json_get(root, "method");
+  bool   remote = false;
   if (method.type == JSON_TYPE_STRING) {
     char* m = bprintf(NULL, "%j", method);
     remote  = c4_is_remote_delegated_prover_method(m);
     safe_free(m);
   }
-  safe_free(tmp);
   return remote;
 }
 

@@ -85,11 +85,34 @@ typedef enum json_next_t {
 } json_next_t;
 
 /**
- * Parse a JSON string into a json_t structure.
+ * Parse a NUL-terminated JSON string into a json_t structure.
+ *
+ * The scan stops at the terminating `'\0'`. Length-delimited input that may
+ * not have a NUL past the last byte is parsed with `json_parse_bytes`.
+ *
  * @param data JSON string to parse (must not be NULL)
  * @return parsed JSON object or JSON_TYPE_INVALID on error
  */
 json_t json_parse(const char* data) NONNULL;
+
+/**
+ * Parse one JSON value inside a length-delimited buffer.
+ *
+ * The scanner reads only `src.data[0 .. src.len)`. A token that ends on the
+ * last byte is valid. A token that still needs another byte yields
+ * `JSON_TYPE_INVALID` with `start` set to `src.data`. The returned `len` is
+ * the token length and is never greater than `src.len`. Walks of that value
+ * use this `len` as their readable span.
+ *
+ * ```c
+ * json_t root = json_parse_bytes(response);
+ * json_t data = json_get(root, "data");
+ * ```
+ *
+ * @param src bytes holding the JSON value; `data == NULL` or `len == 0` is invalid
+ * @return parsed JSON value, or `JSON_TYPE_INVALID` when the value is missing or truncated
+ */
+json_t json_parse_bytes(bytes_t src);
 
 /**
  * Get a property value from a JSON object by name.
@@ -116,12 +139,19 @@ size_t json_len(json_t parent);
 
 /**
  * Iterator function for JSON objects and arrays (internal use).
- * @param value current JSON value
+ *
+ * The readable range is `[container.start, container.start + container.len)`.
+ * `JSON_NEXT_FIRST` starts at the first element of `container` and ignores `prev`.
+ * Later steps continue after `prev` (the previous element) and still stop at the
+ * end of `container`.
+ *
+ * @param container object or array being iterated; its `len` is the readable span
+ * @param prev previous element; ignored for `JSON_NEXT_FIRST`
  * @param property_name output parameter for property names (can be NULL)
  * @param type iteration type
- * @return next JSON value or JSON_TYPE_NOT_FOUND when done
+ * @return next JSON value, `JSON_TYPE_NOT_FOUND` when done, or `JSON_TYPE_INVALID` when the span ends before a token does
  */
-json_t json_next_value(json_t value, bytes_t* property_name, json_next_t type);
+json_t json_next_value(json_t container, json_t prev, bytes_t* property_name, json_next_t type);
 
 /**
  * Convert JSON value to string. For JSON strings, removes quotes.
@@ -338,20 +368,22 @@ const char* json_validate_cached(json_t value, const char* def, const char* erro
  * @param value variable name for current property value
  * @param property_name variable name for current property name (bytes_t)
  */
-#define json_for_each_property(parent, value, property_name)                    \
-  for (json_t value = json_next_value(parent, &property_name, JSON_NEXT_FIRST); \
-       value.type != JSON_TYPE_NOT_FOUND && value.type != JSON_TYPE_INVALID;    \
-       value = json_next_value(value, &property_name, JSON_NEXT_PROPERTY))
+#define json_for_each_property(parent, value, property_name)                                                          \
+  for (json_t json_container_ = (parent),                                                                             \
+              value           = json_next_value(json_container_, json_container_, &(property_name), JSON_NEXT_FIRST); \
+       value.type != JSON_TYPE_NOT_FOUND && value.type != JSON_TYPE_INVALID;                                         \
+       value = json_next_value(json_container_, value, &(property_name), JSON_NEXT_PROPERTY))
 
 /**
  * Iterate over values in a JSON array.
  * @param parent JSON array to iterate
  * @param value variable name for current array element
  */
-#define json_for_each_value(parent, value)                                   \
-  for (json_t value = json_next_value(parent, NULL, JSON_NEXT_FIRST);        \
-       value.type != JSON_TYPE_NOT_FOUND && value.type != JSON_TYPE_INVALID; \
-       value = json_next_value(value, NULL, JSON_NEXT_VALUE))
+#define json_for_each_value(parent, value)                                                        \
+  for (json_t json_container_ = (parent),                                                         \
+              value           = json_next_value(json_container_, json_container_, NULL, JSON_NEXT_FIRST); \
+       value.type != JSON_TYPE_NOT_FOUND && value.type != JSON_TYPE_INVALID;                     \
+       value = json_next_value(json_container_, value, NULL, JSON_NEXT_VALUE))
 
 #ifdef __cplusplus
 }

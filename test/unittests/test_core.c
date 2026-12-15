@@ -296,6 +296,144 @@ void test_json() {
   buffer_free(&buffer);
 }
 
+void test_json_parse_bytes(void) {
+  char raw[64];
+
+  json_t empty = json_parse_bytes(NULL_BYTES);
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, empty.type);
+  json_t zero = json_parse_bytes(bytes(raw, 0));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, zero.type);
+  TEST_ASSERT_EQUAL_PTR(raw, zero.start);
+
+  memcpy(raw, "123", 3);
+  raw[3] = '9';
+  json_t number = json_parse_bytes(bytes((uint8_t*) raw, 3));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_NUMBER, number.type);
+  TEST_ASSERT_EQUAL_UINT64(3, number.len);
+  TEST_ASSERT_EQUAL_UINT64(123, json_as_uint64(number));
+
+  memcpy(raw, "true", 4);
+  raw[4] = 'X';
+  json_t yes = json_parse_bytes(bytes((uint8_t*) raw, 4));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_BOOLEAN, yes.type);
+  TEST_ASSERT_EQUAL_UINT64(4, yes.len);
+  TEST_ASSERT_TRUE(json_as_bool(yes));
+
+  memcpy(raw, "tru", 3);
+  raw[3] = 'e';
+  json_t trunc_true = json_parse_bytes(bytes((uint8_t*) raw, 3));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, trunc_true.type);
+  TEST_ASSERT_EQUAL_PTR(raw, trunc_true.start);
+
+  memcpy(raw, "fals", 4);
+  raw[4] = 'e';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 4)).type);
+
+  memcpy(raw, "nul", 3);
+  raw[3] = 'l';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 3)).type);
+
+  raw[0] = '{';
+  raw[1] = '}';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 1)).type);
+
+  memcpy(raw, "\"abc", 4);
+  raw[4] = '"';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 4)).type);
+
+  memcpy(raw, "\"\\", 2);
+  raw[2] = 'n';
+  raw[3] = '"';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 2)).type);
+
+  memcpy(raw, "   ", 3);
+  raw[3] = '{';
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_parse_bytes(bytes((uint8_t*) raw, 3)).type);
+
+  const char* object = "{\"a\":1}";
+  size_t      object_len = strlen(object);
+  memcpy(raw, object, object_len);
+  raw[object_len] = '9';
+  json_t root     = json_parse_bytes(bytes((uint8_t*) raw, (uint32_t) object_len));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_OBJECT, root.type);
+  TEST_ASSERT_EQUAL_INT(1, json_as_uint32(json_get(root, "a")));
+
+  const char* flag = "{\"a\":true}";
+  size_t      flag_len = strlen(flag);
+  memcpy(raw, flag, flag_len);
+  raw[flag_len] = 'e';
+  json_t flagged = json_parse_bytes(bytes((uint8_t*) raw, (uint32_t) flag_len));
+  TEST_ASSERT_TRUE(json_as_bool(json_get(flagged, "a")));
+
+  const char* bad_inner = "{\"a\":foo}";
+  size_t      bad_len   = strlen(bad_inner);
+  memcpy(raw, bad_inner, bad_len);
+  raw[bad_len] = 'e';
+  json_t broken = json_parse_bytes(bytes((uint8_t*) raw, (uint32_t) bad_len));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_OBJECT, broken.type);
+  // The value `foo` is shorter than `false` and the missing byte sits past the
+  // object. The iterator reports INVALID; json_get stops before the match and
+  // therefore reports NOT_FOUND.
+  bytes_t bad_name = NULL_BYTES;
+  json_t  bad_val  = json_next_value(broken, broken, &bad_name, JSON_NEXT_FIRST);
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, bad_val.type);
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_NOT_FOUND, json_get(broken, "a").type);
+
+  const char* pair = "{\"a\":1,\"b\":2}";
+  size_t      pair_len = strlen(pair);
+  memcpy(raw, pair, pair_len);
+  raw[pair_len] = '}';
+  json_t both   = json_parse_bytes(bytes((uint8_t*) raw, (uint32_t) pair_len));
+  int    seen   = 0;
+  bytes_t name  = NULL_BYTES;
+  json_for_each_property(both, value, name) {
+    seen++;
+    if (name.len == 1 && name.data[0] == 'a') TEST_ASSERT_EQUAL_INT(1, json_as_uint32(value));
+    if (name.len == 1 && name.data[0] == 'b') TEST_ASSERT_EQUAL_INT(2, json_as_uint32(value));
+  }
+  TEST_ASSERT_EQUAL_INT(2, seen);
+
+  // The container length is the only delimiter. The bytes past `len` would
+  // extend the number or close the container, and the comma path would pull
+  // in another element. Exhausting the span is INVALID, not a clean end.
+  memcpy(raw, "{\"a\": 12", 8);
+  raw[8]  = '9';
+  raw[9]  = '}';
+  raw[10] = '\0';
+  json_t  cap_obj   = {.type = JSON_TYPE_OBJECT, .start = raw, .len = 8};
+  int     cap_props = 0;
+  bytes_t cap_name  = NULL_BYTES;
+  json_t  cap_value = {0};
+  json_for_each_property(cap_obj, value, cap_name) {
+    cap_props++;
+    cap_value = value;
+    TEST_ASSERT_EQUAL_UINT32(1, cap_name.len);
+    TEST_ASSERT_EQUAL_INT('a', cap_name.data[0]);
+  }
+  TEST_ASSERT_EQUAL_INT(1, cap_props);
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_NUMBER, cap_value.type);
+  TEST_ASSERT_EQUAL_UINT64(2, cap_value.len);
+  TEST_ASSERT_EQUAL_INT(12, json_as_uint32(cap_value));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_next_value(cap_obj, cap_value, &cap_name, JSON_NEXT_PROPERTY).type);
+
+  memcpy(raw, "[1,", 3);
+  raw[3] = '2';
+  raw[4] = ']';
+  raw[5] = '\0';
+  json_t cap_arr   = {.type = JSON_TYPE_ARRAY, .start = raw, .len = 3};
+  int    cap_elems = 0;
+  json_t cap_elem  = {0};
+  json_for_each_value(cap_arr, value) {
+    cap_elems++;
+    cap_elem = value;
+  }
+  TEST_ASSERT_EQUAL_INT(1, cap_elems);
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_NUMBER, cap_elem.type);
+  TEST_ASSERT_EQUAL_UINT64(1, cap_elem.len);
+  TEST_ASSERT_EQUAL_INT(1, json_as_uint32(cap_elem));
+  TEST_ASSERT_EQUAL_INT(JSON_TYPE_INVALID, json_next_value(cap_arr, cap_elem, NULL, JSON_NEXT_VALUE).type);
+}
+
 void test_json_validate_or() {
   const char* err = json_validate(json_parse("\"0x1\""), "address|hexuint", "");
   TEST_ASSERT_NULL_MESSAGE(err, err);
@@ -1109,6 +1247,7 @@ void test_edge_cases() {
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_json);
+  RUN_TEST(test_json_parse_bytes);
   RUN_TEST(test_json_validate_block);
   RUN_TEST(test_json_validate_or);
   RUN_TEST(test_json_validate_or_in_object);

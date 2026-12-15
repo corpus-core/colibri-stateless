@@ -48,6 +48,7 @@ typedef struct {
   uint64_t  periods[MAX_BACKFILL_PERIODS];
   int       num_periods;
   json_t    payload;
+  uint8_t*  payload_buf; ///< owned copy of the request body; `payload` points into it
 } checkpoints_ctx_t;
 
 static bool append_signable_period(uint64_t period, uint64_t* periods, file_data_t* files, int* num) {
@@ -180,8 +181,9 @@ static void add_missing_checkpoints_cb(void* user_data, file_data_t* files, int 
     write_files[num_write_files++].path = bprintf(NULL, "%s/%l/sig_%x", eth_config.period_store, ctx->periods[i], bytes(hash + 12, 20));
   }
 
-  safe_free((void*) ctx->payload.start);
-  ctx->payload = (json_t) {0};
+  safe_free(ctx->payload_buf);
+  ctx->payload_buf = NULL;
+  ctx->payload     = (json_t) {0};
 
   if (num_write_files == 0) {
     c4_write_error_response(ctx->client, 400, "No signatures to add");
@@ -201,21 +203,23 @@ static void add_missing_checkpoints(client_t* client) {
   if (!eth_config.period_store) THROW("Period store not configured");
   if (!c4_ps_period_index_get_contiguous_from(0, &first_period, &last_period)) THROW("Failed to get contiguous periods");
 
-  char* payload_json = safe_malloc(client->request.payload_len + 1);
-  memcpy(payload_json, client->request.payload, client->request.payload_len);
-  payload_json[client->request.payload_len] = 0;
-  checkpoints_ctx_t* ctx                    = safe_calloc(1, sizeof(checkpoints_ctx_t));
-  ctx->client                               = client;
-  ctx->payload                              = json_parse((const char*) payload_json);
-  ctx->num_periods                          = 0;
-  // Ownership of `payload_json` is transferred to `ctx->payload.start` and will be freed
-  // once we no longer need the JSON (see add_missing_checkpoints_cb / error paths below).
-  payload_json = NULL;
+  if (!client->request.payload || client->request.payload_len == 0 || client->request.payload_len > UINT32_MAX) {
+    c4_http_respond(client, 400, "application/json", bytes("{\"error\":\"Invalid payload\"}", 22));
+    return;
+  }
+  // The request buffer does not outlive this async walk, so the body is copied.
+  // `json_parse_bytes` reads only `payload_len` bytes; the copy needs no trailing NUL.
+  uint8_t* payload_buf = safe_malloc(client->request.payload_len);
+  memcpy(payload_buf, client->request.payload, client->request.payload_len);
+  checkpoints_ctx_t* ctx = safe_calloc(1, sizeof(checkpoints_ctx_t));
+  ctx->client            = client;
+  ctx->payload_buf       = payload_buf;
+  ctx->payload           = json_parse_bytes(bytes(payload_buf, (uint32_t) client->request.payload_len));
+  ctx->num_periods       = 0;
 
   if (ctx->payload.type != JSON_TYPE_ARRAY || json_len(ctx->payload) > MAX_BACKFILL_PERIODS) {
     c4_http_respond(client, 400, "application/json", bytes("{\"error\":\"Invalid payload\"}", 22));
-    safe_free((void*) ctx->payload.start);
-    ctx->payload = (json_t) {0};
+    safe_free(ctx->payload_buf);
     safe_free(ctx);
     return;
   }
@@ -228,8 +232,9 @@ static void add_missing_checkpoints(client_t* client) {
 
   if (ctx->num_periods == 0) {
     c4_write_error_response(client, 400, "No signatures to add");
-    safe_free((void*) ctx->payload.start);
-    ctx->payload = (json_t) {0};
+    safe_free(ctx->payload_buf);
+    ctx->payload_buf = NULL;
+    ctx->payload     = (json_t) {0};
     safe_free(ctx);
     return;
   }
