@@ -155,7 +155,7 @@ void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_min_latest_block_ts(void* ctx, uint64_
 // The proof comes from outside (a prover), so it is checked before the JSON
 // encoder walks it: see `c4i_decode_proof`, which `c4_decode_proof` is too.
 char* EMSCRIPTEN_KEEPALIVE c4w_decode_proof(uint8_t* data, size_t len) {
-  if ((uint64_t) len > UINT32_MAX) return NULL;
+  if ((uint64_t) len > UINT32_MAX) return bprintf(NULL, "{\"error\": \"Invalid proof: longer than 4 GiB\"}");
   return c4i_decode_proof(bytes(data, (uint32_t) len));
 }
 

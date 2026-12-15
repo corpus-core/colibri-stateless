@@ -29,6 +29,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 extern "C" {
@@ -123,6 +124,15 @@ bytes_t python_to_bytes_t(py::bytes data) {
   result.data = reinterpret_cast<uint8_t*>(buffer);
   result.len  = static_cast<uint32_t>(size);
   return result;
+}
+
+// Returns the JSON status of `c4_decode_proof`: {"result": <proof>} or {"error": "<message>"}.
+std::string decode_proof_wrapper(py::bytes proof) {
+  char* result = c4_decode_proof(python_to_bytes_t(proof));
+  if (!result) throw std::runtime_error("c4_decode_proof returned NULL");
+  std::string status(result);
+  free(result);
+  return status;
 }
 
 // Wrapper functions with proper memory management
@@ -312,6 +322,11 @@ PYBIND11_MODULE(_native, m) {
   m.def("get_method_support", &get_method_support_wrapper,
         "Check method support type",
         py::arg("chain_id"), py::arg("method"), py::arg("params") = "", py::arg("flags") = 0);
+
+  m.def("decode_proof", &decode_proof_wrapper,
+        "Decode a proof into JSON without verifying it, once it is checked as an SSZ object. "
+        "Returns the JSON status {\"result\": <proof>} or {\"error\": \"<message>\"}.",
+        py::arg("proof"));
 
   m.def("get_l1_chain_id_for_l2", &c4_get_l1_chain_id_for_l2,
         "L1 chain id that settles the given chain: Ethereum mainnet for an EEZ L2 such as RollupX, the chain itself otherwise.",

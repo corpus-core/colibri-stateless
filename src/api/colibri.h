@@ -1169,11 +1169,20 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
  * proof is checked as an SSZ object of that type (`ssz_is_valid`, recursively) before it is
  * encoded. The WASM binding's `c4w_decode_proof` is this function.
  *
+ * The answer is a JSON status object, like the `*_execute_json_status` functions return:
+ *
+ * - `{"result": <proof>}`: the decoded proof, a JSON object with the `C4Request` fields
+ *   (`version`, `data`, `proof`, `sync_data`);
+ * - `{"error": "<message>"}`: the proof was rejected, either because its header names no
+ *   known proof type (`Unknown proof format: ...`) or because the bytes are not a valid SSZ
+ *   object of that type (`Invalid proof: ...`, with the message of `ssz_is_valid`).
+ *
+ * The bindings parse it and return the proof or raise an error with the message.
+ *
  * **Memory Management**: The returned string must be freed by the caller using `free()`.
  *
  * @param proof the proof bytes
- * @return the proof as a JSON string, or NULL if its header names no known type or it is
- *         not a valid object of that type
+ * @return the JSON status string, never NULL (formerly NULL when the proof was rejected)
  */
 char* c4_decode_proof(bytes_t proof);
 

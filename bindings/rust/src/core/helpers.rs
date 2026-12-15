@@ -1,7 +1,7 @@
 //! Free-standing helpers around the C API that don't need a context.
 
 use crate::ffi;
-use crate::types::{ColibriError, MethodType};
+use crate::types::{ColibriError, MethodType, ProofError};
 use std::ffi::CString;
 use std::ptr;
 
@@ -42,17 +42,27 @@ pub fn get_current_version_number() -> u32 {
     unsafe { ffi::c4_get_current_version_number() }
 }
 
-/// Decode a proof (an SSZ `C4Request`) into its JSON text without
-/// verifying it (`c4_decode_proof`). `None` when the proof's header names
-/// no known type or the bytes are not a valid object of that type.
-pub fn decode_proof(proof: &[u8]) -> Option<String> {
+/// Decode a proof (an SSZ `C4Request`) into JSON without verifying it
+/// (`c4_decode_proof`). The bytes are checked as an SSZ object of the type
+/// the proof's header names before they are decoded.
+///
+/// Returns the decoded proof, a JSON object with the `C4Request` fields
+/// (`version`, `data`, `proof`, `sync_data`).
+///
+/// # Errors
+///
+/// [`ProofError::InvalidData`](crate::ProofError::InvalidData) with the C
+/// core's reason when the header names no known proof type
+/// (`Unknown proof format: ...`) or the bytes are not a valid object of that
+/// type (`Invalid proof: ...`, the message of `ssz_is_valid`).
+pub fn decode_proof(proof: &[u8]) -> Result<serde_json::Value, ColibriError> {
     // `bytes_t` holds a 32-bit length.
     if u32::try_from(proof.len()).is_err() {
-        return None;
+        return Err(ProofError::InvalidData("Invalid proof: longer than 4 GiB".into()).into());
     }
     let ptr = unsafe { ffi::c4_decode_proof(slice_as_bytes(proof)) };
     if ptr.is_null() {
-        return None;
+        return Err(ColibriError::NullPointer);
     }
     // SAFETY: a non-NULL result is a NUL-terminated string the C core
     // allocated with `malloc` and hands over to the caller.
@@ -60,7 +70,15 @@ pub fn decode_proof(proof: &[u8]) -> Option<String> {
         .to_string_lossy()
         .into_owned();
     unsafe { libc::free(ptr as *mut libc::c_void) };
-    Some(text)
+    // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+    let mut status: serde_json::Value = serde_json::from_str(&text)?;
+    if let Some(error) = status.get("error").and_then(|e| e.as_str()) {
+        return Err(ProofError::InvalidData(error.to_string()).into());
+    }
+    match status.get_mut("result") {
+        Some(result) => Ok(result.take()),
+        None => Err(ProofError::InvalidData(format!("unexpected decoder answer: {text}")).into()),
+    }
 }
 
 // ---------------------------------------------------------------------

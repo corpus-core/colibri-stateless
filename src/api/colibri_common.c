@@ -1208,10 +1208,18 @@ char* c4_rpc_build_json_status(c4_rpc_ctx_t* ctx, bool req_ptr_as_string) {
 
 char* c4i_decode_proof(bytes_t proof) {
   const ssz_def_t* def = c4_get_req_type_from_req(proof);
-  if (!def) return NULL;
+  if (!def)
+    return bprintf(NULL, "{\"error\": \"Unknown proof format: no proof type for chain type %d\"}",
+                   (int) c4_get_chain_type_from_req(proof));
   ssz_ob_t request = {.def = def, .bytes = proof};
   // Checked as the verifier checks a proof before it reads one (`c4_verify_init`): the
   // JSON encoder trusts the offsets and lengths it walks.
-  if (!ssz_is_valid(request, true, NULL)) return NULL;
-  return bprintf(NULL, "%Z", request);
+  c4_state_t state = {0};
+  if (!ssz_is_valid(request, true, &state)) {
+    char* status = bprintf(NULL, "{\"error\": \"Invalid proof: %S\"}",
+                           state.error ? state.error : "not a valid SSZ object of its type");
+    c4_state_free(&state);
+    return status;
+  }
+  return bprintf(NULL, "{\"result\": %Z}", request);
 }
