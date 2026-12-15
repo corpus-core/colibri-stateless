@@ -1,8 +1,10 @@
-: Limits
+: Ethereum
+
+:: Limits
 
 Hard bounds that make Colibri reject a request, a proof, or an SSZ object. Beacon-spec list capacities (`MAX_ATTESTATIONS`, `MAX_BLOBS_PER_BLOCK`, and the rest in `beacon_denep.c`, `beacon_electra.c`, `beacon_gloas.c`) follow the consensus types. `ssz_is_valid` enforces a `List` capacity only when the element type has a fixed size.
 
-:: Enforcement
+## Enforcement
 
 `ssz_is_valid` (`src/util/ssz.c`) is the check behind `Invalid length for list`.
 
@@ -13,7 +15,7 @@ Hard bounds that make Colibri reject a request, a proof, or an SSZ object. Beaco
 | `ProgressiveList[T]` | either | unbounded element count (EIP-7916) |
 | `ByteList[N]` (`SSZ_BYTES`) | `uint8` (fixed) | at most `N` bytes. This is the check that produces `Invalid length for list` |
 
-:: Encoding bounds
+## Encoding bounds
 
 Defined in `src/util/ssz.h` and `src/util/ssz.c`. Values are bytes unless noted.
 
@@ -30,7 +32,7 @@ Defined in `src/util/ssz.h` and `src/util/ssz.c`. Values are bytes unless noted.
 
 A trie leaf holds the raw value, so the byte-list limit of that field is the maximum size of one transaction or receipt inside the proof. Contract code in a call proof is a separate 4 MiB byte list (`4194304`), above the EIP-170 code size.
 
-:: Ethereum proof limits
+## Ethereum proof limits
 
 ### Filter blooms
 
@@ -70,7 +72,7 @@ A trie leaf holds the raw value, so the byte-list limit of that field is the max
 | `CL_STATE_PROOF_MAX_DESCRIPTOR` / `MAX_DESCRIPTOR_BYTES` | 2048 | compact multiproof descriptor |
 | `MAX_COMPACT_DESCRIPTOR_GINDICES` | 2048 | gindices in one descriptor computation |
 
-:: Server and other chains
+## Server and other chains
 
 The tables below are the limits that reject a request or a proof. In-process cache sizes, curl pools, metrics cardinality, and trace batches stay in the server source.
 

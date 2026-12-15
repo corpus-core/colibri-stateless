@@ -22,6 +22,7 @@ const doc_files = [
     "chains/eth/pap.md",
     "chains/eth/tsa.md",
     "chains/eth/benchmark.md",
+    "limits.md",
     "chains/eth/server/PERIOD_STORE.md",
 
     // adding a new chain (CMake helpers, runtime hooks, EXTRA_CHAIN)
@@ -57,7 +58,6 @@ const doc_files = [
     "prover/prover.h",
     "util/bytes.h",
     "util/ssz.h",
-    "limits.md",
     "util/crypto.h",
     "util/state.h",
     "api/colibri.h",
