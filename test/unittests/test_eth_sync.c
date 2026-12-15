@@ -24,6 +24,8 @@
 // datei: test_addiere.c
 #include "bytes.h"
 #include "c4_assert.h"
+#include "chain_spec.h"
+#include "crypto.h"
 #include "eth_prover.h"
 #include "historic_proof.h"
 #include "prover.h"
@@ -225,11 +227,66 @@ void test_zk_sync_allowed_when_period_already_known(void) {
   safe_free(sync.bytes.data);
 }
 
+// Builds a ZK sync section whose attested header sits in `period - 1`, so the stored
+// period is `period`. `checkpoint_variant` selects the `checkpoint` union member; the
+// CheckpointProof member (3) gets a Merkle branch that binds the section's `pubkeys`
+// to the anchor header's stateRoot, so verification reaches the checkpointz request.
+static ssz_ob_t build_zk_sync_with_checkpoint(uint32_t period, uint32_t checkpoint_variant) {
+  ssz_ob_t zero        = build_zero_zk_sync(((uint64_t) (period - 1)) << 13);
+  ssz_ob_t pubkeys     = ssz_get(&zero, "pubkeys");
+  ssz_ob_t attested    = ssz_get(&zero, "header");
+  bytes_t  vk_hash     = ssz_get(&zero, "vk_hash").bytes;
+  bytes_t  proof       = ssz_get(&zero, "proof").bytes;
+  bytes_t  signatures  = ssz_get(&zero, "signatures").bytes;
+  uint64_t anchor_slot = ((uint64_t) period) << 13;
+
+  ssz_builder_t    b      = ssz_builder_for_type(ETH_SSZ_VERIFY_ZK_SYNCDATA);
+  const ssz_def_t* cp_def = ssz_get_def(b.def, "checkpoint")->def.container.elements + checkpoint_variant;
+  ssz_builder_t    cp     = ssz_builder_for_def(cp_def);
+  if (checkpoint_variant == 3) {
+    // sync_committee_root = sha256(pubkeys_root || hash_tree_root(zero aggregate_pubkey))
+    bytes32_t pubkeys_root = {0}, aggregate_root = {0}, committee_root = {0}, state_root = {0};
+    uint8_t   zero_chunk[32] = {0};
+    ssz_hash_tree_root(pubkeys, pubkeys_root);
+    sha256_merkle(bytes(zero_chunk, 32), bytes(zero_chunk, 32), aggregate_root);
+    sha256_merkle(bytes(pubkeys_root, 32), bytes(aggregate_root, 32), committee_root);
+    gindex_t gindex = c4_current_sync_committee_gindex(C4_CHAIN_MAINNET, anchor_slot);
+    TEST_ASSERT_NOT_EQUAL_UINT64(0, gindex);
+    uint32_t depth = 0;
+    for (gindex_t g = gindex; g > 1; g >>= 1) depth++;
+    uint8_t branch[32 * 16] = {0};
+    ssz_verify_single_merkle_proof(bytes(branch, 32 * depth), committee_root, gindex, state_root);
+
+    uint8_t header[112] = {0};
+    uint64_to_le(header, anchor_slot);
+    memcpy(header + 48, state_root, 32); // slot(8) + proposerIndex(8) + parentRoot(32)
+    uint8_t aggregate[48] = {0};
+    ssz_add_bytes(&cp, "header", bytes(header, sizeof(header)));
+    ssz_add_bytes(&cp, "aggregate_pubkey", bytes(aggregate, sizeof(aggregate)));
+    ssz_add_bytes(&cp, "proof", bytes(branch, 32 * depth));
+  }
+  else {
+    const ssz_def_t* elements = ssz_container_elements(cp_def);
+    for (uint32_t i = 0; i < ssz_container_len(cp_def); i++) ssz_add_bytes(&cp, elements[i].name, NULL_BYTES);
+  }
+
+  ssz_add_bytes(&b, "vk_hash", vk_hash);
+  ssz_add_bytes(&b, "proof", proof);
+  ssz_add_bytes(&b, "header", attested.bytes);
+  ssz_add_bytes(&b, "pubkeys", pubkeys.bytes);
+  ssz_add_builders(&b, "checkpoint", cp);
+  ssz_add_bytes(&b, "signatures", signatures);
+  ssz_ob_t out = ssz_builder_to_bytes(&b);
+  safe_free(zero.bytes.data);
+  return out;
+}
+
 void test_short_zk_requests_checkpointz_anchor(void) {
-  // Stored period is (slot >> 13) + 1 = 2. 512 epochs is inside the mainnet WSP,
-  // so a restored wsp_exceeded gate would skip checkpointz and fail the Groth16 check.
-  uint64_t     slot = (uint64_t) 1 << 13;
-  ssz_ob_t     sync = build_zero_zk_sync(slot);
+  // Stored period is 1700 and period 1699 is cached: one period (256 epochs) is inside the
+  // mainnet WSP, so a restored wsp_exceeded gate would skip checkpointz and fail the
+  // Groth16 check. The CheckpointProof branch is valid, so the anchor request is reached.
+  seed_dummy_sync_period(1699);
+  ssz_ob_t     sync = build_zk_sync_with_checkpoint(1700, 3);
   verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync, .flags = VERIFY_FLAG_ACCEPT_ZK_PROOF};
   c4_status_t  st   = c4_update_from_sync_data(&ctx);
   TEST_ASSERT_EQUAL_INT_MESSAGE(C4_PENDING, st, ctx.state.error ? ctx.state.error : "expected checkpointz anchor");
@@ -239,6 +296,21 @@ void test_short_zk_requests_checkpointz_anchor(void) {
   TEST_ASSERT_TRUE_MESSAGE(found, "short ZK sync did not anchor the header");
   c4_state_free(&ctx.state);
   safe_free(sync.bytes.data);
+}
+
+// A canonical header does not bind `pubkeys`, so the header-only variants must not be
+// accepted as the anchor of a ZK sync (downgrade from CheckpointProof).
+void test_zk_sync_rejects_header_only_checkpoint(void) {
+  for (uint32_t variant = 0; variant < 3; variant++) { // signature, historic, headerChain
+    ssz_ob_t     sync = build_zk_sync_with_checkpoint(1700, variant);
+    verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync, .flags = VERIFY_FLAG_ACCEPT_ZK_PROOF};
+    TEST_ASSERT_EQUAL_INT(C4_ERROR, c4_update_from_sync_data(&ctx));
+    TEST_ASSERT_NOT_NULL(ctx.state.error);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(ctx.state.error, "requires a CheckpointProof"), ctx.state.error);
+    TEST_ASSERT_NULL_MESSAGE(ctx.state.requests, "header-only anchor must be rejected before any request");
+    c4_state_free(&ctx.state);
+    safe_free(sync.bytes.data);
+  }
 }
 
 static ssz_builder_t zero_container(const ssz_def_t* def) {
@@ -269,10 +341,8 @@ static ssz_builder_t light_client_header_with_slot(const ssz_def_t* def, uint64_
   return b;
 }
 
-// One Deneb light-client update whose finalized header sits in `period - 1`, so the
-// pre-scan's target period is `period`. The BLS apply is expected to fail; the test
-// only watches whether the WSP pre-scan issues a block-root request first.
-static ssz_ob_t build_lc_sync_finalized_period(uint32_t period) {
+// One Deneb light-client update whose attested and finalized headers sit in `period - 1`.
+static bytes_t build_deneb_update(uint32_t period) {
   const ssz_def_t* update_def = eth_get_light_client_update(C4_FORK_DENEB);
   const ssz_def_t* header_def = ssz_get_def(update_def, "finalizedHeader");
   uint64_t         slot       = ((uint64_t) (period - 1)) << 13;
@@ -284,23 +354,96 @@ static ssz_ob_t build_lc_sync_finalized_period(uint32_t period) {
   ssz_add_bytes(&update, "finalityBranch", NULL_BYTES);
   ssz_add_builders(&update, "syncAggregate", zero_container(ssz_get_def(update_def, "syncAggregate")));
   ssz_add_uint64(&update, 0);
+  return ssz_builder_to_bytes(&update).bytes;
+}
 
-  ssz_ob_t raw      = ssz_builder_to_bytes(&update);
-  uint8_t* selected = (uint8_t*) safe_malloc(raw.bytes.len + 1);
-  selected[0]       = 0; // Deneb is union index 0
-  memcpy(selected + 1, raw.bytes.data, raw.bytes.len);
-  safe_free(raw.bytes.data);
-
+// LCSyncData with one Deneb update per entry of `periods`, each built as above. The BLS
+// apply is expected to fail; tests only watch what happens before it.
+static ssz_ob_t build_lc_sync_periods(const uint32_t* periods, uint32_t count) {
   const ssz_def_t* lc_def = eth_ssz_verification_type(ETH_SSZ_VERIFY_LC_SYNCDATA);
   ssz_builder_t    list   = ssz_builder_for_def(ssz_get_def(lc_def, "update"));
-  ssz_add_dynamic_list_bytes(&list, 1, bytes(selected, raw.bytes.len + 1));
-  safe_free(selected);
+  for (uint32_t i = 0; i < count; i++) {
+    bytes_t  raw      = build_deneb_update(periods[i]);
+    uint8_t* selected = (uint8_t*) safe_malloc(raw.len + 1);
+    selected[0]       = 0; // Deneb is union index 0
+    memcpy(selected + 1, raw.data, raw.len);
+    safe_free(raw.data);
+    ssz_add_dynamic_list_bytes(&list, count, bytes(selected, raw.len + 1));
+    safe_free(selected);
+  }
 
   uint8_t       none = 0;
   ssz_builder_t lc   = ssz_builder_for_def(lc_def);
   ssz_add_bytes(&lc, "bootstrap", bytes(&none, 1));
   ssz_add_builders(&lc, "update", list);
   return ssz_builder_to_bytes(&lc);
+}
+
+// The finalized header sits in `period - 1`, so the pre-scan's target period is `period`.
+static ssz_ob_t build_lc_sync_finalized_period(uint32_t period) {
+  return build_lc_sync_periods(&period, 1);
+}
+
+static const char* lc_sync_error(const uint32_t* periods, uint32_t count, c4_status_t* status) {
+  static char   message[256];
+  ssz_ob_t      sync = build_lc_sync_periods(periods, count);
+  verify_ctx_t  ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync};
+  *status            = c4_update_from_sync_data(&ctx);
+  snprintf(message, sizeof(message), "%s", ctx.state.error ? ctx.state.error : "");
+  c4_state_free(&ctx.state);
+  safe_free(sync.bytes.data);
+  return message;
+}
+
+void test_lc_sync_rejects_duplicate_or_skipped_periods(void) {
+  seed_dummy_sync_period(1000);
+  c4_status_t    st;
+  const uint32_t duplicate[] = {1001, 1001};
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(lc_sync_error(duplicate, 2, &st), "contiguous"), "duplicate period accepted");
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, st);
+  const uint32_t skipped[] = {1001, 1003};
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(lc_sync_error(skipped, 2, &st), "contiguous"), "skipped period accepted");
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, st);
+  const uint32_t backwards[] = {1002, 1001};
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(lc_sync_error(backwards, 2, &st), "contiguous"), "unordered periods accepted");
+  // A contiguous batch passes the sequence check and fails only later (zero BLS signature).
+  const uint32_t contiguous[] = {1001, 1002};
+  TEST_ASSERT_NULL_MESSAGE(strstr(lc_sync_error(contiguous, 2, &st), "contiguous"), "contiguous batch rejected");
+}
+
+static uint32_t accepted_updates;
+static bool     accept_update(verify_ctx_t* ctx, ssz_ob_t* update) {
+  (void) ctx;
+  (void) update;
+  accepted_updates++;
+  return true;
+}
+
+// Beacon-API list encoding: length (u64, digest + payload) | fork digest | payload.
+static void append_api_update(buffer_t* out, uint32_t period) {
+  bytes_t raw       = build_deneb_update(period);
+  uint8_t prefix[12] = {0};
+  uint64_to_le(prefix, raw.len + 4);
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(C4_CHAIN_MAINNET, C4_FORK_DENEB, prefix + 8));
+  buffer_append(out, bytes(prefix, sizeof(prefix)));
+  buffer_append(out, raw);
+  safe_free(raw.data);
+}
+
+void test_client_updates_stop_at_duplicate_period(void) {
+  buffer_t stream = {0};
+  append_api_update(&stream, 1101);
+  append_api_update(&stream, 1102);
+  append_api_update(&stream, 1102);
+  append_api_update(&stream, 1103);
+  verify_ctx_t ctx = {.chain_id = C4_CHAIN_MAINNET};
+  accepted_updates = 0;
+  TEST_ASSERT_FALSE(c4_process_light_client_updates(&ctx, stream.data, accept_update));
+  TEST_ASSERT_EQUAL_UINT32_MESSAGE(2, accepted_updates, "the duplicate reached the apply callback");
+  TEST_ASSERT_NOT_NULL(ctx.state.error);
+  TEST_ASSERT_NOT_NULL(strstr(ctx.state.error, "contiguous"));
+  c4_state_free(&ctx.state);
+  buffer_free(&stream);
 }
 
 static bool has_block_root_request(const c4_state_t* state) {
@@ -366,6 +509,9 @@ int main(void) {
   RUN_TEST(test_zk_sync_rejected_without_accept_flag);
   RUN_TEST(test_zk_sync_allowed_when_period_already_known);
   RUN_TEST(test_short_zk_requests_checkpointz_anchor);
+  RUN_TEST(test_zk_sync_rejects_header_only_checkpoint);
+  RUN_TEST(test_lc_sync_rejects_duplicate_or_skipped_periods);
+  RUN_TEST(test_client_updates_stop_at_duplicate_period);
   RUN_TEST(test_lc_checkpointz_only_beyond_wsp);
   RUN_TEST(test_prover_zk_only_beyond_wsp);
   return UNITY_END();

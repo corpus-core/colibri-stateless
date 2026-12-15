@@ -161,6 +161,8 @@ bool c4_handle_client_updates(verify_ctx_t* ctx, bytes_t client_updates);
  * Generic iterator for processing light client updates with a callback.
  * Parses the Beacon-API list encoding, validates each payload, and calls
  * process_update for every update.
+ * The attested periods must be contiguous and ascending; the iteration stops with an
+ * error at the first duplicate or skipped period, before calling process_update for it.
  *
  * @param ctx Verification context
  * @param light_client_updates Raw SSZ-encoded updates
