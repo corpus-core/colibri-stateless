@@ -313,6 +313,23 @@ void test_zk_sync_rejects_header_only_checkpoint(void) {
   }
 }
 
+// Witness signatures cover a checkpoint header but no branch to `pubkeys`, so a ZK sync
+// must not be anchored by them, even with a valid CheckpointProof in the payload.
+void test_zk_sync_rejected_with_witness_keys(void) {
+  uint8_t      witness[20] = {1};
+  ssz_ob_t     sync        = build_zk_sync_with_checkpoint(1700, 3);
+  verify_ctx_t ctx         = {.chain_id     = C4_CHAIN_MAINNET,
+                              .sync_data    = sync,
+                              .flags        = VERIFY_FLAG_ACCEPT_ZK_PROOF,
+                              .witness_keys = bytes(witness, sizeof(witness))};
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, c4_update_from_sync_data(&ctx));
+  TEST_ASSERT_NOT_NULL(ctx.state.error);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(ctx.state.error, "checkpoint_witness_keys"), ctx.state.error);
+  TEST_ASSERT_NULL_MESSAGE(ctx.state.requests, "witness-anchored ZK sync must be rejected before any request");
+  c4_state_free(&ctx.state);
+  safe_free(sync.bytes.data);
+}
+
 static ssz_builder_t zero_container(const ssz_def_t* def) {
   ssz_builder_t    b        = ssz_builder_for_def(def);
   const ssz_def_t* elements = ssz_container_elements(def);
@@ -385,10 +402,10 @@ static ssz_ob_t build_lc_sync_finalized_period(uint32_t period) {
 }
 
 static const char* lc_sync_error(const uint32_t* periods, uint32_t count, c4_status_t* status) {
-  static char   message[256];
-  ssz_ob_t      sync = build_lc_sync_periods(periods, count);
-  verify_ctx_t  ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync};
-  *status            = c4_update_from_sync_data(&ctx);
+  static char  message[256];
+  ssz_ob_t     sync = build_lc_sync_periods(periods, count);
+  verify_ctx_t ctx  = {.chain_id = C4_CHAIN_MAINNET, .sync_data = sync};
+  *status           = c4_update_from_sync_data(&ctx);
   snprintf(message, sizeof(message), "%s", ctx.state.error ? ctx.state.error : "");
   c4_state_free(&ctx.state);
   safe_free(sync.bytes.data);
@@ -421,7 +438,7 @@ static bool     accept_update(verify_ctx_t* ctx, ssz_ob_t* update) {
 
 // Beacon-API list encoding: length (u64, digest + payload) | fork digest | payload.
 static void append_api_update(buffer_t* out, uint32_t period) {
-  bytes_t raw       = build_deneb_update(period);
+  bytes_t raw        = build_deneb_update(period);
   uint8_t prefix[12] = {0};
   uint64_to_le(prefix, raw.len + 4);
   TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(C4_CHAIN_MAINNET, C4_FORK_DENEB, prefix + 8));
@@ -510,6 +527,7 @@ int main(void) {
   RUN_TEST(test_zk_sync_allowed_when_period_already_known);
   RUN_TEST(test_short_zk_requests_checkpointz_anchor);
   RUN_TEST(test_zk_sync_rejects_header_only_checkpoint);
+  RUN_TEST(test_zk_sync_rejected_with_witness_keys);
   RUN_TEST(test_lc_sync_rejects_duplicate_or_skipped_periods);
   RUN_TEST(test_client_updates_stop_at_duplicate_period);
   RUN_TEST(test_lc_checkpointz_only_beyond_wsp);
