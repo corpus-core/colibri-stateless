@@ -94,7 +94,9 @@ function read_summary() {
                 let pos_start = lines.findIndex(line => line.trim().startsWith('* [' + section.title + ']'))
                 let found_existing = pos_start !== -1
                 if (!found_existing) {
-                    pos_start = last_pos
+                    // Insert after the section written on the previous iteration.
+                    // `last_pos` can equal `lines.length` when that section ended the file.
+                    pos_start = Math.min(last_pos, lines.length)
                     pos_end = pos_start
                 }
                 else {
@@ -109,7 +111,7 @@ function read_summary() {
                     }
                 }
 
-                let level = Math.max(0, lines[pos_start].indexOf('*'))
+                let level = pos_start < lines.length ? Math.max(0, lines[pos_start].indexOf('*')) : 0
                 // If the existing SUMMARY entry already has a href, honor it as
                 // the section's full_path (lets us nest a page under a sibling
                 // like `Building` without extending the `##` heading logic).
@@ -120,7 +122,10 @@ function read_summary() {
                 }
                 let entries = create_summary_entries(section, level, get_main_path_in_summary(lines, pos_start), undefined, override_full_path)
                 lines.splice(pos_start, pos_end - pos_start, ...entries)
-                last_pos = pos_start + (pos_end - pos_start + entries.length)
+                // Next unknown section is inserted directly after the entries just written.
+                // Adding the removed span (`pos_end - pos_start`) walks past the end of the file
+                // once a long existing block, such as Ethereum, is replaced by a shorter one.
+                last_pos = pos_start + entries.length
 
             })
         }

@@ -425,8 +425,8 @@ static const ssz_def_t ETH_LOGS_TX_CONTAINER = SSZ_CONTAINER("LogsTx", ETH_LOGS_
 // A single Block with its proof containing all the receipts or txs required to prove the logs.
 static const ssz_def_t ETH_LOGS_BLOCK[] = {
     SSZ_UINT64("blockNumber"),                         // the execution block number
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
-    SSZ_PROG_LIST("receiptProof", ssz_bytes_1024),     // the Multi Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
+    SSZ_PROG_LIST("receiptProof", ssz_bytes_1gib),     // the Multi Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
     SSZ_PROG_LIST("txs", ETH_LOGS_TX_CONTAINER),       // the transactions used by the resulting events
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)           // the proof for the execution block containing the transaction
 };
@@ -435,8 +435,8 @@ static const ssz_def_t ETH_LOGS_BLOCK_CONTAINER = SSZ_CONTAINER("LogsBlock", ETH
 
 // Full-receipts block: all receipts are delivered so the verifier rebuilds the receipts trie.
 static const ssz_def_t ETH_COMPLETENESS_FULL_RECEIPTS[] = {
-    SSZ_PROG_LIST("receipts", ssz_bytes_list),         // all RLP-serialized receipts of the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // Multi Patricia Merkle Proof which contains all nodes of the tries used by all the txs.
+    SSZ_PROG_LIST("receipts", ssz_bytes_1gib),         // all RLP-serialized receipts of the block. 1 GiB per receipt: one receipt can be larger than the shared 256 KiB `ssz_bytes_list`.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // Multi Patricia Merkle Proof which contains all nodes of the tries used by all the txs. Each node uses the 1 GiB byte list, because a leaf is a raw transaction.
     SSZ_PROG_LIST("txs", ssz_uint32_def)               // index of the matching txs, bound via Multi Patricia proofs against transactionsRoot
 };
 
@@ -523,7 +523,7 @@ static const ssz_def_t ETH_LOGS_COMPLETENESS_PROOF_CONTAINER = SSZ_CONTAINER("Lo
 // The main proof data for a single transaction.
 static const ssz_def_t ETH_TRANSACTION_PROOF[] = {
     SSZ_UINT32("transactionIndex"),                    // the index of the transaction in the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION),          // the proof for the execution block containing the transaction
 };
 
@@ -565,8 +565,8 @@ static const ssz_def_t ETH_TRANSACTION_PROOF[] = {
 // The main proof data for a receipt.
 static const ssz_def_t ETH_RECEIPT_PROOF[] = {
     SSZ_UINT32("transactionIndex"),                    // the index of the transaction in the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
-    SSZ_PROG_LIST("receiptProof", ssz_bytes_1024),     // the Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
+    SSZ_PROG_LIST("receiptProof", ssz_bytes_1gib),     // the Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION),          // the proof for the execution block containing the transaction
 };
 
@@ -617,14 +617,14 @@ static const ssz_def_t ETH_RECEIPT_PROOF[] = {
 // Represents the storage proof of a key. The value can be taken from the last entry, which is the leaf of the proof.
 static const ssz_def_t ETH_STORAGE_PROOF[] = {
     SSZ_BYTES32("key"),                     // the key to be proven
-    SSZ_PROG_LIST("proof", ssz_bytes_1024), // Patricia merkle proof
+    SSZ_PROG_LIST("proof", ssz_bytes_1gib), // Patricia merkle proof
 };
 
 static const ssz_def_t ETH_STORAGE_PROOF_CONTAINER = SSZ_CONTAINER("StorageProof", ETH_STORAGE_PROOF);
 
 // The main proof data for an account.
 static const ssz_def_t ETH_ACCOUNT_PROOF[] = {
-    SSZ_PROG_LIST("accountProof", ssz_bytes_1024),              // Patricia merkle proof
+    SSZ_PROG_LIST("accountProof", ssz_bytes_1gib),              // Patricia merkle proof
     SSZ_ADDRESS("address"),                                     // the address of the account
     SSZ_PROG_LIST("storageProof", ETH_STORAGE_PROOF_CONTAINER), // the storage proofs of the selected
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)};                  // EL header proof of the account
@@ -684,7 +684,7 @@ static const ssz_def_t ETH_CODE_UNION[] = {
 
 // A proof for a single account.
 static const ssz_def_t ETH_CALL_ACCOUNT[] = {
-    SSZ_PROG_LIST("accountProof", ssz_bytes_1024),              // Patricia merkle proof
+    SSZ_PROG_LIST("accountProof", ssz_bytes_1gib),              // Patricia merkle proof
     SSZ_ADDRESS("address"),                                     // the address of the account
     SSZ_UNION("code", ETH_CODE_UNION),                          // the code of the contract
     SSZ_PROG_LIST("storageProof", ETH_STORAGE_PROOF_CONTAINER), // the storage proofs of the selected
@@ -923,5 +923,5 @@ static const ssz_def_t ETH_BLOCK_PROOF[] = {
 // The main proof data for all receipts of a block.
 static const ssz_def_t ETH_BLOCK_RECEIPTS_PROOF[] = {
     SSZ_PROG_LIST("transactions", ssz_transactions_bytes), // all raw transactions of the block
-    SSZ_PROG_LIST("receipts", ssz_bytes_list),             // all RLP-serialized receipts of the block
+    SSZ_PROG_LIST("receipts", ssz_bytes_1gib),             // all RLP-serialized receipts of the block. 1 GiB per receipt: one receipt can be larger than the shared 256 KiB `ssz_bytes_list`.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)};             // the proof for the execution block containing the transaction
