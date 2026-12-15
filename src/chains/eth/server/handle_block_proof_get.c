@@ -193,6 +193,9 @@ bool c4_handle_proof_get_request(client_t* client) {
   if (version_num < c4_version_number(3, 0, 0)) {
     const char* v2 = http_server.v2_prover;
     if (!v2 || !*v2) {
+      // This branch returns before c4_try_forward_legacy_proof, which is where other
+      // pre-3.0 requests are counted. Record the version here so a 503 still shows up.
+      c4_metrics_add_client_version(version_num);
       proof_get_error(client, 503, "Colibri must be updated to v3 to verify Glamsterdam blocks");
       if (cs.data) safe_free(cs.data);
       if (wk.data) safe_free(wk.data);

@@ -188,7 +188,10 @@ export async function setup_fixture(Colibri, name) {
     // blocks are inevitably stale, so disable the freshness check here
     // (otherwise `eth_call`/simulate proofs fail with "proof for latest
     // too old"). The check itself is covered by test_verify_call_freshness.
-    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0 }
+    // Recorded fixtures also lack a mock for the Beacon-API fork-schedule
+    // endpoint; skip the refresh so the test harness only needs the
+    // request/response pairs it already stores.
+    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0, skip_fork_schedule: true }
     if (test_conf.trusted_blockhash)
         conf.trusted_checkpoint = test_conf.trusted_blockhash
     if (test_conf.include_code)

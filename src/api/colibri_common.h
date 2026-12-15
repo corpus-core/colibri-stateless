@@ -81,11 +81,12 @@ char* c4_configure_chain(const char* conf);
  * RPC context phases for the unified execution flow.
  */
 typedef enum {
-  RPC_PHASE_INIT,      ///< Initial phase: method type not yet determined
-  RPC_PHASE_PROVING,   ///< Prover is active, waiting for proof
-  RPC_PHASE_VERIFYING, ///< Verifier is active, verifying proof
-  RPC_PHASE_RPC,       ///< Forwarding an unproofable request as data_request_t
-  RPC_PHASE_DONE       ///< Terminal: result or error available
+  RPC_PHASE_INIT,          ///< Initial phase: method type not yet determined
+  RPC_PHASE_FORK_SCHEDULE, ///< Awaiting Beacon-API `/eth/v1/config/fork_schedule` response before INIT proceeds
+  RPC_PHASE_PROVING,       ///< Prover is active, waiting for proof
+  RPC_PHASE_VERIFYING,     ///< Verifier is active, verifying proof
+  RPC_PHASE_RPC,           ///< Forwarding an unproofable request as data_request_t
+  RPC_PHASE_DONE           ///< Terminal: result or error available
 } c4_rpc_phase_t;
 
 /**

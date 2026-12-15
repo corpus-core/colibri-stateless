@@ -1009,11 +1009,17 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index);
  * @param trusted_checkpoint Optional trusted checkpoint as hex string (0x-prefixed, 66 chars),
  *                           or NULL/empty string to use the default checkpoint for this chain
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF`.
  *              `VERIFY_FLAG_SKIP_WSP_CHECK` disables the Weak Subjectivity Period anchor
  *              against `checkpointz` for prover-supplied or self-fetched sync committee
  *              data. SECURITY: only safe when another trust anchor (witness signatures,
- *              hard-coded checkpoint, signed package) is in place. Use `0` for default.
+ *              hard-coded checkpoint, signed package) is in place.
+ *              `VERIFY_FLAG_ACCEPT_ZK_PROOF` allows a prover-supplied `ZKSyncData` section.
+ *              Without it the verifier rejects ZK sync data. Set it only when the host
+ *              also requested a ZK sync proof. `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              disables the automatic Beacon-API `/eth/v1/config/fork_schedule` refresh
+ *              (used by recorded-fixture tests that lack a mock response). Use `0` for default.
  * @return A new verification context pointer, or NULL if creation failed
  *
  * **Trusted Checkpoints**:
@@ -1183,7 +1189,11 @@ char* c4_decode_proof(bytes_t proof);
  * @param params The method parameters as a JSON array string (e.g., `[{"to":"0x...","data":"0x..."}, "latest"]`),
  *               or NULL if not available. Used in PAP mode to check cached data availability.
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`. Use `0` for default.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`;
+ *              without it ZK sync data is rejected), `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              (skip the Beacon-API fork-schedule refresh; recorded-fixture tests only).
+ *              Use `0` for default.
  * @return Method support type (see table below)
  *
  * **Return Values**:
@@ -1302,7 +1312,10 @@ chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
  *                     `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`
  *                     (SECURITY: disables the Weak Subjectivity Period anchor; only safe with an
  *                     alternative trust anchor such as witness signatures or a hard-coded checkpoint),
- *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage).
+ *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
+ *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
+ *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
+ *                     recorded-fixture tests only).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *

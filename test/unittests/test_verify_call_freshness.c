@@ -87,7 +87,7 @@ static void run_freshness_case(
   set_state(chain_id, (char*) dirname);
 
   c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create((char*) method, (char*) args, chain_id,
-                                            prover_flags, verify_flags,
+                                            prover_flags, verify_flags | VERIFY_FLAG_SKIP_FORK_SCHEDULE,
                                             remote_prover ? 1 : 0);
   c4_rpc_ctx_set_min_latest_block_ts(rpc_ctx, min_latest_block_ts);
 

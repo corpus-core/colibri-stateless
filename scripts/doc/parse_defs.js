@@ -55,6 +55,21 @@ function add_section(line, sections) {
     return false
 }
 
+// Named byte-list symbols. The generated class prints the capacity, which the
+// C identifier (`ssz_bytes_list`, `ssz_bytes_1gib`) does not.
+const BYTE_LIST_LIMIT = {
+    ssz_bytes_list: '262144',
+    ssz_bytes_1gib: '1073741824',
+    ssz_transactions_bytes: '1073741824',
+    ssz_string_def: '262144',
+    ssz_json_def: '262144',
+}
+
+function element_type_name(symbol) {
+    const limit = BYTE_LIST_LIMIT[symbol]
+    return limit ? `ByteList[${limit}]` : toCamelCase(symbol)
+}
+
 function get_typename(type, args) {
     args = args.filter(_ => _ && _ != 'undefined')
     switch (type) {
@@ -65,12 +80,14 @@ function get_typename(type, args) {
             if (!n.endsWith('Union')) n += 'Union'
             return n
         }
+        case "Bytes":
+            return 'ByteList[' + args[0] + ']'
         case "List":
-            return 'List [' + toCamelCase(args[0]) + ', ' + args[1] + ']'
+            return 'List [' + element_type_name(args[0]) + ', ' + args[1] + ']'
         case "Vector":
             return 'Vector [' + toCamelCase(args[0]) + ', ' + args[1] + ']'
         case "ProgList":
-            return 'ProgList [' + toCamelCase(args[0]) + ']'
+            return 'ProgList [' + element_type_name(args[0]) + ']'
         case "ProgBytes":
             return 'ProgBytes'
         case "ByteVector":
