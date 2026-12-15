@@ -57,6 +57,7 @@ const doc_files = [
     "prover/prover.h",
     "util/bytes.h",
     "util/ssz.h",
+    "limits.md",
     "util/crypto.h",
     "util/state.h",
     "api/colibri.h",
