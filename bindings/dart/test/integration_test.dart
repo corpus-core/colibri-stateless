@@ -139,6 +139,10 @@ void main() {
         privacyMode: pap ? PrivacyMode.basic : PrivacyMode.none,
         storage: storage,
         maxLatestAgeSeconds: 0,
+        // Recorded fixtures do not ship a mock for the Beacon-API
+        // fork-schedule endpoint; skip the refresh so the harness only needs
+        // the request/response pairs it already stores.
+        skipForkSchedule: true,
         libraryPath: _resolveLibraryPath(),
         httpClient: client,
       );

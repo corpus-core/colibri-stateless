@@ -7,6 +7,7 @@
 #include "logger.h"
 #include "server.h"
 #include "server_handlers.h"
+#include "version.h"
 
 #if defined(_WIN32)
 #include <psapi.h>
@@ -66,6 +67,26 @@ static methods_counts_t public_requests = {0};
 static methods_counts_t eth_requests    = {0};
 static methods_counts_t beacon_requests = {0};
 static methods_counts_t rest_requests   = {0};
+
+typedef struct {
+  uint32_t version;
+  uint64_t count;
+} client_version_slot_t;
+
+static client_version_slot_t client_version_slots[C4_METRICS_MAX_CLIENT_VERSIONS];
+static size_t                 client_version_slot_count;
+static uint64_t               client_version_invalid_total;
+static uint64_t               client_version_overflow_total;
+
+/**
+ * True when `version` uses only the 24 bits written by `c4_version_number`.
+ *
+ * @param version client version from the proof request
+ * @return true when bits 24..31 are clear
+ */
+static bool client_version_is_packed(uint32_t version) {
+  return (version >> 24) == 0;
+}
 
 void c4_metrics_add_request(data_request_type_t type, const char* method, uint64_t size, uint64_t duration, bool success, bool cached) {
   if (!method) return;
@@ -132,6 +153,59 @@ void c4_metrics_add_request(data_request_type_t type, const char* method, uint64
   metrics->total_requests++;
   if (!success) metrics->total_errors++;
   if (cached) metrics->entries[index].total_cached++;
+}
+
+void c4_metrics_add_client_version(uint32_t version) {
+  if (!client_version_is_packed(version)) {
+    client_version_invalid_total++;
+    return;
+  }
+
+  for (size_t i = 0; i < client_version_slot_count; i++) {
+    if (client_version_slots[i].version == version) {
+      client_version_slots[i].count++;
+      return;
+    }
+  }
+
+  if (client_version_slot_count >= C4_METRICS_MAX_CLIENT_VERSIONS) {
+    client_version_overflow_total++;
+    return;
+  }
+
+  client_version_slots[client_version_slot_count].version = version;
+  client_version_slots[client_version_slot_count].count   = 1;
+  client_version_slot_count++;
+}
+
+void c4_metrics_write_client_version_metrics(buffer_t* data) {
+  bprintf(data, "# HELP colibri_client_version_requests_total Proof requests by client version (v<major>.<minor>.<patch>). v0.0.0 means the client omitted the version. invalid is outside the 24-bit packing. overflow counts versions beyond the first %d distinct ones.\n",
+          (uint32_t) C4_METRICS_MAX_CLIENT_VERSIONS);
+  bprintf(data, "# TYPE colibri_client_version_requests_total counter\n");
+
+  size_t order[C4_METRICS_MAX_CLIENT_VERSIONS];
+  for (size_t i = 0; i < client_version_slot_count; i++) order[i] = i;
+  for (size_t i = 1; i < client_version_slot_count; i++) {
+    size_t key = order[i];
+    size_t j   = i;
+    while (j > 0 && client_version_slots[order[j - 1]].version > client_version_slots[key].version) {
+      order[j] = order[j - 1];
+      j--;
+    }
+    order[j] = key;
+  }
+
+  char label[16];
+  for (size_t i = 0; i < client_version_slot_count; i++) {
+    client_version_slot_t* slot = &client_version_slots[order[i]];
+    if (!c4_format_client_version(slot->version, label, sizeof(label))) continue;
+    bprintf(data, "colibri_client_version_requests_total{version=\"%s\"} %l\n", label, slot->count);
+  }
+  if (client_version_invalid_total)
+    bprintf(data, "colibri_client_version_requests_total{version=\"invalid\"} %l\n", client_version_invalid_total);
+  if (client_version_overflow_total)
+    bprintf(data, "colibri_client_version_requests_total{version=\"overflow\"} %l\n", client_version_overflow_total);
+  bprintf(data, "\n");
 }
 /**
  * Returns the current resident set size (RSS) of the process in bytes.
@@ -872,6 +946,8 @@ bool c4_handle_metrics(client_t* client) {
 
   // Rest Requests
   c4_write_prometheus_bucket_metrics(&data, &rest_requests, "rest", "Rest API", &method_metrics_described);
+
+  c4_metrics_write_client_version_metrics(&data);
 
   // Server Health Statistics
   c4_write_curl_metrics(&data);

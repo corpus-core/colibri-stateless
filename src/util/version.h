@@ -30,6 +30,7 @@
 #define VERSION_PATCH 0
 #define CHAIN_TYPE    1 // ETH=1
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -67,6 +68,25 @@ C4_VERSION_PURE uint32_t c4_current_version_number(void);
 static inline uint32_t c4_version_number(const uint8_t major, const uint8_t minor, const uint8_t patch) {
   return ((uint32_t) major << 16) | ((uint32_t) minor << 8) | (uint32_t) patch;
 }
+
+/**
+ * Formats a packed client version as `v<major>.<minor>.<patch>`.
+ *
+ * Reads the same layout as `c4_version_number`: major is bits 16..23, minor bits 8..15,
+ * patch bits 0..7. Bits 24..31 are ignored. The longest result is `v255.255.255`.
+ *
+ * ```c
+ * char label[16];
+ * c4_format_client_version(c4_version_number(3, 1, 2), label, sizeof(label));
+ * // label == "v3.1.2"
+ * ```
+ *
+ * @param version packed version (`prover_ctx_t.version` or `c4_version_number`)
+ * @param out destination buffer
+ * @param cap size of `out` in bytes, including the terminating NUL
+ * @return true when the full label was written; false when `out` is NULL or `cap` is too small
+ */
+bool c4_format_client_version(uint32_t version, char* out, size_t cap);
 
 /**
  * Print version information and build flags to the specified file stream.

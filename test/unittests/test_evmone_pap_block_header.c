@@ -570,7 +570,7 @@ void test_pap_cached_call_no_block_request(void) {
 
   set_state(C4_CHAIN_MAINNET, (char*) dirname);
   c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create(method, args, C4_CHAIN_MAINNET, C4_PROVER_FLAG_INCLUDE_CODE,
-                                            VERIFY_FLAG_PAP, C4_PROVER_MODE_REMOTE);
+                                            VERIFY_FLAG_PAP | VERIFY_FLAG_SKIP_FORK_SCHEDULE, C4_PROVER_MODE_REMOTE);
   c4_status_t   status  = C4_PENDING;
   while ((status = c4_rpc_execute(rpc_ctx)) == C4_PENDING) {
     data_request_t* req;

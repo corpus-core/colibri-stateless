@@ -35,7 +35,7 @@
 #include <stdint.h>
 #include <string.h>
 
-static const ssz_def_t ssz_bytes_1024 = SSZ_BYTES("Bytes", 1073741824);
+static const ssz_def_t ssz_bytes_1gib = SSZ_BYTES("Bytes", 1073741824);
 #include "verify_proof_types.h"
 
 static const ssz_def_t HEADER_CONTAINER    = SSZ_CONTAINER("BeaconBlockHeader", BEACON_BLOCK_HEADER);

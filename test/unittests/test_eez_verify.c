@@ -235,7 +235,7 @@ static const char* rpc_error(c4_rpc_ctx_t* rpc) {
 // and for its L1, then the verifier), answered from the local-mode fixture.
 // Returns the status; `result` and `error` receive owned strings.
 static c4_status_t run_rpc(const char* method, const char* args, uint64_t min_latest_block_ts, char** result, char** error) {
-  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create(method, args, ROLLUPX, 0, 0, C4_PROVER_MODE_LOCAL);
+  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create(method, args, ROLLUPX, 0, VERIFY_FLAG_SKIP_FORK_SCHEDULE, C4_PROVER_MODE_LOCAL);
   c4_status_t   status = C4_PENDING;
   if (min_latest_block_ts) c4_rpc_ctx_set_min_latest_block_ts(rpc, min_latest_block_ts);
   for (int i = 0; i < 40 && status == C4_PENDING; i++) {
@@ -1460,7 +1460,7 @@ void test_l1_block_pending_and_error_keep_the_l2_chain_id(void) {
 // Runs a request in remote-prover mode. The request to the prover is answered with
 // `answer`; `payload` receives an owned copy of its body.
 static c4_status_t run_remote(const char* method, const char* args, bytes_t answer, char** payload, char** result, char** error) {
-  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create(method, args, ROLLUPX, 0, 0, C4_PROVER_MODE_REMOTE);
+  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create(method, args, ROLLUPX, 0, VERIFY_FLAG_SKIP_FORK_SCHEDULE, C4_PROVER_MODE_REMOTE);
   c4_status_t   status = c4_rpc_execute(rpc);
   TEST_ASSERT_EQUAL_INT_MESSAGE(C4_PENDING, status, "a remote proof must be requested first");
   data_request_t* req = c4_state_get_pending_request(c4_rpc_get_state(rpc));
@@ -1758,7 +1758,7 @@ void test_hybrid_and_light_client_mode(void) {
     reset_local_filecache();
     c4_header_cache_clear();
     set_state(ROLLUPX, FIXTURE);
-    c4_rpc_ctx_t* rpc       = c4_rpc_ctx_create("eth_getBlockByNumber", "[\"latest\",false]", ROLLUPX, 0, 0, modes[m]);
+    c4_rpc_ctx_t* rpc       = c4_rpc_ctx_create("eth_getBlockByNumber", "[\"latest\",false]", ROLLUPX, 0, VERIFY_FLAG_SKIP_FORK_SCHEDULE, modes[m]);
     c4_status_t   status    = C4_PENDING;
     int           delegated = 0;
     for (int i = 0; i < 10 && status == C4_PENDING; i++) {
@@ -1805,7 +1805,7 @@ typedef struct {
 
 static host_requests_t run_and_count(c4_prover_mode_t mode, const char* fail_prefix) {
   host_requests_t out = {.status = C4_PENDING};
-  c4_rpc_ctx_t*   rpc = c4_rpc_ctx_create("eth_blockNumber", "[]", ROLLUPX, 0, 0, mode);
+  c4_rpc_ctx_t*   rpc = c4_rpc_ctx_create("eth_blockNumber", "[]", ROLLUPX, 0, VERIFY_FLAG_SKIP_FORK_SCHEDULE, mode);
   for (int i = 0; i < 40 && out.status == C4_PENDING; i++) {
     out.status = c4_rpc_execute(rpc);
     if (out.status != C4_PENDING) break;
@@ -2640,7 +2640,7 @@ void test_fixture_block_before_the_anchor(void) {
   reset_local_filecache();
   c4_header_cache_clear();
   set_state(ROLLUPX, HISTORY_FIXTURE);
-  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create("eth_getBlockByNumber", "[\"" HISTORY_BLOCK_NUMBER_HEX "\",false]", ROLLUPX, 0, 0, C4_PROVER_MODE_LOCAL);
+  c4_rpc_ctx_t* rpc    = c4_rpc_ctx_create("eth_getBlockByNumber", "[\"" HISTORY_BLOCK_NUMBER_HEX "\",false]", ROLLUPX, 0, VERIFY_FLAG_SKIP_FORK_SCHEDULE, C4_PROVER_MODE_LOCAL);
   c4_status_t   status = C4_PENDING;
   for (int i = 0; i < 40 && status == C4_PENDING; i++) {
     status = c4_rpc_execute(rpc);

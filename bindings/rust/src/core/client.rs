@@ -50,6 +50,14 @@ pub struct ColibriConfig {
     pub prover_mode: Option<ProverMode>,
     pub checkpoint_witness_keys: Option<String>,
     pub skip_wsp_check: bool,
+    /// If true, the client skips the automatic Beacon-API
+    /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+    /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+    /// Intended for recorded-fixture tests whose mock data does not include a
+    /// fork-schedule response. Production clients should leave this off so
+    /// new fork activation epochs are picked up from the Beacon node even when
+    /// the local release is not up to date.
+    pub skip_fork_schedule: bool,
     pub logs_completeness: bool,
     /// Upper bound (in seconds) on the age of a `"latest"`-anchored
     /// proof accepted by the verifier. `0` disables the check.
@@ -77,6 +85,7 @@ impl ColibriConfig {
             prover_mode: None,
             checkpoint_witness_keys: None,
             skip_wsp_check: false,
+            skip_fork_schedule: false,
             logs_completeness: false,
             max_latest_age_seconds: 60,
             request_timeout: Duration::from_secs(30),
@@ -117,6 +126,12 @@ impl ColibriConfig {
         }
         if self.logs_completeness {
             flags |= 1 << 9;
+        }
+        if self.zk_proof {
+            flags |= 1 << 12;
+        }
+        if self.skip_fork_schedule {
+            flags |= 1 << 13;
         }
         flags
     }
@@ -237,6 +252,16 @@ impl ColibriBuilder {
     /// hard-coded checkpoint).
     pub fn skip_wsp_check(mut self, skip: bool) -> Self {
         self.config.skip_wsp_check = skip;
+        self
+    }
+    /// Skip the automatic Beacon-API `/eth/v1/config/fork_schedule`
+    /// refresh. Intended for recorded-fixture tests whose mock data
+    /// does not include a fork-schedule response. Production clients
+    /// should leave this off so new fork activation epochs are picked
+    /// up from the Beacon node even when the local release is not up
+    /// to date.
+    pub fn skip_fork_schedule(mut self, skip: bool) -> Self {
+        self.config.skip_fork_schedule = skip;
         self
     }
     /// Enable log-completeness proofs for `eth_getLogs`.

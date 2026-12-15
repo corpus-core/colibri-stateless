@@ -106,6 +106,7 @@ typedef struct {
   char*          memcached_host;
   int            memcached_port;
   int            memcached_pool;
+  int            prover_cache_mb; // max size of the global prover cache in MB
   int            port;
   int            loglevel;
   int            req_timeout;
@@ -239,6 +240,23 @@ extern volatile sig_atomic_t graceful_shutdown_in_progress;
 // Magic number to identify valid HTTP client structs (0xC4C11E47 = "C4 CLIENT")
 #define C4_CLIENT_MAGIC 0xC4C11E47
 
+/**
+ * Lifetime of one accepted HTTP connection.
+ *
+ * `C4_CLIENT_ABANDONED` means the peer closed the socket while a handler is still
+ * running. The struct and the parsed request stay allocated until that handler
+ * reaches `c4_http_respond`, which discards the response and frees the struct.
+ * A second request on the same connection is rejected until the phase is back at
+ * `C4_CLIENT_IDLE` (the write of the previous response has finished).
+ */
+typedef enum {
+  C4_CLIENT_IDLE = 0,   // no request in progress; a new message may start
+  C4_CLIENT_RECEIVING,  // parsing a request that has not completed yet
+  C4_CLIENT_IN_FLIGHT,  // handler is running; `open_requests` counts this request
+  C4_CLIENT_RESPONDING, // response is queued or was dropped because the socket is closing
+  C4_CLIENT_ABANDONED,  // socket is gone; waiting for the handler to finish
+} c4_client_phase_t;
+
 typedef struct {
   uint32_t          magic; // Magic number to identify valid client structs
   uv_tcp_t          handle;
@@ -248,15 +266,17 @@ typedef struct {
   uv_write_t        write_req;
   // Heap snapshots for the in-flight uv_write. libuv does not copy buffer
   // contents; these stay valid until on_write_complete / on_close.
-  bytes_t write_header;
-  bytes_t write_extra;
-  bytes_t write_body;
-  char    current_header[128];
-  bool    being_closed;             // Flag to track if this client is being closed
-  bool    message_complete_reached; // True if on_message_complete was called for the current request
-  bool    keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
-  size_t  headers_size_received;    // Total size of headers received (for DoS protection)
-  size_t  body_size_received;       // Actual body bytes received (for request smuggling protection)
+  bytes_t           write_header;
+  bytes_t           write_extra;
+  bytes_t           write_body;
+  char              current_header[128];
+  c4_client_phase_t phase;                    // see `c4_client_phase_t`
+  bool              being_closed;             // Flag to track if this client is being closed
+  bool              message_complete_reached; // True if on_message_complete was called for the current request
+  bool              keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
+  size_t            headers_size_received;    // Total size of headers received (for DoS protection)
+  size_t            body_size_received;       // Actual body bytes received (for request smuggling protection)
+  uint64_t          request_start_ms;         // `current_ms()` when the active request finished parsing; 0 if none
   // Incoming b3 context (optional)
   char* b3_trace_id;
   char* b3_span_id;
@@ -315,6 +335,14 @@ typedef struct request_t {
   server_list_t* proxy_beacon_servers;
   /** Optional `Cache-Control` header value emitted on a successful direct response (owned, may be NULL). */
   char* cache_control;
+  /** Set to `true` after the response-validator worker has been considered for
+   *  the current batch of HTTP responses. Reset in `c4_start_curl_requests` and
+   *  in the retry branch of `c4_check_retry_request` once new responses are
+   *  being requested. Prevents re-queuing the worker on recursive
+   *  `c4_prover_handle_request` calls (worker completion, `UV_WORKER_REQUIRED`
+   *  self-dispatch) when some validators intentionally left `validated == false`
+   *  (e.g. a JSON-RPC error that the request helper will retry). */
+  bool response_validate_ran;
 } request_t;
 
 typedef enum {
@@ -404,6 +432,9 @@ void c4_on_new_connection(uv_stream_t* server, int status);
 /**
  * Sends an HTTP response with a copied body (see `c4_http_respond_ex` with no extra headers).
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns.
+ *
  * @param client connected client
  * @param status HTTP status code
  * @param content_type `Content-Type` header value
@@ -425,6 +456,10 @@ void c4_http_respond(client_t* client, int status, char* content_type, bytes_t b
  * c4_http_respond_ex(client, 200, "application/octet-stream", body, bytes((uint8_t*) hdr, (uint32_t) n));
  * ```
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns. `body` is only copied when a
+ * response is actually queued.
+ *
  * @param client       the client to respond to
  * @param status       HTTP status code
  * @param content_type Content-Type header value
@@ -438,7 +473,9 @@ void c4_http_respond_ex(client_t* client, int status, char* content_type, bytes_
  * Use this for large heap buffers (SSZ proofs) so the peak memory stays at one
  * copy. `body` must be heap-allocated or `NULL_BYTES`. It is freed when the
  * write completes, or immediately if the response cannot be queued.
- * Extra headers are still copied.
+ * Extra headers are still copied when a response is queued.
+ * If the peer already disconnected, the response is discarded, `body` and `client`
+ * are freed, and the caller must not use `client` afterwards.
  *
  * @param client       the client to respond to
  * @param status       HTTP status code
@@ -451,13 +488,20 @@ void c4_http_respond_take(client_t* client, int status, char* content_type, byte
 /**
  * Sends a JSON or plain-text error body and closes the keep-alive cycle for this request.
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns.
+ *
  * @param client connected client
  * @param status HTTP status code (4xx/5xx)
  * @param error human-readable error string (not escaped; must be safe for logs)
  */
 void c4_write_error_response(client_t* client, int status, const char* error);
 
-/** libuv close callback that frees `client_t` and associated parse buffers. */
+/**
+ * libuv close callback that frees `client_t` and associated parse buffers.
+ * If a handler is still in flight, the struct and the parsed request stay allocated
+ * until `c4_http_respond` discards the response.
+ */
 void c4_http_server_on_close_callback(uv_handle_t* handle);
 
 /**
@@ -470,7 +514,10 @@ void c4_register_http_handler(http_handler handler);
 /**
  * Starts an async prover/verifier flow tied to the HTTP client (proof, verify, or RPC bridge).
  *
- * @param client HTTP client that will receive the final response
+ * `client` may already be disconnected. The callback is still invoked and is expected to
+ * reach `c4_http_respond` (or to ignore `client` when it is only a stand-in for an internal call).
+ *
+ * @param client HTTP client that will receive the final response; may be NULL or already disconnected
  * @param req initial pending data request (copied into prover state)
  * @param data opaque pointer passed to `cb`
  * @param cb invoked when the prover finishes or needs more HTTP fetches
@@ -637,6 +684,8 @@ server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t*
 
 /**
  * Frees URLs, health stats, and client-type arrays allocated by `c4_parse_server_config`.
+ * Also frees the per-method statistics linked from each health entry. Those nodes are
+ * allocated when a request completes and are not part of the arrays above.
  *
  * @param list list constructed for proxy mode or tests (not the static global lists)
  */
@@ -653,6 +702,37 @@ void c4_free_server_list(server_list_t* list);
  * @param cached whether the response came from memcached
  */
 void c4_metrics_add_request(data_request_type_t type, const char* method, uint64_t size, uint64_t duration, bool success, bool cached);
+
+/**
+ * Distinct packed client versions retained for `colibri_client_version_requests_total`.
+ * Further versions increment the `overflow` label instead of a new series.
+ */
+#define C4_METRICS_MAX_CLIENT_VERSIONS 128
+
+/**
+ * Counts one proof request for the client version in `prover_ctx_t.version`.
+ *
+ * Packed versions (`(major << 16) | (minor << 8) | patch`, high byte clear) are exported
+ * as the Prometheus label `v<major>.<minor>.<patch>`. `0` is `v0.0.0` (the client omitted
+ * the field). A value with bits 24..31 set is counted as `invalid`. At most
+ * `C4_METRICS_MAX_CLIENT_VERSIONS` distinct packed versions are kept; the rest increment
+ * `overflow`.
+ *
+ * Call from the libuv thread only, same as `c4_metrics_add_request`.
+ *
+ * @param version packed client version (`0` when the client omitted it)
+ */
+void c4_metrics_add_client_version(uint32_t version);
+
+/**
+ * Appends `colibri_client_version_requests_total` to a Prometheus text buffer.
+ *
+ * Series are ordered by the packed version. `invalid` and `overflow` follow the
+ * `v<major>.<minor>.<patch>` series when their counters are non-zero.
+ *
+ * @param data buffer to append to (must not be NULL)
+ */
+void c4_metrics_write_client_version_metrics(buffer_t* data);
 
 /**
  * Extracts a short display name from a backend URL (host part, without scheme).
