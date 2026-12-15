@@ -21,9 +21,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "../server/period_store_files.h"
 #include "beacon_types.h"
 #include "historic_proof.h"
+#include "period_store_paths.h"
 #include "prover.h"
 #include <stdlib.h>
 #include <string.h>
