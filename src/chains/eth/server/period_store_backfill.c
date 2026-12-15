@@ -331,7 +331,7 @@ static void ps_finish_write(fs_ctx_t* ctx, bool ok) {
       http_server.stats.period_sync_lag_slots = latest_head_slot - http_server.stats.period_sync_last_slot;
     else
       http_server.stats.period_sync_lag_slots = 0;
-    log_debug("period_store: wrote slot %l (%s)", slot, was_backfill ? "backfill" : "head");
+    log_debug_full("period_store: wrote slot %l (%s)", slot, was_backfill ? "backfill" : "head");
     // Period-close after the live head write finished. Gap-fill tasks for H-1
     // are queued in front of this head, so they are already on disk.
     if (!was_backfill) {
@@ -367,7 +367,7 @@ static void ps_finish_write(fs_ctx_t* ctx, bool ok) {
   safe_free(ctx);
 
   if (call_backfill) {
-    log_debug("period_store: continue backfill after write");
+    log_debug_full("period_store: continue backfill after write");
     backfill();
   }
   if (call_next) run_write_block_queue();
@@ -503,7 +503,7 @@ static void reorg_recovery_cb(client_t* client, void* data, data_request_t* r) {
 
 static void fetch_header_by_slot(uint64_t slot, block_t* target) {
   if (graceful_shutdown_in_progress) return;
-  server_list_t* sl = c4_get_server_list(C4_DATA_TYPE_BEACON_API);
+  server_list_t* sl = c4_get_server_list(C4_DATA_TYPE_BEACON_API, 0);
   if (!sl || sl->count == 0) return;
   int delay_ms = eth_config.period_backfill_delay_ms;
   if (delay_ms > 0) {
@@ -572,7 +572,7 @@ static void fetch_header_cb(client_t* client, void* data, data_request_t* r) {
 static void fetch_header(uint8_t* root, block_t* target) {
   if (graceful_shutdown_in_progress) return;
   // Skip if no Beacon API servers configured
-  server_list_t* sl = c4_get_server_list(C4_DATA_TYPE_BEACON_API);
+  server_list_t* sl = c4_get_server_list(C4_DATA_TYPE_BEACON_API, 0);
   if (!sl || sl->count == 0) return;
   // Optional pacing to avoid rate-limits
   int delay_ms = eth_config.period_backfill_delay_ms;

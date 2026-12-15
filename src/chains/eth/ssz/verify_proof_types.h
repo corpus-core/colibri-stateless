@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -24,8 +24,9 @@
 #include "beacon_types.h"
 #include "ssz.h"
 
-static const ssz_def_t ETH_HEADER_PROOFS_UNION[4];
+static const ssz_def_t ETH_HEADER_PROOFS_UNION[5];
 static const ssz_def_t PROOF_HEADER[4];
+static const ssz_def_t ETH_ACCOUNT_PROOF[4];
 
 // : Ethereum
 //
@@ -109,7 +110,7 @@ static const ssz_def_t PROOF_HEADER[4];
 //     BeaconBlockHeader --> sig
 // ```
 //
-// Independently, the BeaconBlockHeader itself can be proven in 4 ways.
+// Independently, the BeaconBlockHeader itself can be proven in 5 ways.
 
 // Proof that an RLP execution-layer header belongs to a signed BeaconBlock.
 // `keccak256(elHeader)` is proven against `clHeader.bodyRoot` at `gindex`
@@ -184,8 +185,8 @@ static const ssz_def_t PROOF_HEADER[4] = {
     SSZ_BYTES32("stateRoot"),    // the hash_tree_root of the state at the end of the block
     SSZ_BYTES32("bodyRoot")};    // the hash_tree_root of the block body
 
-// A slim checkpoint proof anchoring the sync committee's currentSyncCommittee
-// against the state_root of a recent (checkpointz-servable) BeaconBlockHeader.
+// A slim checkpoint proof anchoring a sync committee against the state_root of a
+// BeaconBlockHeader.
 //
 // Used as the WSP anchor for both ZKSyncData (`checkpoint`) and LCSyncData
 // (`bootstrap`): the verifier reconstructs the SyncCommittee root from the
@@ -193,8 +194,13 @@ static const ssz_def_t PROOF_HEADER[4] = {
 // `aggregate_pubkey` packed here, walks `proof` up to the `header.stateRoot`,
 // and then anchors `header` itself against checkpointz.
 //
-// `proof` is a progressive list rather than a vector because the currentSyncCommittee
-// branch depth differs between forks (Deneb = 5, Electra/Fulu = 6, Gloas = 11).
+// `proof` is the `currentSyncCommittee` branch when the header is in the same
+// period as the keys, and the `nextSyncCommittee` branch when the header is one
+// period earlier (finalized head has not entered the new period yet). The two
+// gindices are neighbours, so the depth is the same. The list is progressive
+// rather than a vector because that depth differs between forks
+// (Deneb = 5, Electra/Fulu = 6, Gloas = 11). A next-committee header can be old
+// enough that checkpointz no longer has it; the beacon-api fallback serves it.
 //
 // `aggregate_pubkey` is included so the verifier can compute the
 // SyncCommittee container root as `SHA256(pubkeys_root || aggregate_padded)`
@@ -202,15 +208,35 @@ static const ssz_def_t PROOF_HEADER[4] = {
 static const ssz_def_t ETH_CHECKPOINT_PROOF[] = {
     SSZ_CONTAINER("header", BEACON_BLOCK_HEADER), // anchor header (state_root binds the merkle proof, slot+root anchor against checkpointz)
     SSZ_BYTE_VECTOR("aggregate_pubkey", 48),      // SyncCommittee.aggregate_pubkey for sync_committee_root reconstruction
-    SSZ_PROG_LIST("proof", ssz_bytes32)           // currentSyncCommitteeBranch (depth 5 in Deneb, 6 in Electra/Fulu, 11 in Gloas)
+    SSZ_PROG_LIST("proof", ssz_bytes32)           // currentSyncCommitteeBranch, or nextSyncCommitteeBranch when the header is one period behind the keys (depth 5 in Deneb, 6 in Electra/Fulu, 11 in Gloas)
+};
+
+// Sync-committee signature over an attested header, plus one Merkle branch from the
+// requested BeaconBlockHeader to that header's state root. The union selector says
+// which state field the branch authenticates. `signatureFinalized` carries either
+// checkpoint: a `"finalized"` request pins `c4_finalized_root_gindex` of the attested
+// slot, a `"safe"` request pins `c4_current_justified_root_gindex`. The gindex is not
+// stored. Both leaves have the same depth, so one progressive list fits both branches
+// (Deneb 6, Electra/Fulu 7, Gloas 9).
+static const ssz_def_t ETH_SIGNATURE_FINALIZED_HEADER_PROOF[] = {
+    SSZ_BIT_VECTOR("sync_committee_bits", 512),      // participation bits of the sync committee that signed `header`
+    SSZ_BYTE_VECTOR("sync_committee_signature", 96), // aggregate signature over `header`
+    SSZ_CONTAINER("header", BEACON_BLOCK_HEADER),    // attested beacon header (not the requested block)
+    SSZ_PROG_LIST("proof", ssz_bytes32)              // branch from the requested block root to `header.stateRoot`
 };
 
 static const ssz_def_t ETH_HEADER_PROOFS_UNION[] = {
-    SSZ_CONTAINER("signature", ETH_SIGNATURE_HEADER_PROOF), // proof by providing the signature of the sync committee
-    SSZ_CONTAINER("historic", ETH_HISTORIC_HEADER_PROOF),   // proof for a historic block using the state_root of a current block
-    SSZ_CONTAINER("headerChain", ETH_HEADER_CHAIN_PROOF),   // chain of headers up to a verifiable header
-    SSZ_CONTAINER("checkpoint", ETH_CHECKPOINT_PROOF)       // WSP anchor via LightClientBootstrap (currentSyncCommittee branch)
+    SSZ_CONTAINER(ETH_SSZ_NAME_SIGNATURE, ETH_SIGNATURE_HEADER_PROOF),                     // proof by providing the signature of the sync committee
+    SSZ_CONTAINER(ETH_SSZ_NAME_HISTORIC, ETH_HISTORIC_HEADER_PROOF),                       // proof for a historic block using the state_root of a current block
+    SSZ_CONTAINER(ETH_SSZ_NAME_HEADER_CHAIN, ETH_HEADER_CHAIN_PROOF),                      // chain of headers up to a verifiable header
+    SSZ_CONTAINER(ETH_SSZ_NAME_CHECKPOINT, ETH_CHECKPOINT_PROOF),                          // WSP anchor via LightClientBootstrap (currentSyncCommittee branch)
+    SSZ_CONTAINER(ETH_SSZ_NAME_SIGNATURE_FINALIZED, ETH_SIGNATURE_FINALIZED_HEADER_PROOF), // finalized or safe checkpoint inclusion under the attested state; the request tag picks the gindex
 };
+
+// `signatureFinalized` is selector 4; do not insert a variant in front of it.
+// `_Static_assert` at file scope is rejected by MSVC's C frontend.
+typedef char c4_header_proofs_union_len_check
+    [(sizeof(ETH_HEADER_PROOFS_UNION) / sizeof(ETH_HEADER_PROOFS_UNION[0]) == 5) ? 1 : -1];
 
 // ::: Execution Layer Header Proof
 //
@@ -225,6 +251,15 @@ static const ssz_def_t ETH_HEADER_PROOFS_UNION[] = {
 // The `sequencerProof` is used to prove the execution payload of an OP-Stack or other L2.
 // The `witnessProof` is used to prove the EL block hash with a list of witness signatures.
 //
+// Two further variants anchor a block hash in contract state:
+//   - `eezL1Proof`: the L2 block hash is a storage value of the EEZ proxy contract on L1, proven by an L1 account proof
+//   - `eip2935`: the block hash is a storage value of the EIP-2935 history contract of a newer, already proven block of the same chain
+//
+// Both nest an `EthAccountProof`, whose own `elProof` is again an `ETH_EL_PROOF_UNION`. The proof
+// therefore forms a chain: each link proves the state root that authenticates the next block hash,
+// until a variant `c4_verify_block` accepts on its own (`clProof`, `sequencerProof`, or a cached
+// `blockHash`). On an EEZ chain that anchor is a `clProof` of the L1.
+//
 
 // Sequencer-signed execution payload (OP-Stack and other L2s). The payload bytes
 // are a fork-dependent prefix plus the SSZ execution payload, optionally ZSTD-compressed:
@@ -234,8 +269,8 @@ static const ssz_def_t ETH_HEADER_PROOFS_UNION[] = {
 // Index 2 of `ETH_EL_PROOF_UNION` is frozen; verification is registered by the
 // chain module (no-op / error when no handler is registered).
 static const ssz_def_t ETH_SEQUENCER_PAYLOAD_UNION[] = {
-    SSZ_BYTES("compressed_zstd", 1073741824), // ZSTD-compressed prefixed execution payload
-    SSZ_BYTES("uncompressed", 1073741824),    // uncompressed prefixed execution payload
+    SSZ_BYTES(ETH_SSZ_NAME_COMPRESSED_ZSTD, 1073741824), // ZSTD-compressed prefixed execution payload
+    SSZ_BYTES(ETH_SSZ_NAME_UNCOMPRESSED, 1073741824),    // uncompressed prefixed execution payload
 };
 static const ssz_def_t ETH_SEQUENCER_PROOF[] = {
     SSZ_UNION("payload", ETH_SEQUENCER_PAYLOAD_UNION), // execution payload (compressed or uncompressed)
@@ -259,16 +294,106 @@ static const ssz_def_t ETH_WITNESS_HEADER_PROOF[] = {
     SSZ_LIST("witnesses", ETH_BLOCKHASH_WITNESS_CONTAINER, 16), // cap 16 is the product allow-list size, not an encoding limit
 };
 
+// L2 header of an EEZ (Ethereum Economic Zone) rollup, proven through L1 state.
+//
+// The EEZ proxy contract on L1 stores one `RollupConfig` per rollup. Its `root` field holds the
+// hash of the last L2 block that was posted to L1. `account` is an `eth_getProof`-style proof of
+// exactly this storage slot, and `account.elProof` proves the L1 execution header it was taken
+// from. It must be a `clProof`; a cached `blockHash` is not accepted for the L1 block.
+//
+// The storage slot depends only on the `rollupId` of the chain:
+//
+// ```
+// base = keccak256(pad32(rollupId) || pad32(2))   // mapping `rollups` lives in slot 2
+// base + 0 : rollupContract
+// base + 1 : root            <- the proven L2 block hash
+// base + 2 : etherBalance
+// ```
+//
+// The verifier
+//
+// 1. checks that `account.address` is the EEZ proxy configured for the chain,
+// 2. checks that `account.storageProof` holds exactly one entry whose `key` is `base + 1`,
+// 3. verifies `account.elProof` as an L1 header and the account and storage proof against its `stateRoot`,
+// 4. rejects a missing or zero storage value (no block has been posted for the rollup),
+// 5. accepts `elHeader` only if `keccak256(elHeader)` equals the proven storage value.
+//
+// The hash on L1 is an anchor, not the head of the L2: RollupX posts it every 15 minutes while
+// the L2 is active, every 4 hours while it is idle, and additionally with each cross-chain
+// transaction. As long as this is the only block proof of an EEZ chain, `latest`, `safe` and
+// `finalized` are resolved on L1, and the proven L2 block is the one L1 knew at that L1 block.
+static const ssz_def_t EEZ_L1_PROOF[] = {
+    SSZ_PROG_BYTES("elHeader"),                  // RLP-serialized execution-layer l2 header
+    SSZ_CONTAINER("account", ETH_ACCOUNT_PROOF), // Proof of the blockhash based on the AccountProof from L1
+};
+
+// Header of an older block, proven through the EIP-2935 history contract of a newer block.
+//
+// EIP-2935 stores the hashes of the last 8191 blocks in the storage of the system contract
+// `0x0000F90827F1C53a10cb7A02335B175320002935`. The hash of block `n` lives in slot `n % 8191`
+// and can be read from the state of every block in `n + 1 .. n + 8191`. A block never holds
+// its own hash.
+//
+// `account` is the account proof of that contract for the slot of `elHeader`'s block number.
+// `account.elProof` proves the newer block whose `stateRoot` the proof is checked against. On an
+// EEZ rollup that newer block is the one anchored on L1, so `account.elProof` is an `eezL1Proof`.
+//
+// The verifier (`c4_verify_eip2935_block`)
+//
+// 1. verifies `account.elProof` as a block of the same chain; that proof may itself be an `eip2935` proof,
+// 2. checks that `account.address` is the history contract and that `account.storageProof` holds exactly one entry,
+// 3. verifies the account and storage proof against the `stateRoot` of the newer block,
+// 4. accepts `elHeader` only if `keccak256(elHeader)` equals the proven storage value (a missing or zero value is rejected),
+// 5. checks that the proven `key` is `pad32(number % 8191)` for the block number of `elHeader`,
+// 6. checks that the block lies in the history window of the newer block: `newer - 8191 <= number < newer`.
+//
+// `c4_verify_block` accepts this variant on every chain. The EEZ prover creates it for
+// a block of the 8191 blocks before the block anchored on L1.
+static const ssz_def_t ETH_EIP2935_PROOF[] = {
+    SSZ_PROG_BYTES("elHeader"),                  // RLP-serialized execution-layer l2 header
+    SSZ_CONTAINER("account", ETH_ACCOUNT_PROOF), // Proof of the blockhash based on EIP-2935. the blockNumber will be taken from the header
+};
+
+// Arbitrum sequencer feed proof (Nitro `signatureV2`), index 6 of `ETH_EL_PROOF_UNION`.
+//
+// digest = keccak256( "Arbitrum Nitro Feed:"
+//                   | be64(chainId)
+//                   | be64(number(elHeader) - genesis)
+//                   | keccak256(elHeader)
+//                   | signedTail )
+//
+// `signedTail` is everything after `blockHash` in Nitro's SignatureHash:
+// blockMetadata | be64(delayedMessagesRead) | kind | poster | be64(l1BlockNumber)
+// | be64(timestamp) | [requestId] | [l1BaseFee] | l2Msg
+// The verifier recovers the signer and accepts it when it equals the batch poster
+// cached from `arbSignerSyncData`. The Arbitrum server builds this object for
+// `arb_preconf/latest` and stores `signedTail` uncompressed.
+static const ssz_def_t ARB_FEED_PROOF[] = {
+    SSZ_PROG_BYTES("elHeader"),                           // RLP-serialized L2 execution header
+    SSZ_UNION("signedTail", ETH_SEQUENCER_PAYLOAD_UNION), // ZSTD-compressed or uncompressed tail
+    SSZ_BYTE_VECTOR("signature", 65),                     // secp256k1 (r, s, v), v in {0,1} or {27,28}
+};
+
 // Shared block proof used by account, tx, receipt, logs, call and block proofs.
 // Either a cached hash, a full consensus-layer proof, a sequencer-signed
 // execution payload (L2), or a reserved witness-signed EL header.
 // `ssz_is_valid` only checks the wire shape; `c4_verify_block` authenticates
-// variants 0–2. Variant 3 (`witnessProof`) is rejected until ecrecover + allow-list.
+// variants 0–2 and 5. Variant 3 (`witnessProof`) is rejected until ecrecover + allow-list.
+// Variant 4 (`eezL1Proof`) is authenticated by the EEZ chain module and only for
+// EEZ chains. Variant 5 (`eip2935`) is authenticated by `c4_verify_eip2935_block`
+// for every chain. The EEZ prover is the one that builds it today.
+// Variant 6 (`arbFeedProof`) is the Arbitrum sequencer-feed signature. `c4_verify_block`
+// accepts it through the Arbitrum verifier hook (`C4_CHAIN_TYPE_ARBITRUM`). The signer
+// is the batch poster cached from `arbSignerSyncData`.
+// New variants are appended; existing indices are frozen.
 static const ssz_def_t ETH_EL_PROOF_UNION[] = {
-    SSZ_BYTES32("blockHash"),                                // 0: cached: verifier already holds this verified EL header
-    SSZ_CONTAINER("clProof", ETH_CL_HEADER_PROOF),           // 1: full consensus-layer proof of the EL header
-    SSZ_CONTAINER("sequencerProof", ETH_SEQUENCER_PROOF),    // 2: sequencer-signed execution payload (OP-Stack)
-    SSZ_CONTAINER("witnessProof", ETH_WITNESS_HEADER_PROOF), // 3: reserved; c4_verify_block rejects until ecrecover+allow-list exist
+    SSZ_BYTES32(ETH_SSZ_NAME_BLOCK_HASH),                                // 0: cached: verifier already holds this verified EL header
+    SSZ_CONTAINER(ETH_SSZ_NAME_CL_PROOF, ETH_CL_HEADER_PROOF),           // 1: full consensus-layer proof of the EL header
+    SSZ_CONTAINER(ETH_SSZ_NAME_SEQUENCER_PROOF, ETH_SEQUENCER_PROOF),    // 2: sequencer-signed execution payload (OP-Stack)
+    SSZ_CONTAINER(ETH_SSZ_NAME_WITNESS_PROOF, ETH_WITNESS_HEADER_PROOF), // 3: reserved; c4_verify_block rejects until ecrecover+allow-list exist
+    SSZ_CONTAINER(ETH_SSZ_NAME_EEZ_L1_PROOF, EEZ_L1_PROOF),              // 4: Proof of the blockhash based on the EEZ Proxy contract in L1
+    SSZ_CONTAINER(ETH_SSZ_NAME_EIP2935, ETH_EIP2935_PROOF),              // 5: Proof of the blockhash based on EIP-2935; accepted by c4_verify_block on every chain
+    SSZ_CONTAINER(ETH_SSZ_NAME_ARB_FEED_PROOF, ARB_FEED_PROOF)           // 6: Arbitrum sequencer feed signature
 };
 
 // ::: Logs Proof
@@ -300,8 +425,8 @@ static const ssz_def_t ETH_LOGS_TX_CONTAINER = SSZ_CONTAINER("LogsTx", ETH_LOGS_
 // A single Block with its proof containing all the receipts or txs required to prove the logs.
 static const ssz_def_t ETH_LOGS_BLOCK[] = {
     SSZ_UINT64("blockNumber"),                         // the execution block number
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
-    SSZ_PROG_LIST("receiptProof", ssz_bytes_1024),     // the Multi Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
+    SSZ_PROG_LIST("receiptProof", ssz_bytes_1gib),     // the Multi Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
     SSZ_PROG_LIST("txs", ETH_LOGS_TX_CONTAINER),       // the transactions used by the resulting events
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)           // the proof for the execution block containing the transaction
 };
@@ -310,15 +435,15 @@ static const ssz_def_t ETH_LOGS_BLOCK_CONTAINER = SSZ_CONTAINER("LogsBlock", ETH
 
 // Full-receipts block: all receipts are delivered so the verifier rebuilds the receipts trie.
 static const ssz_def_t ETH_COMPLETENESS_FULL_RECEIPTS[] = {
-    SSZ_PROG_LIST("receipts", ssz_bytes_list),         // all RLP-serialized receipts of the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // Multi Patricia Merkle Proof which contains all nodes of the tries used by all the txs.
+    SSZ_PROG_LIST("receipts", ssz_bytes_1gib),         // all RLP-serialized receipts of the block. 1 GiB per receipt: one receipt can be larger than the shared 256 KiB `ssz_bytes_list`.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // Multi Patricia Merkle Proof which contains all nodes of the tries used by all the txs. Each node uses the 1 GiB byte list, because a leaf is a raw transaction.
     SSZ_PROG_LIST("txs", ssz_uint32_def)               // index of the matching txs, bound via Multi Patricia proofs against transactionsRoot
 };
 
 // Per-block union: a block is either proven bloom-negative (header only) or delivered with all receipts.
 static const ssz_def_t ETH_COMPLETENESS_BLOCK_UNION[] = {
-    SSZ_NONE,                                                      // 0: no matching log possible (bloom check against the EL header)
-    SSZ_CONTAINER("FullReceipts", ETH_COMPLETENESS_FULL_RECEIPTS), // 1: all receipts delivered, filtered locally
+    SSZ_NONE,                                                                  // 0: no matching log possible (bloom check against the EL header)
+    SSZ_CONTAINER(ETH_SSZ_NAME_FULL_RECEIPTS, ETH_COMPLETENESS_FULL_RECEIPTS), // 1: all receipts delivered, filtered locally
 };
 static const ssz_def_t ETH_COMPLETENESS_BLOCK = SSZ_UNION("block", ETH_COMPLETENESS_BLOCK_UNION);
 
@@ -398,7 +523,7 @@ static const ssz_def_t ETH_LOGS_COMPLETENESS_PROOF_CONTAINER = SSZ_CONTAINER("Lo
 // The main proof data for a single transaction.
 static const ssz_def_t ETH_TRANSACTION_PROOF[] = {
     SSZ_UINT32("transactionIndex"),                    // the index of the transaction in the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION),          // the proof for the execution block containing the transaction
 };
 
@@ -440,8 +565,8 @@ static const ssz_def_t ETH_TRANSACTION_PROOF[] = {
 // The main proof data for a receipt.
 static const ssz_def_t ETH_RECEIPT_PROOF[] = {
     SSZ_UINT32("transactionIndex"),                    // the index of the transaction in the block
-    SSZ_PROG_LIST("transactionProof", ssz_bytes_list), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction.
-    SSZ_PROG_LIST("receiptProof", ssz_bytes_1024),     // the Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
+    SSZ_PROG_LIST("transactionProof", ssz_bytes_1gib), // the Patricia Merkle Proof of the transaction, the leaf contains the raw transaction. Each node uses the 1 GiB byte list, because the leaf is the raw transaction.
+    SSZ_PROG_LIST("receiptProof", ssz_bytes_1gib),     // the Patricia Merkle Proof of the receipt, the leaf contains the raw receipt.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION),          // the proof for the execution block containing the transaction
 };
 
@@ -492,14 +617,14 @@ static const ssz_def_t ETH_RECEIPT_PROOF[] = {
 // Represents the storage proof of a key. The value can be taken from the last entry, which is the leaf of the proof.
 static const ssz_def_t ETH_STORAGE_PROOF[] = {
     SSZ_BYTES32("key"),                     // the key to be proven
-    SSZ_PROG_LIST("proof", ssz_bytes_1024), // Patricia merkle proof
+    SSZ_PROG_LIST("proof", ssz_bytes_1gib), // Patricia merkle proof
 };
 
 static const ssz_def_t ETH_STORAGE_PROOF_CONTAINER = SSZ_CONTAINER("StorageProof", ETH_STORAGE_PROOF);
 
 // The main proof data for an account.
 static const ssz_def_t ETH_ACCOUNT_PROOF[] = {
-    SSZ_PROG_LIST("accountProof", ssz_bytes_1024),              // Patricia merkle proof
+    SSZ_PROG_LIST("accountProof", ssz_bytes_1gib),              // Patricia merkle proof
     SSZ_ADDRESS("address"),                                     // the address of the account
     SSZ_PROG_LIST("storageProof", ETH_STORAGE_PROOF_CONTAINER), // the storage proofs of the selected
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)};                  // EL header proof of the account
@@ -559,7 +684,7 @@ static const ssz_def_t ETH_CODE_UNION[] = {
 
 // A proof for a single account.
 static const ssz_def_t ETH_CALL_ACCOUNT[] = {
-    SSZ_PROG_LIST("accountProof", ssz_bytes_1024),              // Patricia merkle proof
+    SSZ_PROG_LIST("accountProof", ssz_bytes_1gib),              // Patricia merkle proof
     SSZ_ADDRESS("address"),                                     // the address of the account
     SSZ_UNION("code", ETH_CODE_UNION),                          // the code of the contract
     SSZ_PROG_LIST("storageProof", ETH_STORAGE_PROOF_CONTAINER), // the storage proofs of the selected
@@ -773,8 +898,8 @@ static const ssz_def_t ETH_BLOCK_BODY_CONTENT[] = {
 
 // Optional body: header-only methods use NONE; full-block methods include transactions and withdrawals.
 static const ssz_def_t ETH_BLOCK_BODY_UNION[] = {
-    SSZ_NONE,                                          // no body, just header
-    SSZ_CONTAINER("content", ETH_BLOCK_BODY_CONTENT)}; // the Block Body Content
+    SSZ_NONE,                                                           // no body, just header
+    SSZ_CONTAINER(ETH_SSZ_NAME_BLOCK_CONTENT, ETH_BLOCK_BODY_CONTENT)}; // the Block Body Content
 
 // The Block Proof: a verified EL header (via ETH_EL_PROOF_UNION) plus an optional body.
 static const ssz_def_t ETH_BLOCK_PROOF[] = {
@@ -798,5 +923,5 @@ static const ssz_def_t ETH_BLOCK_PROOF[] = {
 // The main proof data for all receipts of a block.
 static const ssz_def_t ETH_BLOCK_RECEIPTS_PROOF[] = {
     SSZ_PROG_LIST("transactions", ssz_transactions_bytes), // all raw transactions of the block
-    SSZ_PROG_LIST("receipts", ssz_bytes_list),             // all RLP-serialized receipts of the block
+    SSZ_PROG_LIST("receipts", ssz_bytes_1gib),             // all RLP-serialized receipts of the block. 1 GiB per receipt: one receipt can be larger than the shared 256 KiB `ssz_bytes_list`.
     SSZ_UNION("elProof", ETH_EL_PROOF_UNION)};             // the proof for the execution block containing the transaction

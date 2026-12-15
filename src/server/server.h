@@ -77,17 +77,17 @@ typedef enum {
 #define STR_BYTES(msg) bytes(msg, strlen(msg) - 1)
 // Global cURL connection pool configuration and runtime statistics
 typedef struct {
-  int http2_enabled;         // enable HTTP/2 if available (1/0)
-  int pool_max_host;         // CURLMOPT_MAX_HOST_CONNECTIONS
-  int pool_max_total;        // CURLMOPT_MAX_TOTAL_CONNECTIONS
-  int pool_maxconnects;      // CURLMOPT_MAXCONNECTS
-  int upkeep_interval_ms;    // CURLOPT_UPKEEP_INTERVAL_MS for easy handles
-  int tcp_keepalive_enabled; // CURLOPT_TCP_KEEPALIVE (1/0)
-  int tcp_keepidle_s;        // CURLOPT_TCP_KEEPIDLE
-  int tcp_keepintvl_s;       // CURLOPT_TCP_KEEPINTVL
-  int   tls_insecure; // disable TLS cert/host verification (0/1, default 0)
-  char* ca_file;      // optional CA bundle (CURLOPT_CAINFO), empty = system default
-  char* ca_path;      // optional CA directory (CURLOPT_CAPATH), empty = system default
+  int   http2_enabled;         // enable HTTP/2 if available (1/0)
+  int   pool_max_host;         // CURLMOPT_MAX_HOST_CONNECTIONS
+  int   pool_max_total;        // CURLMOPT_MAX_TOTAL_CONNECTIONS
+  int   pool_maxconnects;      // CURLMOPT_MAXCONNECTS
+  int   upkeep_interval_ms;    // CURLOPT_UPKEEP_INTERVAL_MS for easy handles
+  int   tcp_keepalive_enabled; // CURLOPT_TCP_KEEPALIVE (1/0)
+  int   tcp_keepidle_s;        // CURLOPT_TCP_KEEPIDLE
+  int   tcp_keepintvl_s;       // CURLOPT_TCP_KEEPINTVL
+  int   tls_insecure;          // disable TLS cert/host verification (0/1, default 0)
+  char* ca_file;               // optional CA bundle (CURLOPT_CAINFO), empty = system default
+  char* ca_path;               // optional CA directory (CURLOPT_CAPATH), empty = system default
   // Counters
   uint64_t total_requests;           // all transfers via libcurl
   uint64_t total_connects;           // sum of CURLINFO_NUM_CONNECTS
@@ -106,6 +106,7 @@ typedef struct {
   char*          memcached_host;
   int            memcached_port;
   int            memcached_pool;
+  int            prover_cache_mb; // max size of the global prover cache in MB
   int            port;
   int            loglevel;
   int            req_timeout;
@@ -239,6 +240,23 @@ extern volatile sig_atomic_t graceful_shutdown_in_progress;
 // Magic number to identify valid HTTP client structs (0xC4C11E47 = "C4 CLIENT")
 #define C4_CLIENT_MAGIC 0xC4C11E47
 
+/**
+ * Lifetime of one accepted HTTP connection.
+ *
+ * `C4_CLIENT_ABANDONED` means the peer closed the socket while a handler is still
+ * running. The struct and the parsed request stay allocated until that handler
+ * reaches `c4_http_respond`, which discards the response and frees the struct.
+ * A second request on the same connection is rejected until the phase is back at
+ * `C4_CLIENT_IDLE` (the write of the previous response has finished).
+ */
+typedef enum {
+  C4_CLIENT_IDLE = 0,   // no request in progress; a new message may start
+  C4_CLIENT_RECEIVING,  // parsing a request that has not completed yet
+  C4_CLIENT_IN_FLIGHT,  // handler is running; `open_requests` counts this request
+  C4_CLIENT_RESPONDING, // response is queued or was dropped because the socket is closing
+  C4_CLIENT_ABANDONED,  // socket is gone; waiting for the handler to finish
+} c4_client_phase_t;
+
 typedef struct {
   uint32_t          magic; // Magic number to identify valid client structs
   uv_tcp_t          handle;
@@ -248,15 +266,17 @@ typedef struct {
   uv_write_t        write_req;
   // Heap snapshots for the in-flight uv_write. libuv does not copy buffer
   // contents; these stay valid until on_write_complete / on_close.
-  bytes_t write_header;
-  bytes_t write_extra;
-  bytes_t write_body;
-  char    current_header[128];
-  bool    being_closed;             // Flag to track if this client is being closed
-  bool    message_complete_reached; // True if on_message_complete was called for the current request
-  bool    keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
-  size_t  headers_size_received;    // Total size of headers received (for DoS protection)
-  size_t  body_size_received;       // Actual body bytes received (for request smuggling protection)
+  bytes_t           write_header;
+  bytes_t           write_extra;
+  bytes_t           write_body;
+  char              current_header[128];
+  c4_client_phase_t phase;                    // see `c4_client_phase_t`
+  bool              being_closed;             // Flag to track if this client is being closed
+  bool              message_complete_reached; // True if on_message_complete was called for the current request
+  bool              keep_alive_idle;          // True if the connection is idle in keep-alive mode, awaiting next request
+  size_t            headers_size_received;    // Total size of headers received (for DoS protection)
+  size_t            body_size_received;       // Actual body bytes received (for request smuggling protection)
+  uint64_t          request_start_ms;         // `current_ms()` when the active request finished parsing; 0 if none
   // Incoming b3 context (optional)
   char* b3_trace_id;
   char* b3_span_id;
@@ -283,8 +303,9 @@ typedef struct {
   data_request_t*    req;
   CURL*              curl; // list of pending handles
   buffer_t           buffer;
-  request_t*         parent;  // pointer to parent request_t
-  struct curl_slist* headers; // Store the headers list to free it later
+  buffer_t           post_body; // rewritten JSON-RPC body (Nethermind access list); empty = use req->payload
+  request_t*         parent;    // pointer to parent request_t
+  struct curl_slist* headers;   // Store the headers list to free it later
   uint64_t           start_time;
   uint64_t           end_time;
   bool               success;
@@ -314,6 +335,14 @@ typedef struct request_t {
   server_list_t* proxy_beacon_servers;
   /** Optional `Cache-Control` header value emitted on a successful direct response (owned, may be NULL). */
   char* cache_control;
+  /** Set to `true` after the response-validator worker has been considered for
+   *  the current batch of HTTP responses. Reset in `c4_start_curl_requests` and
+   *  in the retry branch of `c4_check_retry_request` once new responses are
+   *  being requested. Prevents re-queuing the worker on recursive
+   *  `c4_prover_handle_request` calls (worker completion, `UV_WORKER_REQUIRED`
+   *  self-dispatch) when some validators intentionally left `validated == false`
+   *  (e.g. a JSON-RPC error that the request helper will retry). */
+  bool response_validate_ran;
 } request_t;
 
 typedef enum {
@@ -403,6 +432,9 @@ void c4_on_new_connection(uv_stream_t* server, int status);
 /**
  * Sends an HTTP response with a copied body (see `c4_http_respond_ex` with no extra headers).
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns.
+ *
  * @param client connected client
  * @param status HTTP status code
  * @param content_type `Content-Type` header value
@@ -424,6 +456,10 @@ void c4_http_respond(client_t* client, int status, char* content_type, bytes_t b
  * c4_http_respond_ex(client, 200, "application/octet-stream", body, bytes((uint8_t*) hdr, (uint32_t) n));
  * ```
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns. `body` is only copied when a
+ * response is actually queued.
+ *
  * @param client       the client to respond to
  * @param status       HTTP status code
  * @param content_type Content-Type header value
@@ -437,7 +473,9 @@ void c4_http_respond_ex(client_t* client, int status, char* content_type, bytes_
  * Use this for large heap buffers (SSZ proofs) so the peak memory stays at one
  * copy. `body` must be heap-allocated or `NULL_BYTES`. It is freed when the
  * write completes, or immediately if the response cannot be queued.
- * Extra headers are still copied.
+ * Extra headers are still copied when a response is queued.
+ * If the peer already disconnected, the response is discarded, `body` and `client`
+ * are freed, and the caller must not use `client` afterwards.
  *
  * @param client       the client to respond to
  * @param status       HTTP status code
@@ -450,13 +488,20 @@ void c4_http_respond_take(client_t* client, int status, char* content_type, byte
 /**
  * Sends a JSON or plain-text error body and closes the keep-alive cycle for this request.
  *
+ * If the peer already disconnected, the response is discarded and `client` is freed.
+ * The caller must not use `client` after this returns.
+ *
  * @param client connected client
  * @param status HTTP status code (4xx/5xx)
  * @param error human-readable error string (not escaped; must be safe for logs)
  */
 void c4_write_error_response(client_t* client, int status, const char* error);
 
-/** libuv close callback that frees `client_t` and associated parse buffers. */
+/**
+ * libuv close callback that frees `client_t` and associated parse buffers.
+ * If a handler is still in flight, the struct and the parsed request stay allocated
+ * until `c4_http_respond` discards the response.
+ */
 void c4_http_server_on_close_callback(uv_handle_t* handle);
 
 /**
@@ -469,7 +514,10 @@ void c4_register_http_handler(http_handler handler);
 /**
  * Starts an async prover/verifier flow tied to the HTTP client (proof, verify, or RPC bridge).
  *
- * @param client HTTP client that will receive the final response
+ * `client` may already be disconnected. The callback is still invoked and is expected to
+ * reach `c4_http_respond` (or to ignore `client` when it is only a stand-in for an internal call).
+ *
+ * @param client HTTP client that will receive the final response; may be NULL or already disconnected
  * @param req initial pending data request (copied into prover state)
  * @param data opaque pointer passed to `cb`
  * @param cb invoked when the prover finishes or needs more HTTP fetches
@@ -505,6 +553,7 @@ bool c4_handle_proof_request(client_t* client);
  * @param last_block_hash 32-byte hash of the newest block header the client has verified
  *                     and cached (copied, pass `NULL_BYTES` if unknown); lets the prover
  *                     omit the block proof (blockHash union variant) for matching blocks
+ * @param batch_poster 20-byte batch poster the client already trusts, or empty
  * @param proxy_rpc    per-request RPC proxy list (ownership transferred, may be NULL)
  * @param proxy_beacon per-request Beacon proxy list (ownership transferred, may be NULL)
  * @param cache_control optional `Cache-Control` header value for the direct response (copied, may be NULL)
@@ -512,8 +561,32 @@ bool c4_handle_proof_request(client_t* client);
 void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_str,
                                uint32_t version, prover_flags_t extra_flags,
                                bytes_t client_state, bytes_t witness_key, bytes_t last_block_hash,
+                               bytes_t        batch_poster,
                                server_list_t* proxy_rpc, server_list_t* proxy_beacon,
                                const char* cache_control);
+
+/**
+ * Decides whether this proof must carry a batch-poster update.
+ *
+ * Called once, before the prover runs. The hook may set
+ * `C4_PROVER_FLAG_ARB_BATCH_POSTER` when the server already knows that the
+ * client's cached batch poster is outdated. The actual signer address is then
+ * resolved by the prover through `arb_register_signer_lookup`, so the hook
+ * does not have to pass it along. `batch_poster` is the client value (20
+ * bytes) or empty when the client omitted it.
+ *
+ * @param ctx prover context of this request
+ * @param batch_poster client address, or NULL
+ * @param len length of `batch_poster`
+ */
+typedef void (*c4_batch_poster_precheck_fn)(prover_ctx_t* ctx, const uint8_t* batch_poster, uint32_t len);
+
+/**
+ * Registers the batch-poster precheck. The last registration wins.
+ *
+ * @param fn hook, or NULL to clear
+ */
+void c4_set_batch_poster_precheck(c4_batch_poster_precheck_fn fn);
 /**
  * Forwards a proof request to a legacy 2.x prover server when the client version is below 3.0.0.
  *
@@ -533,25 +606,25 @@ void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_
  * @return `true` if the request was handled here (either forwarded or rejected with an HTTP error),
  *         `false` if `version >= 3.0.0` and the caller should continue with the local prover.
  */
-bool           c4_try_forward_legacy_proof(client_t* client, uint32_t version, const char* sub_path);
+bool c4_try_forward_legacy_proof(client_t* client, uint32_t version, const char* sub_path);
 /** `GET /health` — liveness and statistics JSON. */
-bool           c4_handle_status(client_t* client);
+bool c4_handle_status(client_t* client);
 /** `GET /metrics` — Prometheus text exposition. */
-bool           c4_handle_metrics(client_t* client);
+bool c4_handle_metrics(client_t* client);
 /** `GET /config` — read config (requires `web_ui_enabled`). */
-bool           c4_handle_get_config(client_t* client);
+bool c4_handle_get_config(client_t* client);
 /** `POST /config` — patch config keys (requires `web_ui_enabled`). */
-bool           c4_handle_post_config(client_t* client);
+bool c4_handle_post_config(client_t* client);
 /** `POST /restart` — graceful shutdown for process manager restart. */
-bool           c4_handle_restart_server(client_t* client);
+bool c4_handle_restart_server(client_t* client);
 /** `GET /` or static config UI (requires `web_ui_enabled`). */
-bool           c4_handle_config_ui(client_t* client);
+bool c4_handle_config_ui(client_t* client);
 /** `GET /openapi.yaml` — OpenAPI 3.1 specification. */
-bool           c4_handle_openapi(client_t* client);
+bool c4_handle_openapi(client_t* client);
 /** `GET /version` — build/version metadata. */
-bool           c4_handle_version(client_t* client);
+bool c4_handle_version(client_t* client);
 /** `POST /rpc` — JSON-RPC with optional verification. */
-bool           c4_handle_unverified_rpc_request(client_t* client);
+bool c4_handle_unverified_rpc_request(client_t* client);
 
 /**
  * Parses a decimal unsigned integer query parameter from a URL query string.
@@ -560,38 +633,63 @@ bool           c4_handle_unverified_rpc_request(client_t* client);
  * @param param parameter name to find
  * @return parsed value, or `0` if missing or invalid
  */
-uint64_t       c4_get_query(char* query, char* param);
+uint64_t c4_get_query(char* query, char* param);
 
 /**
  * Dispatches `C4_DATA_TYPE_INTERN` requests to registered internal call handlers.
  *
  * @param r single outbound attempt wrapping the internal request
  */
-void           c4_handle_internal_request(single_request_t* r);
+void c4_handle_internal_request(single_request_t* r);
 
 /**
  * Returns the global backend list for RPC, Beacon, Checkpointz, or prover nodes.
  *
+ * For `C4_DATA_TYPE_ETH_RPC`, a chain other than `0` and other than the server's own
+ * chain selects a list registered with `c4_register_eth_rpc_list` (used by L2 modules
+ * to add the L1 RPC of their anchor chain). All other combinations fall back to the
+ * built-in list configured with `-r` / `rpc_nodes` / `prover_nodes` / `beacon_nodes`
+ * / `checkpointz_nodes`.
+ *
  * @param type request type determining which configured URL list is used
- * @return static list owned by the server (do not free)
+ * @param chain_id chain of the request, or `0` when the caller has no request handy
+ * @return static list owned by the server (do not free), or `NULL` for unknown types
  */
-server_list_t* c4_get_server_list(data_request_type_t type);
+server_list_t* c4_get_server_list(data_request_type_t type, chain_id_t chain_id);
+
+/**
+ * Registers an eth RPC server list for `chain_id`.
+ *
+ * Called by L2 server handlers (for example EEZ) to add the RPC of their L1 chain, so
+ * `c4_get_server_list(C4_DATA_TYPE_ETH_RPC, l1_chain_id)` returns it instead of the
+ * list of the server itself. The list is parsed from `csv` (same format as
+ * `rpc_nodes`) and owned by the server; it is freed in `c4_cleanup_curl`.
+ *
+ * Passing the chain of the server, chain `0` or an empty `csv` is a no-op.
+ *
+ * @param chain_id chain of the RPC endpoints (typically the L1 of an L2 server)
+ * @param csv comma-separated list of URLs
+ */
+void c4_register_eth_rpc_list(chain_id_t chain_id, char* csv);
 
 /**
  * Returns proxy override lists from the current `request_t` when present, else the global list.
  *
  * @param type request type (RPC or Beacon for proxy mode)
  * @param req optional request carrying per-client proxy lists
+ * @param chain_id chain of the current request (for the chain-aware RPC lookup)
  * @return list to use for server selection (do not free unless it is a proxy list owned by `req`)
  */
-server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t* req);
+server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t* req, chain_id_t chain_id);
 
 /**
  * Frees URLs, health stats, and client-type arrays allocated by `c4_parse_server_config`.
+ * Also frees the per-method statistics linked from each health entry. Those nodes are
+ * allocated when a request completes and are not part of the arrays above.
  *
  * @param list list constructed for proxy mode or tests (not the static global lists)
  */
-void           c4_free_server_list(server_list_t* list);
+void c4_free_server_list(server_list_t* list);
 
 /**
  * Records request latency/size metrics for Prometheus and tracing aggregates.
@@ -603,7 +701,38 @@ void           c4_free_server_list(server_list_t* list);
  * @param success whether the attempt succeeded
  * @param cached whether the response came from memcached
  */
-void           c4_metrics_add_request(data_request_type_t type, const char* method, uint64_t size, uint64_t duration, bool success, bool cached);
+void c4_metrics_add_request(data_request_type_t type, const char* method, uint64_t size, uint64_t duration, bool success, bool cached);
+
+/**
+ * Distinct packed client versions retained for `colibri_client_version_requests_total`.
+ * Further versions increment the `overflow` label instead of a new series.
+ */
+#define C4_METRICS_MAX_CLIENT_VERSIONS 128
+
+/**
+ * Counts one proof request for the client version in `prover_ctx_t.version`.
+ *
+ * Packed versions (`(major << 16) | (minor << 8) | patch`, high byte clear) are exported
+ * as the Prometheus label `v<major>.<minor>.<patch>`. `0` is `v0.0.0` (the client omitted
+ * the field). A value with bits 24..31 set is counted as `invalid`. At most
+ * `C4_METRICS_MAX_CLIENT_VERSIONS` distinct packed versions are kept; the rest increment
+ * `overflow`.
+ *
+ * Call from the libuv thread only, same as `c4_metrics_add_request`.
+ *
+ * @param version packed client version (`0` when the client omitted it)
+ */
+void c4_metrics_add_client_version(uint32_t version);
+
+/**
+ * Appends `colibri_client_version_requests_total` to a Prometheus text buffer.
+ *
+ * Series are ordered by the packed version. `invalid` and `overflow` follow the
+ * `v<major>.<minor>.<patch>` series when their counters are non-zero.
+ *
+ * @param data buffer to append to (must not be NULL)
+ */
+void c4_metrics_write_client_version_metrics(buffer_t* data);
 
 /**
  * Extracts a short display name from a backend URL (host part, without scheme).
@@ -611,7 +740,7 @@ void           c4_metrics_add_request(data_request_type_t type, const char* meth
  * @param url full URL string
  * @return pointer into `url` or static buffer (valid until next call)
  */
-const char*    c4_extract_server_name(const char* url);
+const char* c4_extract_server_name(const char* url);
 
 /**
  * Selects a backend index using health, weights, and optional client-type preference.
@@ -683,39 +812,39 @@ void c4_signal_rate_limited(server_list_t* servers, int idx, const char* method)
  * @param list output list (must be zeroed before first use)
  * @param servers comma-separated URLs (modified in place for tokenization)
  */
-void                 c4_parse_server_config(server_list_t* list, char* servers);
+void c4_parse_server_config(server_list_t* list, char* servers);
 /** Probes backends to detect beacon/RPC client types (`web3_clientVersion`, node metadata). */
-void                 c4_detect_server_client_types(server_list_t* servers, data_request_type_t type);
+void c4_detect_server_client_types(server_list_t* servers, data_request_type_t type);
 /** Marks RPC nodes as pruned when transaction history is limited. */
-void                 c4_detect_archive_status(server_list_t* servers);
+void c4_detect_archive_status(server_list_t* servers);
 /** Parses client version JSON into a `beacon_client_type_t` or RPC client bitmask. */
 beacon_client_type_t c4_parse_client_version_response(const char* response, data_request_type_t type);
 /** Finds or creates per-method EWMA stats on a server health entry. */
-method_stats_t*      c4_find_method_stats(server_health_t* h, const char* method);
+method_stats_t* c4_find_method_stats(server_health_t* h, const char* method);
 /** Returns whether the node is treated as archive for `method` (not pruned / supports history). */
-bool                 c4_is_verified_archive(server_health_t* h, const char* method);
+bool c4_is_verified_archive(server_health_t* h, const char* method);
 /** Maps a client-type bitmask to a display name for logs/metrics. */
-const char*          c4_client_type_to_name(beacon_client_type_t client_type, http_server_t* http_server);
+const char* c4_client_type_to_name(beacon_client_type_t client_type, http_server_t* http_server);
 /** Starts periodic `eth_blockNumber` polling on RPC backends. */
-bool                 c4_start_rpc_head_poller(server_list_t* servers);
+bool c4_start_rpc_head_poller(server_list_t* servers);
 /** Stops the RPC head poller timer. */
-void                 c4_stop_rpc_head_poller(void);
+void c4_stop_rpc_head_poller(void);
 
 /** Applies beacon-client-specific URL tweaks (path suffixes, API versions). Caller frees returned string if different from input. */
-char*                   c4_request_fix_url(char* url, single_request_t* r, beacon_client_type_t client_type);
+char* c4_request_fix_url(char* url, single_request_t* r, beacon_client_type_t client_type);
 /** Adjusts SSZ/JSON encoding expectations per beacon client. */
 data_request_encoding_t c4_request_fix_encoding(data_request_encoding_t encoding, single_request_t* r, beacon_client_type_t client_type);
 /** Normalizes beacon API response bytes (e.g. client-specific wrappers). */
-bytes_t                 c4_request_fix_response(bytes_t response, single_request_t* r, beacon_client_type_t client_type);
+bytes_t c4_request_fix_response(bytes_t response, single_request_t* r, beacon_client_type_t client_type);
 /**
  * Classifies an HTTP response for retry routing and metrics.
  *
  * @param servers_opt optional list for marking method unsupported (`NULL` to skip)
  */
-c4_response_type_t      c4_classify_response(long http_code, const char* url, bytes_t response_body, data_request_t* req,
-                                             server_list_t* servers_opt);
+c4_response_type_t c4_classify_response(long http_code, const char* url, bytes_t response_body, data_request_t* req,
+                                        server_list_t* servers_opt);
 /** Heuristic: JSON-RPC / REST response indicates missing block or resource. */
-bool                    c4_error_indicates_not_found(long http_code, data_request_t* req, bytes_t response_body);
+bool c4_error_indicates_not_found(long http_code, data_request_t* req, bytes_t response_body);
 
 /** Registers a handler for `C4_DATA_TYPE_INTERN` paths (see `c4_handle_internal_request`). */
 void c4_register_internal_handler(call_handler handler);
@@ -747,7 +876,7 @@ typedef struct {
  * @param port listen port (overrides config when `> 0`)
  * @return `0` on success, negative libuv error code on failure
  */
-int  c4_server_start(server_instance_t* instance, int port);
+int c4_server_start(server_instance_t* instance, int port);
 
 /** Stops accept, drains connections, and closes handles (non-blocking; completes on loop iterations). */
 void c4_server_stop(server_instance_t* instance);

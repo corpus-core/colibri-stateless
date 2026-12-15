@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -358,6 +358,17 @@ static napi_value register_storage(napi_env env, napi_callback_info info) {
 
 /* ── method type ─────────────────────────────────────────────────────── */
 
+// getL1ChainId(chainId) -> bigint
+static napi_value get_l1_chain_id(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  uint64_t chain_id = 0;
+  if (!get_u64(env, argv[0], &chain_id)) return NULL;
+  uint64_t l1 = (uint64_t) c4_get_l1_chain_id_for_l2((chain_id_t) chain_id);
+  napi_value result;
+  NAPI_CALL(env, napi_create_bigint_uint64(env, l1, &result));
+  return result;
+}
+
 // getMethodType(chainId, method, paramsJson | null, flags) -> number
 static napi_value get_method_type(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 4);
@@ -704,6 +715,21 @@ static napi_value reset_caches(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+// configureChain(conf) -> string | null
+// Returns the error message (as JS string) on failure; otherwise null.
+static napi_value configure_chain(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  bool  ok   = true;
+  char* conf = get_string(env, argv[0], &ok);
+  if (!ok) return NULL;
+  char* err = c4_configure_chain(conf);
+  safe_free(conf);
+  // make_owned_string returns napi null when passed NULL and frees the
+  // allocation on success; both paths are fine because the malloc'd string
+  // from c4_configure_chain uses the same allocator as safe_free (`free`).
+  return make_owned_string(env, err);
+}
+
 // decodeProof(data: Uint8Array) -> JSON string | null
 static napi_value decode_proof(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 1);
@@ -734,6 +760,7 @@ static napi_value init(napi_env env, napi_value exports) {
     napi_callback fn;
   } functions[] = {
       {"getMethodType", get_method_type},
+      {"getL1ChainId", get_l1_chain_id},
       {"createProverCtx", create_prover_ctx},
       {"executeProverCtx", execute_prover_ctx},
       {"getProof", get_proof},
@@ -751,6 +778,7 @@ static napi_value init(napi_env env, napi_value exports) {
       {"reqSetError", req_set_error},
       {"setCheckpoint", set_checkpoint},
       {"resetCaches", reset_caches},
+      {"configureChain", configure_chain},
       {"decodeProof", decode_proof},
       {"registerStorage", register_storage},
       {"version", version},

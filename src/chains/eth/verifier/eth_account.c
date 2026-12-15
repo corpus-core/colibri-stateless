@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -45,27 +45,46 @@
 
 const uint8_t* EMPTY_HASH      = (uint8_t*) "\xc5\xd2\x46\x01\x86\xf7\x23\x3c\x92\x7e\x7d\xb2\xdc\xc7\x03\xc0\xe5\x00\xb6\x53\xca\x82\x27\x3b\x7b\xfa\xd8\x04\x5d\x85\xa4\x70";
 const uint8_t* EMPTY_ROOT_HASH = (uint8_t*) "\x56\xe8\x1f\x17\x1b\xcc\x55\xa6\xff\x83\x45\xe6\x92\xc0\xf8\x6e\x5b\x48\xe0\x1b\x99\x6c\xad\xc0\x01\x62\x2f\xb5\xe3\x63\xb4\x21";
-static bool    verify_storage(verify_ctx_t* ctx, ssz_ob_t storage_proofs, bytes32_t storage_hash, bytes_t values) {
+
+/**
+ * Verifies the storage proofs of an account against its storage root.
+ *
+ * Runs before the account itself is authenticated against a block, so nothing read from
+ * the proofs may be trusted here: every storage value is checked to be an RLP string of
+ * at most 32 bytes before it is copied.
+ *
+ * @param ctx verification context (error sink)
+ * @param storage_proofs the `storageProof` list of the account proof
+ * @param storage_hash storage root taken from the account, or the empty root
+ * @param values optional buffer of at least 32 bytes receiving the 32 byte big-endian value of proof `i` at offset `i * 32`; proofs beyond its length are verified but not stored
+ * @return `true` if every storage proof is a valid inclusion or exclusion proof for its key
+ */
+static bool verify_storage(verify_ctx_t* ctx, ssz_ob_t storage_proofs, bytes32_t storage_hash, bytes_t values) {
   if (values.data) memset(values.data, 0, 32);
-  int  len      = ssz_len(storage_proofs);
-  bool is_empty = memcmp(storage_hash, EMPTY_ROOT_HASH, 32) == 0;
+  uint32_t len      = ssz_len(storage_proofs);
+  bool     is_empty = memcmp(storage_hash, EMPTY_ROOT_HASH, 32) == 0;
   //  if (len != 0 && memcmp(storage_hash, EMPTY_ROOT_HASH, 32) == 0) RETURN_VERIFY_ERROR(ctx, "invalid storage proof because an empty storage hash can not have values!");
-  for (int i = 0; i < len; i++) {
+  for (uint32_t i = 0; i < len; i++) {
     bytes32_t path    = {0};
     bytes32_t root    = {0};
     ssz_ob_t  storage = ssz_at(storage_proofs, i);
     ssz_ob_t  proof   = ssz_get(&storage, "proof");
     ssz_ob_t  key     = ssz_get(&storage, "key");
     bytes_t   leaf    = {0};
+    bool      store   = values.data && values.len >= (i + 1) * 32;
+    if (store) memset(values.data + i * 32, 0, 32); // a slot which does not exist holds zero
     if (is_empty) {
       if (ssz_len(proof) != 0) RETURN_VERIFY_ERROR(ctx, "invalid storage proof because an empty storage hash can not have values!");
       continue;
     }
     keccak(key.bytes, path);
-    if (patricia_verify(root, bytes(path, 32), proof, &leaf) == PATRICIA_INVALID) RETURN_VERIFY_ERROR(ctx, "invalid storage proof!");
+    patricia_result_t result = patricia_verify(root, bytes(path, 32), proof, &leaf);
+    if (result == PATRICIA_INVALID) RETURN_VERIFY_ERROR(ctx, "invalid storage proof!");
     if (memcmp(root, storage_hash, 32) != 0) RETURN_VERIFY_ERROR(ctx, "invalid storage root!");
-    if (values.data && values.len >= (i + 1) * 32 && rlp_decode(&leaf, 0, &leaf) == RLP_ITEM)
-      memcpy(values.data + (i + 1) * 32 - leaf.len, leaf.data, leaf.len);
+    if (result == PATRICIA_NOT_EXISTING) continue;
+    // a storage value is the RLP encoding of an integer of at most 32 bytes
+    if (!leaf.data || rlp_decode(&leaf, 0, &leaf) != RLP_ITEM || leaf.len > 32) RETURN_VERIFY_ERROR(ctx, "invalid storage value!");
+    if (store) memcpy(values.data + (i + 1) * 32 - leaf.len, leaf.data, leaf.len);
   }
 
   return true;
@@ -79,6 +98,8 @@ INTERNAL bool eth_verify_account_proof_exec(verify_ctx_t* ctx, ssz_ob_t* proof, 
   bytes_t   field_value   = {0};
   bytes32_t storage_hash  = {0};
 
+  // an account which does not exist has no storage: every slot is proven absent by the empty root
+  memcpy(storage_hash, EMPTY_ROOT_HASH, 32);
   keccak(address.bytes, address_hash);
 
   switch (field) {
@@ -102,6 +123,7 @@ INTERNAL bool eth_verify_account_proof_exec(verify_ctx_t* ctx, ssz_ob_t* proof, 
     if (rlp_decode(&rlp_account, 2, &field_value) != RLP_ITEM) RETURN_VERIFY_ERROR(ctx, "invalid account proof for storage hash!");
     // get the storage hash from the proof
     if (field_value.len > 32) RETURN_VERIFY_ERROR(ctx, "invalid account proof for storage hash!");
+    memset(storage_hash, 0, 32);
     memcpy(storage_hash, field_value.data, field_value.len);
 
     // get the field value from the proof
@@ -131,6 +153,88 @@ bool eth_get_storage_value(ssz_ob_t storage, const bytes32_t key, bytes32_t valu
   return true;
 }
 
+// Number of fields of an RLP-encoded account: [nonce, balance, storageHash, codeHash].
+#define ACCOUNT_RLP_FIELDS       4
+#define ACCOUNT_RLP_STORAGE_HASH 2
+
+/**
+ * Verifies an account proof that carries exactly one storage proof and returns the proven
+ * key and value. Shared core of `eth_verify_storage_slot` and `eth_verify_storage_proof`.
+ *
+ * @param state error sink
+ * @param account `EthAccountProof` container (`accountProof`, `address`, `storageProof`); `elProof` is not read
+ * @param address 20-byte address of the contract the proof must be about
+ * @param expected_slot 32-byte storage key the proof must be about, or NULL to accept the key of the proof
+ * @param state_root 32-byte state root of the block
+ * @param slot receives the 32-byte storage key of the proof (may be NULL)
+ * @param value receives the 32-byte big-endian storage value (left-padded)
+ * @return `C4_SUCCESS` or `C4_ERROR`
+ */
+static c4_status_t verify_single_storage_proof(c4_state_t* state, ssz_ob_t account, const address_t address, const uint8_t* expected_slot, bytes_t state_root, uint8_t* slot, bytes32_t value) {
+  bytes32_t path         = {0};
+  bytes32_t root         = {0};
+  bytes_t   rlp_account  = NULL_BYTES;
+  bytes_t   storage_hash = NULL_BYTES;
+  bytes_t   leaf         = NULL_BYTES;
+
+  memset(value, 0, 32);
+  if (!account.def) return c4_state_add_error(state, "invalid account proof!"); // `ssz_get` needs a definition
+  ssz_ob_t proven_address = ssz_get(&account, "address");
+  ssz_ob_t account_proof  = ssz_get(&account, "accountProof");
+  ssz_ob_t storage_list   = ssz_get(&account, "storageProof");
+  if (!state_root.data || state_root.len != 32) return c4_state_add_error(state, "missing state root for the storage proof!");
+  if (!proven_address.def || !account_proof.def || !storage_list.def) return c4_state_add_error(state, "invalid account proof!");
+
+  // 1. the proof must be about the expected contract, and about nothing but the expected slot
+  if (proven_address.bytes.len != ADDRESS_SIZE || memcmp(proven_address.bytes.data, address, ADDRESS_SIZE) != 0)
+    return c4_state_add_error(state, "account proof is not about the expected contract!");
+  if (ssz_len(storage_list) != 1)
+    return c4_state_add_error(state, "account proof must contain exactly one storage proof!");
+
+  ssz_ob_t storage = ssz_at(storage_list, 0);
+  ssz_ob_t key     = ssz_get(&storage, "key");
+  ssz_ob_t proof   = ssz_get(&storage, "proof");
+  if (!key.def || !proof.def || key.bytes.len != 32) return c4_state_add_error(state, "invalid storage proof!");
+  if (expected_slot && memcmp(key.bytes.data, expected_slot, 32) != 0)
+    return c4_state_add_error(state, "storage proof is not about the expected slot!");
+  if (slot) memcpy(slot, key.bytes.data, 32);
+
+  // 2. account proof against the state root. An exclusion proof is not acceptable:
+  //    without the account there is no value.
+  keccak(proven_address.bytes, path);
+  if (patricia_verify(root, bytes(path, 32), account_proof, &rlp_account) != PATRICIA_FOUND || !rlp_account.data || !rlp_account.len)
+    return c4_state_add_error(state, "invalid account proof of the contract!");
+  if (memcmp(root, state_root.data, 32) != 0)
+    return c4_state_add_error(state, "account proof of the contract does not match the state root!");
+  if (rlp_decode(&rlp_account, 0, &rlp_account) != RLP_LIST || (int) rlp_decode(&rlp_account, -1, NULL) != ACCOUNT_RLP_FIELDS)
+    return c4_state_add_error(state, "invalid account of the contract!");
+  if (rlp_decode(&rlp_account, ACCOUNT_RLP_STORAGE_HASH, &storage_hash) != RLP_ITEM || storage_hash.len != 32)
+    return c4_state_add_error(state, "invalid storage hash of the contract!");
+
+  // 3. storage proof against the storage hash of the proven account. The value must exist.
+  memset(root, 0, 32);
+  keccak(key.bytes, path);
+  if (patricia_verify(root, bytes(path, 32), proof, &leaf) != PATRICIA_FOUND || !leaf.data || !leaf.len)
+    return c4_state_add_error(state, "invalid storage proof of the slot!");
+  if (memcmp(root, storage_hash.data, 32) != 0)
+    return c4_state_add_error(state, "storage proof of the slot does not match the storage hash of the contract!");
+  if (rlp_decode(&leaf, 0, &leaf) != RLP_ITEM || !leaf.len || leaf.len > 32)
+    return c4_state_add_error(state, "invalid storage value of the slot!");
+
+  // storage values are stored without leading zeros
+  memcpy(value + 32 - leaf.len, leaf.data, leaf.len);
+  return C4_SUCCESS;
+}
+
+c4_status_t eth_verify_storage_slot(c4_state_t* state, ssz_ob_t account, const address_t address, const bytes32_t slot, bytes_t state_root, bytes32_t value) {
+  return verify_single_storage_proof(state, account, address, slot, state_root, NULL, value);
+}
+
+c4_status_t eth_verify_storage_proof(c4_state_t* state, ssz_ob_t account, const address_t address, bytes_t state_root, bytes32_t slot, bytes32_t value) {
+  memset(slot, 0, 32);
+  return verify_single_storage_proof(state, account, address, NULL, state_root, slot, value);
+}
+
 INTERNAL c4_status_t eth_fetch_account_code(verify_ctx_t* ctx, call_account_t* ac) {
   char             tmp[200];
   storage_plugin_t cache  = {0};
@@ -140,7 +244,7 @@ INTERNAL c4_status_t eth_fetch_account_code(verify_ctx_t* ctx, call_account_t* a
   c4_get_storage_config(&cache);
   bprintf(&buf, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\": \"eth_getCode\", \"params\": [\"0x%x\", \"latest\"]}", bytes(ac->address, 20));
   bytes32_t hash = {0};
-  keccak(buf.data, hash);
+  c4_chain_request_id(hash, ctx->chain_id, buf.data);
   data_request_t* req = c4_state_get_data_request_by_id(&ctx->state, hash);
   if (req && req->response.data) {
     buffer_reset(&buf);
@@ -236,19 +340,23 @@ eth_account_field_t eth_account_get_field(verify_ctx_t* ctx) {
   return ETH_ACCOUNT_NONE;
 }
 
-static bytes_t get_leaf(ssz_ob_t proof) {
-  bytes_t node = ssz_at(proof, ssz_len(proof) - 1).bytes;
-  if (rlp_decode(&node, 0, &node) != RLP_LIST) return NULL_BYTES;
-  int len = rlp_decode(&node, -1, NULL);
-
-  if (len == 17)
-    rlp_decode(&node, 16, &node);
-  else if (len == 2)
-    rlp_decode(&node, 1, &node);
-  else
-    return NULL_BYTES;
-
-  return node;
+/**
+ * Returns the RLP encoded account an account proof holds for its address.
+ *
+ * The last node of an account proof is only the account if the proof is an inclusion
+ * proof. The proof of an account which does not exist may end in the leaf of another
+ * account, whose values must not be returned.
+ *
+ * @param proof the account proof (`accountProof` and `address`), already verified against the state root
+ * @return the RLP encoded account, or `NULL_BYTES` if the account does not exist
+ */
+static bytes_t get_account(ssz_ob_t* proof) {
+  bytes32_t path    = {0};
+  bytes32_t root    = {0};
+  bytes_t   account = {0};
+  keccak(ssz_get(proof, "address").bytes, path);
+  if (patricia_verify(root, bytes(path, 32), ssz_get(proof, "accountProof"), &account) != PATRICIA_FOUND) return NULL_BYTES;
+  return account;
 }
 
 bool eth_account_verify_data(verify_ctx_t* ctx, address_t verified_address, eth_account_field_t field, bytes_t values) {
@@ -256,7 +364,8 @@ bool eth_account_verify_data(verify_ctx_t* ctx, address_t verified_address, eth_
   bytes32_t expected_value = {0};
   buffer_t  address_buf    = stack_buffer(expected_value);
   bytes_t   req_address    = json_as_bytes(json_at(ctx->args, 0), &address_buf);
-  if (req_address.data && (req_address.len != 20 || memcmp(req_address.data, verified_address, 20) != 0)) RETURN_VERIFY_ERROR(ctx, "proof does not match the address in request");
+  // the address has to be readable: a value which can not be compared must not pass
+  if (!req_address.data || req_address.len != 20 || memcmp(req_address.data, verified_address, 20) != 0) RETURN_VERIFY_ERROR(ctx, "proof does not match the address in request");
   if (!data.def) RETURN_VERIFY_ERROR(ctx, "invalid data!");
   if (data.def->type == SSZ_TYPE_NONE) {
     switch (field) {
@@ -278,7 +387,7 @@ bool eth_account_verify_data(verify_ctx_t* ctx, address_t verified_address, eth_
       case ETH_ACCOUNT_PROOF: {
         ssz_builder_t builder       = ssz_builder_for_type(ETH_SSZ_DATA_PROOF);
         ssz_ob_t      storage_proof = ssz_get(&ctx->proof, "storageProof");
-        bytes_t       account       = get_leaf(ssz_get(&ctx->proof, "accountProof"));
+        bytes_t       account       = get_account(&ctx->proof);
         bytes_t       value         = {0};
         // Address is authoritative from the proof container (verified against the
         // trie path when the account leaf is checked).

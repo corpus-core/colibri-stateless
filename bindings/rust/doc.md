@@ -151,6 +151,10 @@ let client = Colibri::builder(1)
 
     // Optional local sources for local / hybrid proofs.
     .eth_rpcs(vec!["https://eth.llamarpc.com".into()])
+    // Optional L1 execution RPCs. This mainnet client keeps using `eth_rpcs`.
+    // An EEZ L2 client (e.g. RollupX) sends L1 requests here; an empty list uses
+    // the built-in defaults for that L1 (Ethereum mainnet).
+    .l1_eth_rpcs(vec!["https://eth.llamarpc.com".into()])
     .beacon_apis(vec!["https://lodestar-mainnet.chainsafe.io".into()])
     .checkpointz(vec!["https://checkpointz.example".into()])
 
@@ -174,6 +178,13 @@ let client = Colibri::builder(1)
 
 The builder is fully chainable; every setter has a sensible default so
 you only override what you need.
+
+`l1_eth_rpcs` is optional. A request whose chain id is the L1 returned by
+`c4_get_l1_chain_id_for_l2`, and different from the client chain, uses that
+list. The function currently always returns Ethereum mainnet (`1`). An empty
+list uses the built-in default execution RPCs for that L1. Requests for the
+configured chain keep using `eth_rpcs`, including when that chain is already
+mainnet. Any other chain id is an error.
 
 ### Core methods
 
@@ -402,7 +413,16 @@ the mechanism you use to decode CCIP-Read / `OffchainLookup` errors.
 
 The crate is intentionally lean:
 
-- `default = []` (no cargo features today).
+- `default = ["op"]`.
+- `op` -- enable the OP-Stack verifier and prover in the underlying C
+  core (`CHAIN_OP=ON`). On by default so verifying Base, OP Mainnet
+  and other OP-Stack rollups works out of the box. Disable with
+  `--no-default-features` for Ethereum-only consumers who want to
+  avoid pulling the OP module into their binary. Only affects the
+  CMake path (monorepo checkout); the pre-built release tarballs
+  downloaded from GitHub always contain OP support. When disabled,
+  the dispatcher returns `Unsupported chain` for OP-Stack chain
+  IDs; Ethereum-family IDs are unaffected.
 - All the heavy lifting -- rustls, tokio, reqwest -- is pulled in
   through minimal feature selections so cross-compilation and audits
   stay predictable.

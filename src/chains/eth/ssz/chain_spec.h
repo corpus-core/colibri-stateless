@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -30,7 +30,17 @@ extern "C" {
 
 #include "chains.h"
 #include "common.h"
+#include "json.h"
 #include "ssz.h"
+
+// Sentinels that terminate the per-chain `fork_epochs` arrays. `fork_epochs`
+// is an ascending sequence of activation epochs (one entry per fork id from
+// Altair upward). `NOT_ASSIGNED_YET` marks a known fork whose epoch has not
+// been scheduled yet; `FORKS_END` marks the end of the array. `FORKS_END`
+// MUST stay strictly less than `NOT_ASSIGNED_YET` so a single `>= FORKS_END`
+// test rejects both sentinels.
+#define NOT_ASSIGNED_YET 0xffffffffffffffffULL
+#define FORKS_END        0xfffffffffffffffeULL
 
 typedef enum {
   C4_FORK_PHASE0    = 0,
@@ -69,20 +79,54 @@ typedef struct {
   uint64_t max_blobs_per_block;
 } eth_blob_params_t;
 
+// Per-chain configuration consumed by the verifier / prover. Instances live
+// either in the static `chain_data[]` table (fully immutable, protected via
+// the array being `static const`) or in the heap-backed runtime extras added
+// through `c4_eth_register_chain`. Individual members intentionally do NOT
+// carry `const` — writing through a struct-level `const` from the static
+// table is still forbidden by the type of the surrounding array, while the
+// runtime extras need to be assignable field-by-field without casting away
+// qualifiers (which would be UB on genuinely `const` members).
 typedef struct {
   chain_id_t                 chain_id;
-  const uint64_t*            fork_epochs;
-  const bytes32_t            genesis_validators_root;
-  const bytes32_t            zk_sync_keys_root;        // initial zk sync keys root
-  const int                  slots_per_epoch_bits;     // 5 = 32 slots per epoch
-  const int                  epochs_per_period_bits;   // 8 = 256 epochs per period
-  const uint64_t             weak_subjectivity_epochs; // max epochs before checkpoint validation required
+  const uint64_t*            fork_epochs; // fork activation epochs, FORKS_END-terminated
+  bytes32_t                  genesis_validators_root;
+  bytes32_t                  zk_sync_keys_root;        // initial zk sync keys root
+  int                        slots_per_epoch_bits;     // 5 = 32 slots per epoch
+  int                        epochs_per_period_bits;   // 8 = 256 epochs per period
+  uint64_t                   weak_subjectivity_epochs; // max epochs before checkpoint validation required
   fork_version_func_t        fork_version_func;
+  const uint8_t*             fork_versions;               // optional: pointer to `(C4_FORK_MAX + 1) * 4` bytes; one 4-byte fork version per fork id (phase0 .. HEZE). NULL → use `fork_version_func`. Chains registered through `c4_eth_register_chain` set both: `fork_version_func = generic_fork_version` and this table.
   const eth_blob_schedule_t* blob_schedule;               // EIP-7892 blob schedule, DESCENDING by timestamp, {0,0}-terminated; NULL uses Cancun default
   uint64_t                   min_blob_base_fee;           // MIN_BLOB_BASE_FEE (`minBlobGasPrice`); 0 uses Ethereum's default (1 wei). Gnosis / Chiado use 1e9.
   const eth_blob_params_t*   blob_params;                 // CL BLOB_SCHEDULE, DESCENDING by epoch, {*,0}-terminated; NULL = empty
   uint64_t                   max_blobs_per_block_electra; // MAX_BLOBS_PER_BLOCK_ELECTRA; 0 uses Ethereum's default (9). Gnosis / Chiado use 2.
 } chain_spec_t;
+
+/**
+ * Registers an additional `chain_spec_t` at runtime from a JSON description.
+ *
+ * Called via the generated `c4_register_chain(state, C4_CHAIN_TYPE_ETHEREUM,
+ * data)` dispatcher. The JSON schema is validated inside the function; see
+ * the public header `src/util/chains.h` for the reference layout. All inner
+ * arrays (`fork_epochs`, `fork_versions`, `blob_schedule`, `blob_params`)
+ * are copied onto the heap and owned by the registry for the lifetime of
+ * the process; the caller may free its input immediately.
+ *
+ * @param state state collecting the error message on failure (must not be NULL)
+ * @param data parsed JSON body with one chain description
+ * @return true on success, false with `state->error` populated on failure
+ */
+bool c4_eth_register_chain(c4_state_t* state, json_t data);
+
+/**
+ * Resets the runtime-registered Ethereum chain specs.
+ *
+ * Only intended for tests: frees every heap-allocated side table owned by
+ * entries previously added through `c4_eth_register_chain` and empties the
+ * extras array. Built-in chains in `chain_data[]` are unaffected.
+ */
+void c4_eth_reset_chain_spec_registry(void);
 
 bool      c4_chain_genesis_validators_root(chain_id_t chain_id, bytes32_t genesis_validators_root);
 fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch);
@@ -97,6 +141,42 @@ fork_id_t c4_chain_fork_id(chain_id_t chain_id, uint64_t epoch);
  */
 bool                c4_chain_schedules_fork(chain_id_t chain_id, fork_id_t fork);
 const chain_spec_t* c4_eth_get_chain_spec(chain_id_t id);
+
+/**
+ * Returns the activation epoch of `fork` on `chain_id`, honouring the
+ * Beacon-API overlay published by `fork_schedule_cache` (if present) and
+ * falling back to the built-in `fork_epochs` table otherwise.
+ *
+ * Returns `0` for `C4_FORK_PHASE0` (genesis), `NOT_ASSIGNED_YET` when the
+ * fork is not scheduled on `chain_id`, and `NOT_ASSIGNED_YET` when the
+ * chain is unknown. Use this helper instead of indexing `spec->fork_epochs`
+ * directly so a fork whose activation epoch was refreshed from the Beacon
+ * node is picked up uniformly across verifier, prover and server code paths.
+ *
+ * @param chain_id chain whose schedule to query
+ * @param fork fork id whose activation epoch to resolve
+ * @return activation epoch, `0` for Phase0, or `NOT_ASSIGNED_YET` when unscheduled
+ */
+uint64_t c4_chain_fork_activation_epoch(chain_id_t chain_id, fork_id_t fork);
+
+/**
+ * Reports whether the sync-period gap from `from_period` to `to_period` is
+ * strictly longer than the chain's Weak Subjectivity Period.
+ *
+ * The gap is measured in epochs: `(to_period - from_period) << epochs_per_period_bits`.
+ * Equality with `weak_subjectivity_epochs` is not exceeded. A NULL `spec`, or
+ * `to_period <= from_period`, is not exceeded.
+ *
+ * Existing clients anchor prover-supplied sync data against checkpointz only when
+ * this is true. A period difference of one (256 epochs on mainnet) is inside the
+ * period (`weak_subjectivity_epochs` is 3682).
+ *
+ * @param spec chain spec supplying `epochs_per_period_bits` and `weak_subjectivity_epochs`
+ * @param from_period newest sync period the client already trusts
+ * @param to_period sync period the update would install
+ * @return true when the epoch gap is greater than `weak_subjectivity_epochs`
+ */
+bool c4_eth_wsp_exceeded(const chain_spec_t* spec, uint64_t from_period, uint64_t to_period);
 
 /**
  * Computes `hash_tree_root(ForkData(fork_version, genesis_validators_root))`
@@ -188,6 +268,22 @@ gindex_t c4_next_sync_committee_gindex(chain_id_t chain_id, uint64_t slot);
  * @return Generalized index used to build/verify the finality Merkle proof
  */
 gindex_t c4_finalized_root_gindex(chain_id_t chain_id, uint64_t slot);
+
+/**
+ * Returns the generalized index of `current_justified_checkpoint.root` within `BeaconState` for the fork active at `slot`.
+ *
+ * The field sits immediately before `finalized_checkpoint`, so the root is two positions to the left of `c4_finalized_root_gindex` and the branch has the same depth:
+ * - Deneb:   103
+ * - Electra: 167 (Fulu keeps the Electra layout for these fields)
+ * - Gloas:   733
+ *
+ * A `"safe"` request verifies `signatureFinalized` against this index. A `"finalized"` request keeps `c4_finalized_root_gindex`. The proof does not store the index.
+ *
+ * @param chain_id Chain identifier used to look up fork epochs
+ * @param slot Beacon slot; used to derive the epoch and thus the active fork
+ * @return Generalized index used to build/verify the justified-checkpoint Merkle proof
+ */
+gindex_t c4_current_justified_root_gindex(chain_id_t chain_id, uint64_t slot);
 
 /**
  * Returns the generalized index of the `historical_summaries` field within `BeaconState`

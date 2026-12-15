@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -196,9 +196,11 @@ static bool get_tx_index_and_block(verify_ctx_t* ctx, bytes32_t requested_hash, 
     else {
       uint64_t now  = (uint64_t) time(NULL);
       uint64_t last = pap_tx_cache_last_updated(ctx->chain_id);
+      // last == 0 means the in-memory snapshot was restored from storage and
+      // has not been fetched from the prover in this session.
       if ((ctx->flags & VERIFY_FLAG_REMOTE_PROVER) &&
-          last > 0 && now >= last &&
-          now - last >= PAP_TX_CACHE_STALE_THRESHOLD_S) {
+          now >= last &&
+          (last == 0 || now - last >= PAP_TX_CACHE_STALE_THRESHOLD_S)) {
         if (fetch_tx_cache_from_server(ctx) != C4_SUCCESS) return false;
         if (pap_tx_cache_get(ctx->chain_id, requested_hash, block_number, tx_index))
           return true;
@@ -266,6 +268,11 @@ static bool pap_tx_receipt(verify_ctx_t* ctx) {
     bytes_t raw_receipt = ssz_at(receipts, i).bytes;
     if (!c4_write_receipt_data_from_raw(ctx, &builder, raw_tx, raw_receipt, el_block_hash, blk_num, i,
                                         base_fee, excess_blob_gas, block_ts,
+#ifdef CHAIN_ARB
+                                        c4_arb_header_l1_block_number(el_header),
+#else
+                                        0,
+#endif
                                         &prev_cumulative, &next_log_index))
       RETURN_VERIFY_ERROR(ctx, "invalid receipt data from RLP!");
   }

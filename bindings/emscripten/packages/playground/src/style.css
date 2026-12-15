@@ -25,9 +25,61 @@ body {
 }
 
 .app {
-    max-width: 860px;
+    max-width: 1400px;
     margin: 0 auto;
     padding: 2rem 1.25rem 4rem;
+}
+
+/* Two-column workspace: inputs on the left, results on the right. Falls
+   back to a single column below 1024px, matching the previous layout. */
+.workspace {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+}
+
+@media (min-width: 1024px) {
+    .workspace {
+        /* Keep the input column from stealing all the space on wide
+           viewports; a slightly narrower left column keeps the config
+           panel compact and leaves more room for the explanation. */
+        grid-template-columns: minmax(0, 7fr) minmax(0, 8fr);
+        gap: 1.25rem;
+        align-items: start;
+    }
+}
+
+.col {
+    min-width: 0;
+}
+
+/* Initial-state hint shown in the right column before anything has
+   been generated. Hidden automatically as soon as progress, result, or
+   error becomes visible. */
+.result-placeholder {
+    color: var(--muted);
+    font-size: .9rem;
+}
+
+.result-placeholder p {
+    margin: 0;
+}
+
+.col-right:has(
+    > #progress-wrap:not(.hidden),
+    > #result:not(.hidden),
+    > #error:not(.hidden)
+) .result-placeholder {
+    display: none;
+}
+
+/* On narrow viewports the right column sits below the left column,
+   so the placeholder would just repeat the button's call to action.
+   Hide it in the single-column fallback. */
+@media (max-width: 1023px) {
+    .result-placeholder {
+        display: none;
+    }
 }
 
 header {
@@ -103,50 +155,105 @@ header .sub {
     color: #111;
 }
 
-.features {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: .75rem;
-    margin-bottom: 1.5rem;
-}
-
-.feature {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
-    border-radius: var(--radius);
-    padding: .85rem 1rem;
+/* Compact trust row that replaces the three feature cards. Keeps the same
+   three documentation links without their own panel chrome. */
+.trust-row {
     display: flex;
-    flex-direction: column;
-}
-
-.feature h3 {
-    margin: 0 0 .3rem;
-    font-size: .95rem;
-    color: var(--accent);
-}
-
-.feature p {
-    margin: 0 0 .6rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem .7rem;
+    margin: -.4rem 0 1.1rem;
     font-size: .82rem;
     color: var(--muted);
 }
 
-.feature-link {
-    margin-top: auto;
-    font-size: .8rem;
+.trust-row a {
     color: var(--accent);
     text-decoration: none;
-    font-weight: 600;
 }
 
-.feature-link:hover {
+.trust-row a:hover {
     color: var(--accent-hover);
     text-decoration: underline;
 }
 
+.trust-sep {
+    color: var(--muted);
+    opacity: .5;
+}
+
+/* Example transactions above the Transaction panel. Rendered from a static
+   list in main.ts so calldata is encoded with ethers.Interface at load time. */
+.examples {
+    margin-bottom: 1rem;
+}
+
+.examples h2 {
+    font-size: 1rem;
+    margin: 0 0 .6rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .05em;
+}
+
+.examples-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: .6rem;
+    margin-bottom: .5rem;
+}
+
+.examples-hint {
+    margin: 0;
+    font-size: .76rem;
+    color: var(--muted);
+}
+
+.example-card {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    text-align: left;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border);
+    border-radius: var(--radius);
+    padding: .7rem .85rem;
+    color: var(--text);
+    cursor: pointer;
+    font: inherit;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+.example-card:hover:not(:disabled) {
+    border-color: var(--accent);
+    border-left-color: var(--accent);
+}
+
+.example-card.selected {
+    border-color: var(--accent);
+    border-left-color: var(--accent);
+    background: rgba(214, 162, 72, .1);
+}
+
+.example-card:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.example-card strong {
+    font-size: .9rem;
+    color: var(--accent);
+}
+
+.example-card span {
+    font-size: .76rem;
+    color: var(--muted);
+    line-height: 1.35;
+}
+
 @media (max-width: 680px) {
-    .features {
+    .examples-grid {
         grid-template-columns: 1fr;
     }
 }
@@ -292,25 +399,229 @@ details.config[open]>summary::before {
     gap: 1.25rem;
 }
 
-.tabs {
+/* Secondary mode switcher below the Tx form. The Tx-object form is the
+   default view; the other inputs are reachable as subtle text links so the
+   panel does not open with a prominent four-tab bar. */
+.mode-links {
     display: flex;
-    gap: .4rem;
-    margin-bottom: .85rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem .5rem;
+    margin-top: .85rem;
+    padding-top: .75rem;
+    border-top: 1px solid var(--border);
+    font-size: .78rem;
 }
 
-.tab {
+.mode-link {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 0;
+    cursor: pointer;
+    font: inherit;
+    font-size: .78rem;
+}
+
+.mode-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+}
+
+.mode-link.active {
+    color: var(--accent);
+    text-decoration: underline;
+    cursor: default;
+}
+
+.mode-sep {
+    color: var(--muted);
+    opacity: .45;
+}
+
+.samples-toolbar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: .75rem;
+    margin-bottom: .35rem;
+}
+
+.samples-toolbar .hint {
+    margin: 0;
+}
+
+#samples-refresh {
     background: transparent;
     border: 1px solid var(--border);
-    color: var(--muted);
-    padding: .4rem .9rem;
+    color: var(--text);
+    padding: .35rem .8rem;
     border-radius: 6px;
     cursor: pointer;
+    flex-shrink: 0;
 }
 
-.tab.active {
-    background: var(--accent);
+#samples-refresh:hover {
     border-color: var(--accent);
-    color: var(--on-accent);
+    color: var(--accent);
+}
+
+#samples-refresh:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+#samples-status {
+    min-height: 1.1rem;
+    margin-bottom: .45rem;
+}
+
+.samples-list {
+    max-height: 320px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #0d1117;
+}
+
+.sample-head,
+.sample-row {
+    display: grid;
+    grid-template-columns: 11.5rem minmax(6rem, 1fr) minmax(6rem, 1.2fr);
+    gap: .75rem;
+    align-items: center;
+}
+
+.sample-head {
+    position: sticky;
+    top: 0;
+    padding: .4rem .7rem;
+    font-size: .72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--muted);
+    background: #12141a;
+    border-bottom: 1px solid var(--border);
+}
+
+.sample-row {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    padding: .45rem .7rem;
+    cursor: pointer;
+    font: inherit;
+    font-size: .82rem;
+}
+
+.sample-row:last-child {
+    border-bottom: none;
+}
+
+.sample-row:hover {
+    background: rgba(214, 162, 72, .08);
+}
+
+.sample-row.selected {
+    background: rgba(214, 162, 72, .16);
+}
+
+.sample-hash,
+.sample-fn {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: .78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sample-hash {
+    color: var(--accent);
+}
+
+.sample-contract,
+.sample-fn {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sample-fn {
+    color: var(--muted);
+}
+
+.sample-fields {
+    margin-top: .85rem;
+}
+
+.sample-hash-field {
+    display: flex;
+    flex-direction: column;
+    gap: .3rem;
+    margin-bottom: .75rem;
+    font-size: .82rem;
+    color: var(--muted);
+}
+
+.sample-hash-row {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: .45rem .6rem;
+    min-width: 0;
+}
+
+#sample-txhash {
+    flex: 1;
+    min-width: 0;
+    color: var(--accent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: .82rem;
+    word-break: break-all;
+    text-decoration: none;
+}
+
+#sample-txhash:hover {
+    text-decoration: underline;
+}
+
+#sample-txhash-copy {
+    flex-shrink: 0;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: .25rem .65rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: .78rem;
+}
+
+#sample-txhash-copy:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.sample-fields input[readonly],
+.sample-fields textarea[readonly] {
+    cursor: default;
+}
+
+@media (max-width: 680px) {
+    .sample-head {
+        display: none;
+    }
+
+    .sample-row {
+        grid-template-columns: 1fr;
+        gap: .1rem;
+    }
 }
 
 .actions {

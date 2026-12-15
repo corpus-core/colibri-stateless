@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -67,8 +67,8 @@ void c4_eth_eip191_digest_32(const bytes32_t message, bytes32_t out_digest) {
 static inline bool is_checkpoint_proof_variant(ssz_ob_t ob) {
   return ob.def &&
          ob.def->type == SSZ_TYPE_CONTAINER &&
-         (strcmp(ob.def->name, "CheckpointProof") == 0 ||
-          strcmp(ob.def->name, "checkpoint") == 0);
+         (strcmp(ob.def->name, ETH_SSZ_NAME_CHECKPOINT_PROOF) == 0 ||
+          strcmp(ob.def->name, ETH_SSZ_NAME_CHECKPOINT) == 0);
 }
 
 #ifdef USE_CHECKPOINTZ
@@ -77,7 +77,7 @@ static inline bool is_checkpoint_proof_variant(ssz_ob_t ob) {
 #define AGGREGATE_PUBKEY_TAIL_BYTES  16 // = 48 - 32
 #define BEACON_BLOCK_HEADER_SIZE     112
 
-INTERNAL c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t checkpoint_proof, bytes32_t pubkeys_root) {
+INTERNAL c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t checkpoint_proof, bytes32_t pubkeys_root, uint64_t keys_period) {
   // Defense-in-depth: surface malformed inputs as explicit errors before invoking the
   // `void`-returning `ssz_verify_single_merkle_proof`. All structural checks run *before*
   // the `ssz_get_uint64`/`ssz_get` field reads so a misshaped container cannot silently
@@ -105,7 +105,21 @@ INTERNAL c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t chec
   if (slot == 0)
     RETURN_VERIFY_ERROR_STATUS(ctx, "checkpoint_proof: slot is zero");
 
-  uint64_t gindex = c4_current_sync_committee_gindex(ctx->chain_id, slot);
+  // The pubkeys belong to `keys_period`. A header in that period authenticates them
+  // as currentSyncCommittee. A header one period earlier authenticates them as
+  // nextSyncCommittee (the finalized head has not entered the new period yet).
+  // Any other gap is a different committee, so the branch cannot be the anchor.
+  const chain_spec_t* spec = c4_eth_get_chain_spec(ctx->chain_id);
+  if (!spec)
+    RETURN_VERIFY_ERROR_STATUS(ctx, "checkpoint_proof: missing chain spec");
+  uint64_t header_period = period_for_slot(slot, spec);
+  gindex_t gindex        = 0;
+  if (header_period == keys_period)
+    gindex = c4_current_sync_committee_gindex(ctx->chain_id, slot);
+  else if (header_period + 1 == keys_period)
+    gindex = c4_next_sync_committee_gindex(ctx->chain_id, slot);
+  else
+    RETURN_VERIFY_ERROR_STATUS(ctx, "checkpoint_proof: header period does not match sync committee period");
   if (gindex == 0)
     RETURN_VERIFY_ERROR_STATUS(ctx, "checkpoint_proof: unknown fork gindex");
 
@@ -120,7 +134,8 @@ INTERNAL c4_status_t c4_verify_checkpoint_proof(verify_ctx_t* ctx, ssz_ob_t chec
   bytes32_t sync_committee_root = {0};
   sha256_merkle(bytes(pubkeys_root, 32), bytes(aggregate_root, 32), sync_committee_root);
 
-  // 3. Walk the currentSyncCommittee branch up to the anchor header's state_root.
+  // 3. Walk the currentSyncCommittee or nextSyncCommittee branch up to the anchor
+  //    header's state_root. The gindex selected above is the one the branch was built for.
   bytes32_t computed_state_root = {0};
   ssz_verify_single_merkle_proof(proof_ob.bytes, sync_committee_root, gindex, computed_state_root);
   if (memcmp(computed_state_root, state_root.bytes.data, 32) != 0)
@@ -209,7 +224,7 @@ static bool update_light_client_update(verify_ctx_t* ctx, ssz_ob_t* update) {
   return c4_set_sync_period(period, ssz_get(&sync_committee, "pubkeys").bytes, ctx->chain_id, previous_pubkeys_hash);
 }
 static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_t attested_header, ssz_ob_t signatures) {
-  if (!checkpoint_ob.def || strcmp(checkpoint_ob.def->name, "headerChain"))
+  if (!checkpoint_ob.def || strcmp(checkpoint_ob.def->name, ETH_SSZ_NAME_HEADER_CHAIN))
     RETURN_VERIFY_ERROR(ctx, "invalid checkpoint, must be a headerChain!");
   ssz_ob_t  signed_header = ssz_get(&checkpoint_ob, "header");
   bytes32_t checkpoint    = {0};
@@ -231,7 +246,7 @@ static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_
 
     if (memcmp(last_block_root, ssz_get(&signed_header, "parentRoot").bytes.data, 32))
       RETURN_VERIFY_ERROR(ctx, "invalid parent root in zkproof for header proof!");
-    log_debug("verified all %d headers", header_count);
+    log_debug_full("verified all %d headers", header_count);
   }
 
   if (signatures.def->type != SSZ_TYPE_LIST) RETURN_VERIFY_ERROR(ctx, "invalid signatures!");
@@ -244,7 +259,7 @@ static bool verify_signatures(verify_ctx_t* ctx, ssz_ob_t checkpoint_ob, ssz_ob_
     uint8_t   pub_keys[64] = {0};
     address_t address      = {0};
     bytes32_t digest       = {0};
-    log_debug("verifiy %d of %d signatures", i, signatures_len);
+    log_debug_full("verifiy %d of %d signatures", i, signatures_len);
 
     c4_eth_eip191_digest_32(checkpoint, digest);
     if (!secp256k1_recover(digest, ssz_at(signatures, i).bytes, pub_keys))
@@ -281,10 +296,12 @@ static uint32_t cached_highest_period(chain_id_t chain_id) {
  * Weak Subjectivity Period for the given chain. Used to decide whether the prover-supplied
  * sync data requires a checkpointz anchor.
  */
+// Same predicate as `c4_eth_wsp_exceeded`. LCSyncData consults it: inside the WSP the BLS
+// chain from the stored committee is the anchor. ZKSyncData does not, while the proof is
+// Groth16, because Groth16 on BN254 is not a second factor; that path anchors every update
+// until the proofs are SP1 compressed proofs.
 static bool wsp_exceeded(const chain_spec_t* spec, uint32_t highest_known_period, uint32_t target_period) {
-  if (!spec || target_period <= highest_known_period) return false;
-  uint64_t epoch_diff = ((uint64_t) (target_period - highest_known_period)) << spec->epochs_per_period_bits;
-  return epoch_diff > spec->weak_subjectivity_epochs;
+  return c4_eth_wsp_exceeded(spec, highest_known_period, target_period);
 }
 
 static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
@@ -330,7 +347,9 @@ static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
     }
     if (!found_lcu) RETURN_VERIFY_ERROR_STATUS(ctx, "CheckpointProof: no LCU covers the bootstrap period");
 
-    TRY_ASYNC(c4_verify_checkpoint_proof(ctx, bootstrap, lcu_pubkeys_root));
+    // The extracted pubkeys are nextSyncCommittee of period `cp_period - 1`, which is
+    // currentSyncCommittee of the checkpoint header's own period.
+    TRY_ASYNC(c4_verify_checkpoint_proof(ctx, bootstrap, lcu_pubkeys_root, cp_period));
   }
   else if (spec && updates_len) {
     // Legacy WSP pre-scan: only kicks in when the prover did NOT send a CheckpointProof.
@@ -354,6 +373,9 @@ static c4_status_t update_from_lc_sync_data(verify_ctx_t* ctx) {
     if (highest_finalized_slot) {
       // Map the finalized header to the period whose next sync committee these updates would
       // teach us about; matches the period that update_light_client_update() will persist.
+      // Inside the WSP the BLS chain from the stored committee is the anchor, so checkpointz
+      // runs only when that gap is exceeded. ZKSyncData stays unconditional while the proof
+      // is Groth16, because Groth16 on BN254 is not a second factor.
       uint32_t target_period = (uint32_t) period_for_slot(highest_finalized_slot, spec) + 1;
       if (wsp_exceeded(spec, highest_known, target_period)) {
         c4_status_t wsp_status = c4_verify_checkpointz_root(ctx, highest_finalized_slot, highest_finalized_root);
@@ -393,7 +415,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   if (chain_state.status == C4_STATE_SYNC_PERIODS) {
     for (int i = 0; i < MAX_SYNC_PERIODS; i++) {
       if (chain_state.data.periods[i] == period) {
-        log_debug("period %d already exists", period);
+        log_debug_full("period %d already exists", period);
         ctx->sync_data.def = &ssz_none;
         return C4_SUCCESS;
       }
@@ -419,20 +441,25 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   }
   else {
 #ifdef USE_CHECKPOINTZ
-    uint32_t highest_known = cached_highest_period(ctx->chain_id);
-    if (wsp_exceeded(spec, highest_known, period)) {
+    // Groth16 on BN254 is not a second factor, so the anchor runs for every ZK sync,
+    // not only when `wsp_exceeded(spec, cached_highest_period(ctx->chain_id), period)`.
+    // Restore that gate once sync proofs are SP1 compressed proofs. Witness signatures
+    // above stay the anchor for that path; this branch has none.
+    {
       ssz_ob_t checkpoint = ssz_get(&ctx->sync_data, "checkpoint");
 
-      // CheckpointProof variant: bootstrap-derived anchor with full pubkeys-cross-check.
+      // CheckpointProof variant: anchor with full pubkeys-cross-check.
       // The double-trust model requires the chain-of-trust (ZK proof public output =
-      // `pubkeys`) and the canonical anchor (checkpointz-confirmed Bootstrap header)
-      // to vouch for the same `currentSyncCommittee`. The cross-check happens *before*
-      // ZK-proof verification, so a forged `pubkeys` blob would be caught here without
-      // having to first absorb the cost of a 100 ms+ Groth16 verify on bogus data.
+      // `pubkeys`) and the canonical anchor (checkpointz-confirmed header) to vouch
+      // for the same committee: `currentSyncCommittee` when the header is already in
+      // `period`, or `nextSyncCommittee` when the header is still in the period before.
+      // The cross-check happens *before* ZK-proof verification, so a forged `pubkeys`
+      // blob would be caught here without having to first absorb the cost of a
+      // 100 ms+ Groth16 verify on bogus data.
       if (is_checkpoint_proof_variant(checkpoint)) {
         bytes32_t zk_pubkeys_root = {0};
         ssz_hash_tree_root(pub_keys, zk_pubkeys_root);
-        TRY_ASYNC(c4_verify_checkpoint_proof(ctx, checkpoint, zk_pubkeys_root));
+        TRY_ASYNC(c4_verify_checkpoint_proof(ctx, checkpoint, zk_pubkeys_root, period));
       }
       else {
         // Legacy headerChain / signature / historic variants: anchor only
@@ -441,8 +468,8 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
         // `period_store_zk_ssz.c`), NOT the attested header (typically mid-epoch);
         // checkpointz only serves epoch-boundary blocks. `historic` carries the
         // same `header` field as `headerChain`, so both share the anchor logic.
-        bool      have_header_field = checkpoint.def && (strcmp(checkpoint.def->name, "headerChain") == 0 ||
-                                                    strcmp(checkpoint.def->name, "historic") == 0);
+        bool      have_header_field = checkpoint.def && (strcmp(checkpoint.def->name, ETH_SSZ_NAME_HEADER_CHAIN) == 0 ||
+                                                    strcmp(checkpoint.def->name, ETH_SSZ_NAME_HISTORIC) == 0);
         ssz_ob_t  anchor_header     = have_header_field
                                           ? ssz_get(&checkpoint, "header")
                                           : header; // signature has no embedded anchor header; falls back to attested
@@ -455,8 +482,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
       }
     }
 #else
-    if (wsp_exceeded(spec, cached_highest_period(ctx->chain_id), period))
-      log_warn("ZK sync data crosses the Weak Subjectivity Period but USE_CHECKPOINTZ is disabled -- anchor cannot be verified");
+    log_warn("ZK sync data requires a checkpointz anchor but USE_CHECKPOINTZ is disabled -- anchor cannot be verified");
 #endif
   }
 
@@ -470,7 +496,7 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
   if (!c4_verify_zk_proof(proof, bytes(pub_inputs, 136), vk_hash.data)) RETURN_VERIFY_ERROR_STATUS(ctx, "invalid zk_proof!");
 
   if (!c4_set_sync_period(period, pub_keys.bytes, ctx->chain_id, previous_pubkeys_hash)) RETURN_VERIFY_ERROR_STATUS(ctx, "failed to store next sync committee!");
-  log_debug("zk proof verified successfully for period %d!", period);
+  log_debug_full("zk proof verified successfully for period %d!", period);
 
   // we may want to clean up the sync data, so we don't sync again.
   ctx->sync_data.def = &ssz_none;
@@ -480,17 +506,46 @@ static c4_status_t update_from_zk_sync_data(verify_ctx_t* ctx) {
 #endif
 }
 
-INTERNAL c4_status_t c4_update_from_sync_data(verify_ctx_t* ctx) {
+/**
+ * Applies `ctx->sync_data` to the sync committee state of `ctx->chain_id`.
+ *
+ * Empty sync data succeeds immediately. Non-empty sync data on a chain without
+ * a beacon chain spec is rejected. Callers that settle on an L1 switch
+ * `ctx->chain_id` to that L1 first (`TRY_AS_L1`).
+ *
+ * @param ctx verification context; `ctx->chain_id` must be the chain that owns the sync committee
+ * @return `C4_SUCCESS`, `C4_PENDING`, or `C4_ERROR`
+ */
+static c4_status_t update_from_sync_data(verify_ctx_t* ctx) {
   if (ssz_is_error(ctx->sync_data)) RETURN_VERIFY_ERROR_STATUS(ctx, "invalid sync_data!");
   if (ctx->sync_data.def->type == SSZ_TYPE_NONE) return C4_SUCCESS;
+  // LC and ZK updates read slots_per_epoch_bits from the spec. OP has none;
+  // failing here avoids that dereference. EEZ and Arbitrum One already run as their L1.
+  if (c4_eth_get_chain_spec(ctx->chain_id) == NULL)
+    RETURN_VERIFY_ERROR_STATUS(ctx, "sync data requires a chain spec");
 
-  log_debug("c4_update_from_sync_data: %s", (char*) ctx->sync_data.def->name);
-  if (strcmp(ctx->sync_data.def->name, "LCSyncData") == 0)
+  log_debug_full("c4_update_from_sync_data: %s", (char*) ctx->sync_data.def->name);
+  if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_LC_SYNC_DATA) == 0)
     return update_from_lc_sync_data(ctx);
-  else if (strcmp(ctx->sync_data.def->name, "ZKSyncData") == 0)
+  else if (strcmp(ctx->sync_data.def->name, ETH_SSZ_NAME_ZK_SYNC_DATA) == 0) {
+    // A prover-supplied Groth16 sync proof is accepted only when the caller opted in.
+    // Otherwise a malicious prover can deliver one after the host set zk_proof to false.
+    if ((ctx->flags & VERIFY_FLAG_ACCEPT_ZK_PROOF) == 0)
+      RETURN_VERIFY_ERROR_STATUS(ctx, "zk_proof rejected: verifier did not allow zk sync data");
     return update_from_zk_sync_data(ctx);
+  }
   else
     RETURN_VERIFY_ERROR_STATUS(ctx, "unknown sync_data type!");
+}
+
+INTERNAL c4_status_t c4_update_from_sync_data(verify_ctx_t* ctx) {
+  // Sync data always describes the sync committee of the chain that finalizes the
+  // blocks. For an L2 that settles on L1 (EEZ, Arbitrum One) this is the L1 chain: periods, the
+  // chain state and every request issued while syncing must use the L1 chain id.
+  // `c4_get_l1_chain_id_for_l2` returns the chain itself for all other chains.
+  // The caller's chain id is restored on every path, including PENDING and ERROR.
+  TRY_AS_L1(update_from_sync_data(ctx));
+  return C4_SUCCESS;
 }
 
 fork_id_t c4_eth_get_fork_for_lcb(chain_id_t chain_id, bytes_t data) {

@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -29,6 +29,7 @@ export interface C4W {
     _c4w_req_set_response: (reqPtr: number, data: number, len: number, node_index: number) => void;
     _c4w_req_set_error: (reqPtr: number, error: number, node_index: number) => void;
     _c4w_get_method_type: (chain_id: bigint, method: number, params: number, flags: number) => number;
+    _c4w_get_l1_chain_id_for_l2: (chain_id: bigint) => bigint;
     _c4w_create_verify_ctx: (proof: number, proof_len: number, method: number, args: number, chain_id: bigint, trusted_checkpoint: number, witness_keys: number, flags: number, min_latest_block_ts: bigint) => number;
     _c4w_free_verify_ctx: (verifyCtx: number) => void;
     _c4w_verify_proof: (verifyCtx: number) => number;
@@ -39,6 +40,8 @@ export interface C4W {
     _c4w_free_rpc_ctx: (ctx: number) => void;
     _c4w_set_checkpoint: (chainId: bigint, checkpoint: number) => void;
     _c4w_reset_caches: () => void;
+    /** Returns a heap pointer to a 0-terminated UTF-8 error string, or `0` on success. */
+    _c4w_configure_chain: (conf: number) => number;
     _c4w_rpc_ctx_set_witness_keys: (ctx: number, keys: number) => void;
     _c4w_rpc_ctx_set_proxy_urls: (ctx: number, rpc_urls: number, beacon_urls: number) => void;
     _c4w_rpc_ctx_set_min_latest_block_ts: (ctx: number, ts: bigint) => void;

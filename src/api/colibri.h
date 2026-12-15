@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -32,6 +32,11 @@ typedef struct {
   uint8_t* data;
 } bytes_t;
 #define BYTES_T_DEFINED
+#endif
+
+#ifndef C4_CHAIN_ID_T_DEFINED
+#define C4_CHAIN_ID_T_DEFINED
+typedef uint64_t chain_id_t;
 #endif
 
 // : APIs
@@ -1004,11 +1009,17 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index);
  * @param trusted_checkpoint Optional trusted checkpoint as hex string (0x-prefixed, 66 chars),
  *                           or NULL/empty string to use the default checkpoint for this chain
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF`.
  *              `VERIFY_FLAG_SKIP_WSP_CHECK` disables the Weak Subjectivity Period anchor
  *              against `checkpointz` for prover-supplied or self-fetched sync committee
  *              data. SECURITY: only safe when another trust anchor (witness signatures,
- *              hard-coded checkpoint, signed package) is in place. Use `0` for default.
+ *              hard-coded checkpoint, signed package) is in place.
+ *              `VERIFY_FLAG_ACCEPT_ZK_PROOF` allows a prover-supplied `ZKSyncData` section.
+ *              Without it the verifier rejects ZK sync data. Set it only when the host
+ *              also requested a ZK sync proof. `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              disables the automatic Beacon-API `/eth/v1/config/fork_schedule` refresh
+ *              (used by recorded-fixture tests that lack a mock response). Use `0` for default.
  * @return A new verification context pointer, or NULL if creation failed
  *
  * **Trusted Checkpoints**:
@@ -1163,7 +1174,11 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
  * @param params The method parameters as a JSON array string (e.g., `[{"to":"0x...","data":"0x..."}, "latest"]`),
  *               or NULL if not available. Used in PAP mode to check cached data availability.
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`. Use `0` for default.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`;
+ *              without it ZK sync data is rejected), `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              (skip the Beacon-API fork-schedule refresh; recorded-fixture tests only).
+ *              Use `0` for default.
  * @return Method support type (see table below)
  *
  * **Return Values**:
@@ -1225,6 +1240,31 @@ int c4_get_method_support(uint64_t chain_id, char* method, char* params, uint32_
  */
 uint32_t c4_get_current_version_number(void);
 
+/**
+ * Returns the L1 chain id that settles `chain`.
+ *
+ * Hosts call this to pick the RPC list for a data request whose `chain_id`
+ * is not the chain the client was configured with. The HTTP body of that
+ * request is unchanged; only the chosen node list differs.
+ *
+ * EEZ (Ethereum Economic Zone) L2s have a different L1: their block hash
+ * is proven by a storage proof on that L1, so the client also issues prover,
+ * beacon and checkpoint requests with the L1 chain id. Arbitrum One uses the
+ * same L1 for the batch-poster account proof. Every other chain (L1s and
+ * OP-Stack L2s) is returned unchanged, which means no request of such
+ * a client is ever routed to an L1 list.
+ *
+ * | `chain`                  | result                    |
+ * |--------------------------|---------------------------|
+ * | RollupX (`0xaa29f`)      | Ethereum mainnet (`1`)    |
+ * | Arbitrum One (`42161`)   | Ethereum mainnet (`1`)    |
+ * | anything else            | `chain`                   |
+ *
+ * @param chain client chain id (prover, verifier, or RPC context)
+ * @return L1 chain id for an EEZ L2 or Arbitrum One, otherwise `chain` itself
+ */
+chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
+
 // :: Unified RPC API
 //
 // The unified RPC API combines method type detection, proof generation (local or remote),
@@ -1257,7 +1297,10 @@ uint32_t c4_get_current_version_number(void);
  *                     `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`
  *                     (SECURITY: disables the Weak Subjectivity Period anchor; only safe with an
  *                     alternative trust anchor such as witness signatures or a hard-coded checkpoint),
- *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage).
+ *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
+ *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
+ *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
+ *                     recorded-fixture tests only).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *
@@ -1281,6 +1324,10 @@ void* c4_create_rpc_ctx(char* method, char* params, uint64_t chain_id, uint32_t 
  * Parses a hex checkpoint string and stores it globally for the given chain.
  * Call this once before any verification if the host has a known checkpoint.
  * The checkpoint persists across all prover/verifier/RPC contexts for the chain.
+ *
+ * A checkpoint is a beacon block root. For an L2 that settles on L1 (EEZ, Arbitrum One)
+ * it is stored for the L1 chain (`c4_get_l1_chain_id_for_l2(chain_id)`), whose sync
+ * committee the L2 proofs are verified against.
  *
  * @param chain_id target chain ID
  * @param trusted_checkpoint hex string with "0x" prefix (66 chars total), or NULL (no-op)
@@ -1388,3 +1435,40 @@ char* c4_rpc_execute_json_status(void* ctx);
  * @param ctx The RPC context to free (may be NULL, in which case this is a no-op)
  */
 void c4_free_rpc_ctx(void* ctx);
+
+/**
+ * Registers a chain configuration at runtime from a JSON blob.
+ *
+ * The JSON must be an object with a `"chain_type"` field that selects which
+ * chain-type-specific handler receives the rest of the payload. `chain_type`
+ * accepts either a numeric `C4_CHAIN_TYPE_*` constant or one of the canonical
+ * string selectors `"ethereum"`, `"op"`, `"eez"`, `"arbitrum"`. The remaining
+ * fields are forwarded unchanged to the handler; see the per-chain schema in
+ * `src/chains/<chain>/...` or the Adding-a-chain documentation for the exact
+ * layout (e.g. for Ethereum: `chain_id`, `genesis_validators_root`,
+ * `fork_epochs`, `fork_versions`, plus optional blob-schedule fields).
+ *
+ * The handler owns heap-allocated copies of every inner table for the
+ * lifetime of the process; the caller may free its input immediately.
+ * Chains baked into the core (mainnet / sepolia / gnosis / OP mainnet /
+ * Arbitrum One / …) always take precedence over runtime entries.
+ *
+ * Example:
+ * ```json
+ * {
+ *   "chain_type": "ethereum",
+ *   "chain_id":   42,
+ *   "genesis_validators_root": "0x4b363db9...",
+ *   "fork_epochs":   [0, 0, 0, 0, 0, 0, 1536],
+ *   "fork_versions": [
+ *     "0x00000000", "0x01000000", "0x02000000", "0x03000000",
+ *     "0x04000000", "0x05000000", "0x06000000", "0x07000000"
+ *   ]
+ * }
+ * ```
+ *
+ * @param conf JSON object as C string (see schema above and per-chain docs)
+ * @return `NULL` on success; otherwise a dynamically allocated error message
+ *         the caller must free with `free()`.
+ */
+char* c4_configure_chain(const char* conf);

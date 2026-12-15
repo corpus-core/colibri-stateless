@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -89,6 +89,7 @@ typedef enum {
   C4_PROVER_FLAG_INPUT_VALIDATED    = 1 << 13, // internal/transient: set once the request input params have been validated (see CHECK_JSON_INPUT). Prevents re-validation on async re-entries and nested dispatch. Not a request option and never serialized.
   C4_PROVER_FLAG_NIMBUS             = 1 << 14, // Nimbus CL compatibility: find child headers via slot scan instead of `headers?parent_root=` (status-im/nimbus-eth2#7305) and use the Nimbus historical_summaries URL.
   C4_PROVER_FLAG_LODESTAR           = 1 << 15, // Lodestar CL compatibility: enables the unofficial `/eth/v0/beacon/proof/state/{state_id}` (CompactMultiProof) endpoint used as a self-build fallback for LightClientBootstrap and Gloas LightClientUpdate when the standard endpoints do not return data. Must be OFF for non-Lodestar beacon clients so the fallback is never attempted.
+  C4_PROVER_FLAG_ARB_BATCH_POSTER   = 1 << 16, // server precheck: prove `batch_poster` on L1 and embed it in sync_data. Not a client request option.
 } prover_flag_types_t;
 
 /**
@@ -134,6 +135,7 @@ typedef struct cache_entry {
   uint64_t            timestamp;         ///< TTL: relative ms until global promotion, or absolute expiry in global cache; `0` = local-only or invalidated
   cache_free_cb       free;              ///< Frees `value` when the entry is evicted
   uint32_t            use_counter;       ///< References from local copies of a global entry
+  uint64_t            last_used;         ///< Global cache only: value of the cache access counter when the entry was added or last hit (higher = more recent); drives least-recently-used eviction
   struct cache_entry* next;              ///< Next entry in the per-context linked list
   bool                from_global_cache; ///< True if this local entry mirrors a global cache hit
 } cache_entry_t;
@@ -179,6 +181,8 @@ typedef struct {
  *
  * Always returns a non-NULL context. On invalid input, `ctx->state.error` is set
  * and subsequent `c4_prover_execute` calls return `C4_ERROR`.
+ * `ctx->version` starts as this build's client version. A server replaces it
+ * with the requesting client's version before execution.
  *
  * @param method RPC method to prove (must not be NULL)
  * @param params JSON array string, or NULL for `"[]"`
@@ -186,7 +190,10 @@ typedef struct {
  * @param flags bitmask of `prover_flag_types_t`
  * @return newly allocated context; release with `c4_prover_free`
  */
-prover_ctx_t* c4_prover_create(char* method, char* params, chain_id_t chain_id, prover_flags_t flags) M_RET;
+// The context is zero-filled with safe_calloc(). Do not mark this M_RET:
+// ownership_returns(malloc) tells scan-build the block is uninitialized, so
+// reads of state.error are reported as garbage. That report is not a real bug.
+prover_ctx_t* c4_prover_create(char* method, char* params, chain_id_t chain_id, prover_flags_t flags);
 
 /**
  * Releases all resources owned by `ctx`, including the context struct.
@@ -253,10 +260,25 @@ void c4_prover_cache_set(prover_ctx_t* ctx, bytes32_t key, void* value, uint32_t
 /**
  * Evicts expired or oversized entries from the global cache.
  *
+ * Expired and invalidated entries are removed first. If the remaining entries still
+ * exceed the size cap, the least recently used entries are evicted until the cache
+ * is 10% below the cap, so a full cache does not run a cleanup on every insert.
+ * Entries referenced by a running request (`use_counter > 0`) are never removed.
+ *
  * @param now current time in milliseconds (same clock as `current_ms`)
  * @param extra_size reserve this many bytes before enforcing the size cap
  */
 void c4_prover_cache_cleanup(uint64_t now, uint64_t extra_size);
+
+/**
+ * Sets the maximum total payload size of the global prover cache (default: 100 MB).
+ *
+ * A smaller value takes effect with the next insert or cleanup; nothing is evicted here.
+ * Must be called from the event-loop thread, like all global cache functions.
+ *
+ * @param max_size size cap in bytes
+ */
+void c4_prover_cache_set_max_size(uint64_t max_size);
 
 /**
  * Marks a global cache entry as invalid (immediate expiry).
@@ -292,13 +314,6 @@ void c4_reset_prover_caches(void);
  * @return milliseconds since an implementation-defined epoch (consistent within the process)
  */
 uint64_t current_ms();
-
-/**
- * Wall-clock time in milliseconds since the Unix epoch.
- *
- * @return Unix time in milliseconds
- */
-uint64_t current_unix_ms();
 
 #ifdef PROVER_TRACE
 #include <stdint.h>

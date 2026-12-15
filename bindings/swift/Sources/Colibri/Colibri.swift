@@ -240,6 +240,8 @@ public class Colibri {
     // Endpoint arrays default to empty; when empty at request time, per-chain fallbacks
     // from defaultProvers/defaultEthRpcs/defaultBeaconApis/defaultCheckpointz are used.
     public var eth_rpcs: [String] = []
+    /// Execution RPCs for the L1 of an L2. Nil or empty uses the built-in defaults.
+    public var l1EthRpcs: [String]? = nil
     public var beacon_apis: [String] = []
     public var provers: [String] = []
     public var checkpointz: [String] = []
@@ -265,6 +267,15 @@ public class Colibri {
     /// place; disabling raises the risk of long-range attacks across periods older than
     /// the WSP. Default: false.
     public var skipWspCheck: Bool = false
+
+    /// If true, the client skips the automatic Beacon-API
+    /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+    /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+    /// Intended for recorded-fixture tests whose mock data does not include a
+    /// fork-schedule response. Production clients should leave this off so
+    /// new fork activation epochs are picked up from the Beacon node even when
+    /// the local release is not up to date. Default: false.
+    public var skipForkSchedule: Bool = false
 
     /// If true, `eth_getLogs` produces and requires a completeness proof over the requested
     /// block range (prover flag `1 << 12`, verify flag `1 << 9`), guaranteeing that no
@@ -343,6 +354,12 @@ public class Colibri {
         }
         if logsCompleteness {
             flags |= 1 << 9
+        }
+        if zkProof {
+            flags |= 1 << 12
+        }
+        if skipForkSchedule {
+            flags |= 1 << 13
         }
         return flags
     }
@@ -692,6 +709,7 @@ public class Colibri {
                     let effCheckpointz = self.checkpointz.isEmpty ? Colibri.defaultCheckpointz(for: self.chainId) : self.checkpointz
 
                     let requestType = request["type"] as? String
+                    let reqChain = (request["chain_id"] as? NSNumber)?.uint64Value ?? 0
                     let servers: [String]
                     if requestType == "checkpointz" {
                         servers = effCheckpointz + effBeaconApis
@@ -701,10 +719,35 @@ public class Colibri {
                         servers = effProvers
                     } else if requestType == "beacon_api" {
                         servers = effBeaconApis
-                    } else if let payload = request["payload"] as? [String: Any],
-                              payload["method"] as? String == "eth_getProof",
-                              !self.obliviousNodes.isEmpty {
-                        servers = self.obliviousNodes
+                    } else if requestType == nil || requestType == "eth_rpc" {
+                        if reqChain == 0 {
+                            let errorMsg = "chain_id was not set on the eth_rpc request"
+                            errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                            return
+                        } else if reqChain == self.chainId {
+                            if let payload = request["payload"] as? [String: Any],
+                               payload["method"] as? String == "eth_getProof",
+                               !self.obliviousNodes.isEmpty {
+                                servers = self.obliviousNodes
+                            } else {
+                                servers = effEthRpcs
+                            }
+                        } else if reqChain == c4_get_l1_chain_id_for_l2(self.chainId) {
+                            if let explicit = self.l1EthRpcs, !explicit.isEmpty {
+                                servers = explicit
+                            } else {
+                                servers = Colibri.defaultEthRpcs(for: reqChain)
+                            }
+                            if servers.isEmpty {
+                                let errorMsg = "no RPC configured for chain_id \(reqChain)"
+                                errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                                return
+                            }
+                        } else {
+                            let errorMsg = "no RPC configured for chain_id \(reqChain)"
+                            errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                            return
+                        }
                     } else {
                         servers = effEthRpcs
                     }

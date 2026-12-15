@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -34,6 +34,10 @@ import type { DataRequest } from './types.js';
 function createRuntime(c4w: C4W): C4Runtime {
     return {
         kind: 'wasm',
+
+        getL1ChainId(chainId) {
+            return c4w._c4w_get_l1_chain_id_for_l2(chainId);
+        },
 
         getMethodType(chainId, method, paramsJson, flags) {
             const free_buffers: number[] = [];
@@ -147,6 +151,19 @@ function createRuntime(c4w: C4W): C4Runtime {
 
         resetCaches() {
             c4w._c4w_reset_caches();
+        },
+
+        configureChain(confJson: string): string | null {
+            const free_buffers: number[] = [];
+            const conf_ptr = as_char_ptr(confJson, c4w, free_buffers);
+            // c4_configure_chain returns `NULL` on success or a heap pointer
+            // to a strdup'd error string; read-then-free keeps the WASM heap clean.
+            const err_ptr = c4w._c4w_configure_chain(conf_ptr);
+            free_buffers.forEach(ptr => c4w._free(ptr));
+            if (!err_ptr) return null;
+            const msg = c4w.UTF8ToString(err_ptr);
+            c4w._free(err_ptr);
+            return msg;
         },
 
         reqSetResponse(req: DataRequest, data: Uint8Array, nodeIndex: number) {

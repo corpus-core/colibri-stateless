@@ -36,6 +36,8 @@ function add_section(line, sections) {
             open: true,
             types: [],
             rpcs: [],
+            chains: [],
+            chain_docs_pending: [],
             parent_title: null,
             path: null,
         }
@@ -53,6 +55,21 @@ function add_section(line, sections) {
     return false
 }
 
+// Named byte-list symbols. The generated class prints the capacity, which the
+// C identifier (`ssz_bytes_list`, `ssz_bytes_1gib`) does not.
+const BYTE_LIST_LIMIT = {
+    ssz_bytes_list: '262144',
+    ssz_bytes_1gib: '1073741824',
+    ssz_transactions_bytes: '1073741824',
+    ssz_string_def: '262144',
+    ssz_json_def: '262144',
+}
+
+function element_type_name(symbol) {
+    const limit = BYTE_LIST_LIMIT[symbol]
+    return limit ? `ByteList[${limit}]` : toCamelCase(symbol)
+}
+
 function get_typename(type, args) {
     args = args.filter(_ => _ && _ != 'undefined')
     switch (type) {
@@ -63,12 +80,14 @@ function get_typename(type, args) {
             if (!n.endsWith('Union')) n += 'Union'
             return n
         }
+        case "Bytes":
+            return 'ByteList[' + args[0] + ']'
         case "List":
-            return 'List [' + toCamelCase(args[0]) + ', ' + args[1] + ']'
+            return 'List [' + element_type_name(args[0]) + ', ' + args[1] + ']'
         case "Vector":
             return 'Vector [' + toCamelCase(args[0]) + ', ' + args[1] + ']'
         case "ProgList":
-            return 'ProgList [' + toCamelCase(args[0]) + ']'
+            return 'ProgList [' + element_type_name(args[0]) + ']'
         case "ProgBytes":
             return 'ProgBytes'
         case "ByteVector":
@@ -124,6 +143,57 @@ function add_rpc(file, line, sections, comment) {
     }
     return false
 
+}
+
+// `case ID: CHAIN_DOC("Name", "comment")`, also when a formatter puts
+// `CHAIN_DOC` on the following line. The case label stays in the source
+// because MSVC rejects a macro argument as a case constant. The following
+// `return C4_CHAIN_TYPE_*` is the chain family for every doc entry since the
+// previous return. The numeric id is resolved from chains.h / chains.c and
+// the prover from chain_defaults/chains.json.
+function push_chain_doc(section, idSymbol, name, comment) {
+    const entry = {
+        id_symbol: idSymbol,
+        name,
+        comment,
+        chain_type: null,
+    }
+    section.chains.push(entry)
+    section.chain_docs_pending.push(entry)
+    section.pending_case_symbol = null
+}
+
+function add_chain_doc(line, sections) {
+    let section = sections.at(-1)
+    if (!section) return false
+    if (!section.chains) section.chains = []
+    if (!section.chain_docs_pending) section.chain_docs_pending = []
+
+    if (!line.includes('#define')) {
+        const sameLine = line.match(/case\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*CHAIN_DOC\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/)
+        if (sameLine) {
+            push_chain_doc(section, sameLine[1], sameLine[2], sameLine[3])
+            return true
+        }
+        const docOnly = line.match(/CHAIN_DOC\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/)
+        if (docOnly) {
+            if (!section.pending_case_symbol)
+                throw new Error('CHAIN_DOC is not attached to a case label: ' + line.trim())
+            push_chain_doc(section, section.pending_case_symbol, docOnly[1], docOnly[2])
+            return true
+        }
+        const caseOnly = line.match(/case\s+([A-Za-z_][A-Za-z0-9_]*)\s*:/)
+        if (caseOnly) section.pending_case_symbol = caseOnly[1]
+    }
+
+    const returned = line.match(/return\s+(C4_CHAIN_TYPE_[A-Z0-9_]+)\s*;/)
+    if (returned && section.chain_docs_pending.length) {
+        for (const entry of section.chain_docs_pending) entry.chain_type = returned[1]
+        section.chain_docs_pending = []
+        section.pending_case_symbol = null
+        return true
+    }
+    return false
 }
 
 function add_function_def(sections, line, doc_comment, file, line_number) {
@@ -191,6 +261,53 @@ function handle_doc_comment(line, doc_comment, sections, file, line_number) {
         doc_comment.statement += '\n' + line
     return true;
 }
+// String-literal macros from beacon_types.h, loaded once. Values include the quotes
+// (`ETH_SSZ_NAME_EIP2935` -> `"eip2935"`) so the SSZ line matcher still sees a quoted name.
+let string_defines = null
+
+function load_string_defines() {
+    if (string_defines) return string_defines
+    const header = fs.readFileSync(get_full_src_path('chains/eth/ssz/beacon_types.h'), 'utf8')
+    const defines = new Map()
+    for (const raw of header.split('\n')) {
+        const code = raw.split('//')[0]
+        const match = code.match(/^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\s+"((?:\\.|[^"\\])*)"/)
+        if (match) defines.set(match[1], '"' + match[2] + '"')
+    }
+    string_defines = defines
+    return string_defines
+}
+
+// Replace string-literal macros on a code line. Existing quoted strings are left untouched,
+// and a shorter name cannot eat a longer one because the whole identifier is matched.
+function expand_string_defines(line) {
+    const defines = load_string_defines()
+    if (!defines.size || !line) return line
+    let out = ''
+    for (let i = 0; i < line.length;) {
+        if (line[i] === '"') {
+            let j = i + 1
+            while (j < line.length && line[j] !== '"') {
+                if (line[j] === '\\' && j + 1 < line.length) j += 2
+                else j++
+            }
+            if (j < line.length) j++
+            out += line.slice(i, j)
+            i = j
+            continue
+        }
+        const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(i))
+        if (id) {
+            out += defines.get(id[0]) || id[0]
+            i += id[0].length
+            continue
+        }
+        out += line[i]
+        i++
+    }
+    return out
+}
+
 function parse_ssz_file(file) {
     const lines = fs.readFileSync(get_full_src_path(file), 'utf8').split('\n');
     for (let i = 0; i < lines.length; i++) {
@@ -233,10 +350,14 @@ function parse_ssz_file(file) {
             line = splits[0]
             comment = ((comment || '') + '\n' + splits.slice(1).join('//')).trim()
         }
-        if (add_rpc(file, line, sections, comment)) {
+        if (add_chain_doc(line, sections) || add_rpc(file, line, sections, comment)) {
             comment = ''
             continue
         }
+
+        // Expand string-literal macros before matching SSZ_…("name", …).
+        // The trailing comment was split off above, so it is not rewritten.
+        line = expand_string_defines(line)
 
         // handle type definitions
         let match = line.match(/const\s+ssz_def_t\s+(\w+)\[.*/);
@@ -302,6 +423,7 @@ function add_sections(old_sections, new_sections) {
             found.content = [...found.content, ...section.content]
             found.types = [...found.types, ...section.types]
             found.rpcs = [...found.rpcs, ...section.rpcs];
+            found.chains = [...(found.chains || []), ...(section.chains || [])];
         }
         else
             old_sections.push(section)
@@ -384,6 +506,116 @@ function find_section_for_type(sections, type) {
     return null
 }
 
+const CHAIN_TYPE_LABEL = {
+    C4_CHAIN_TYPE_ETHEREUM: 'Ethereum',
+    C4_CHAIN_TYPE_OP: 'OP-Stack',
+    C4_CHAIN_TYPE_ARBITRUM: 'Arbitrum',
+    C4_CHAIN_TYPE_EEZ: 'EEZ',
+}
+
+const CHAIN_TYPE_ORDER = [
+    'C4_CHAIN_TYPE_ETHEREUM',
+    'C4_CHAIN_TYPE_OP',
+    'C4_CHAIN_TYPE_ARBITRUM',
+    'C4_CHAIN_TYPE_EEZ',
+]
+
+function html_escape(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+}
+
+function load_chain_id_numbers() {
+    const header = fs.readFileSync(get_full_src_path('util/chains.h'), 'utf8')
+    const source = fs.readFileSync(get_full_src_path('util/chains.c'), 'utf8')
+    const ids = new Map()
+    const pattern = /(?:#define|const\s+chain_id_t)\s+(C4_CHAIN_[A-Z0-9_]+)\s*=?\s*(?:CHAIN_ID\s*\([^,]+,\s*|CHAIN\s*\()\s*(0x[0-9a-fA-F]+|\d+)\s*\)/g
+    for (const text of [header, source]) {
+        pattern.lastIndex = 0
+        let match
+        while ((match = pattern.exec(text))) ids.set(match[1], Number(match[2]))
+    }
+    return ids
+}
+
+function load_default_chain_spec() {
+    const spec = JSON.parse(fs.readFileSync(path.join(__dirname, '../chain_defaults/chains.json'), 'utf8'))
+    const byId = new Map()
+    for (const chain of spec.chains || []) byId.set(chain.id, chain)
+    return byId
+}
+
+function prover_links(chain) {
+    const urls = chain.prover || []
+    if (urls.length == 0) throw new Error(`chains.json chain ${chain.name} (${chain.id}) has no prover`)
+    return urls.map(url => {
+        let host = url
+        try { host = new URL(url).host } catch (_) { /* keep the raw value */ }
+        return `<a href="${html_escape(url)}">${html_escape(host)}</a>`
+    }).join('<br>')
+}
+
+function create_chain_table(section, chainIds, defaults, documentedIds) {
+    section.children.forEach(child => create_chain_table(child, chainIds, defaults, documentedIds))
+    if (!section.chains || section.chains.length == 0) return
+
+    const rows = []
+    section.chains.forEach((entry, index) => {
+        if (!entry.chain_type) throw new Error(`CHAIN_DOC ${entry.id_symbol} is not followed by return C4_CHAIN_TYPE_*`)
+        const id = chainIds.get(entry.id_symbol)
+        if (id == null) throw new Error(`CHAIN_DOC uses unknown chain id ${entry.id_symbol}`)
+        const spec = defaults.get(id)
+        if (!spec) {
+            console.warn(`skipping ${entry.name} (${id}): not registered in chains.json`)
+            return
+        }
+        rows.push({ ...entry, id, index, spec })
+        documentedIds.add(id)
+    })
+
+    rows.sort((a, b) => {
+        const ao = CHAIN_TYPE_ORDER.indexOf(a.chain_type)
+        const bo = CHAIN_TYPE_ORDER.indexOf(b.chain_type)
+        const ai = ao < 0 ? CHAIN_TYPE_ORDER.length : ao
+        const bi = bo < 0 ? CHAIN_TYPE_ORDER.length : bo
+        return ai - bi || a.index - b.index
+    })
+
+    section.content.push('')
+    section.content.push('<table>')
+    section.content.push('  <thead>')
+    section.content.push('    <tr>')
+    section.content.push('      <th>Chain</th>')
+    section.content.push('      <th>Chain Type</th>')
+    section.content.push('      <th>Prover</th>')
+    section.content.push('      <th>Comment</th>')
+    section.content.push('    </tr>')
+    section.content.push('  </thead>')
+    section.content.push('  <tbody>')
+    for (const row of rows) {
+        const typeLabel = CHAIN_TYPE_LABEL[row.chain_type] || row.chain_type
+        section.content.push('    <tr>')
+        section.content.push(`      <td><strong>${html_escape(row.name)}</strong> (${row.id})</td>`)
+        section.content.push(`      <td>${html_escape(typeLabel)}</td>`)
+        section.content.push(`      <td>${prover_links(row.spec)}</td>`)
+        section.content.push(`      <td>${html_escape(row.comment)}</td>`)
+        section.content.push('    </tr>')
+    }
+    section.content.push('  </tbody>')
+    section.content.push('</table>')
+    section.content.push('')
+}
+
+function assert_defaults_are_documented(defaults, documentedIds) {
+    for (const [id, chain] of defaults) {
+        if (!documentedIds.has(id))
+            throw new Error(`chains.json chain ${chain.name} (${id}) has no CHAIN_DOC in c4_chain_type`)
+    }
+}
+
 function parse_ssz_files(files, rpc_docs) {
     let types = {}
     let sections = []
@@ -396,6 +628,11 @@ function parse_ssz_files(files, rpc_docs) {
     for (let section of sections) assign_path(section, '')
     for (let type of Object.values(types)) create_type(type, types)
     sections.forEach(s => create_rpc_table(s, sections, rpc_docs))
+    const chainIds = load_chain_id_numbers()
+    const defaults = load_default_chain_spec()
+    const documentedIds = new Set()
+    sections.forEach(s => create_chain_table(s, chainIds, defaults, documentedIds))
+    assert_defaults_are_documented(defaults, documentedIds)
 
     return sections
 }

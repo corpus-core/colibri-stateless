@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -92,6 +92,8 @@ option(PROVER_CACHE "Caches blockhashes and maps, which makes a lot of sense on 
 option(PROVER_TRACE "Collect lightweight prover-internal spans for server export" OFF)
 option(CHAIN_ETH "includes the ETH verification support" ON)
 option(CHAIN_OP "includes the OP-Stack verification support (forced ON for language bindings)" ON)
+option(CHAIN_EEZ "includes the EEZ (Ethereum Economic Zone) verification support" ON)
+option(CHAIN_ARB "includes the Arbitrum verification support" ON)
 option(ETH_ZKPROOF "includes the ETH ZK-Proof verification support" ON)
 option(ETH_ZKPROOF_BUILD_HOST "Build eth-sync-script host binary (Rust/SP1). Disable for clients/slaves or platforms where SP1 doesn't build." OFF)
 option(PAP "Enable Pragmatic Adaptive Privacy mode in verifier" ON)
@@ -100,6 +102,10 @@ option(PAP "Enable Pragmatic Adaptive Privacy mode in verifier" ON)
 # Make ETH availability visible to all targets (server + chains)
 if(CHAIN_ETH)
   add_definitions(-DCHAIN_ETH)
+endif()
+
+if(CHAIN_ARB)
+  add_definitions(-DCHAIN_ARB)
 endif()
 
 if(USE_MCL)

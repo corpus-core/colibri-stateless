@@ -279,7 +279,10 @@ static void prover_callback(client_t* client, void* data, data_request_t* req) {
   }
 
   // Initialize verification context with the proof
-  if (c4_verify_init(&verify_req->ctx, req->response, verify_req->method, verify_req->params, http_server.chain_id, 0) != C4_SUCCESS) {
+  // The remote /rpc path always asks the prover for zk_proof, and the local prover
+  // may embed ZKSyncData when the server flags do. Accept that section; the
+  // checkpointz anchor remains the second factor while the proof is Groth16.
+  if (c4_verify_init(&verify_req->ctx, req->response, verify_req->method, verify_req->params, http_server.chain_id, VERIFY_FLAG_ACCEPT_ZK_PROOF) != C4_SUCCESS) {
     buffer_t buffer = {0};
     bprintf(&buffer, "{\"id\": %J, \"error\":\"%S\"}", verify_req->id, verify_req->ctx.state.error);
     c4_http_respond(client, 200, "application/json", buffer.data);
@@ -380,7 +383,7 @@ bool c4_handle_verify_request(client_t* client) {
       // Get client_state for proof generation/verification
       bytes_t client_state = get_client_state(http_server.chain_id);
 
-      if (c4_get_server_list(C4_DATA_TYPE_PROVER)->count) {
+      if (c4_get_server_list(C4_DATA_TYPE_PROVER, 0)->count) {
         // REMOTE PROVER PATH
         // We have a remote prover configured, use it to get the proof
         buffer_t buffer = {0};

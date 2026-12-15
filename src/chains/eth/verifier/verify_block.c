@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -42,9 +42,9 @@
 static const char* SHA3_UNCLUES = "\x1d\xcc\x4d\xe8\xde\xc7\x5d\x7a\xab\x85\xb5\x67\xb6\xcc\xd4\x1a\xd3\x12\x45\x1b\x94\x8a\x74\x13\xf0\xa1\x42\xfd\x40\xd4\x93\x47";
 
 static ssz_builder_t create_txs_builder(verify_ctx_t* ctx, const ssz_def_t* tx_union_def, bool include_txs, ssz_ob_t txs, bytes_t el_header, bytes32_t block_hash) {
-  ssz_builder_t txs_builder  = ssz_builder_for_def(tx_union_def->def.container.elements + ((int) include_txs));
-  node_t*       root         = NULL;
-  ssz_builder_t tx_builder   = ssz_builder_for_def(txs_builder.def->def.vector.type);
+  ssz_builder_t txs_builder     = ssz_builder_for_def(tx_union_def->def.container.elements + ((int) include_txs));
+  node_t*       root            = NULL;
+  ssz_builder_t tx_builder      = ssz_builder_for_def(txs_builder.def->def.vector.type);
   uint64_t      block_number    = eth_el_header_get_uint64(el_header, EL_BLOCK_NUMBER);
   uint64_t      base_fee        = eth_el_header_get_uint64(el_header, EL_BASE_FEE_PER_GAS);
   uint64_t      block_timestamp = eth_el_header_get_uint64(el_header, EL_TIMESTAMP);
@@ -105,13 +105,46 @@ static bool is_block_header_method(const char* method) {
   return strcmp(method, "eth_getBlockHeader") == 0 || strcmp(method, "eth_blockNumber") == 0 || strcmp(method, "eth_blobBaseFee") == 0 || strcmp(method, "eth_maxPriorityFeePerGas") == 0;
 }
 
+static int el_header_field_count(bytes_t header) {
+  bytes_t list = header;
+  if (rlp_decode(&list, 0, &list) != RLP_LIST) return 0;
+  return (int) rlp_decode(&list, -1, NULL);
+}
+
+// BlockNonce is an 8-byte string. A uint64 write swaps those bytes.
+static void add_block_nonce(ssz_builder_t* data, bytes_t el_header) {
+  uint8_t nonce[8] = {0};
+  bytes_t raw      = eth_el_header_get(el_header, EL_NONCE);
+  if (raw.data && raw.len) {
+    if (raw.len > 8) raw = bytes(raw.data + raw.len - 8, 8);
+    memcpy(nonce + 8 - raw.len, raw.data, raw.len);
+  }
+  ssz_add_bytes(data, "nonce", bytes(nonce, 8));
+}
+
+// Nitro stores sendCount in mixHash[0:8], the L1 block in mixHash[8:16],
+// and the send root in the 32-byte extraData. A short header has none of the
+// post-Shanghai fields, so those JSON keys stay off.
+static uint32_t arbitrum_block_mask(bytes_t el_header, uint32_t mask) {
+  int fields = el_header_field_count(el_header);
+  if (fields <= 16) mask &= ~(ETH_BLOCK_BIT_WITHDRAWALS_ROOT | ETH_BLOCK_BIT_WITHDRAWALS);
+  if (fields <= 17) mask &= ~ETH_BLOCK_BIT_BLOB_GAS_USED;
+  if (fields <= 18) mask &= ~ETH_BLOCK_BIT_EXCESS_BLOB_GAS;
+  if (fields <= 19) mask &= ~ETH_BLOCK_BIT_PARENT_BEACON_ROOT;
+  bytes_t mix   = eth_el_header_get(el_header, EL_PREV_RANDAO);
+  bytes_t extra = eth_el_header_get(el_header, EL_EXTRA_DATA);
+  if (mix.len >= 16) mask |= ETH_BLOCK_BIT_L1_BLOCK_NUMBER | ETH_BLOCK_BIT_SEND_COUNT;
+  if (extra.len == 32) mask |= ETH_BLOCK_BIT_SEND_ROOT;
+  return mask;
+}
+
 bool eth_set_block_data(verify_ctx_t* ctx, bytes_t el_header, bool include_txs, ssz_ob_t* body, uint32_t mask) {
   if (strcmp(ctx->method, "eth_blobBaseFee") == 0) {
     uint64_t      block_ts = eth_el_header_get_uint64(el_header, EL_TIMESTAMP);
     uint64_t      denom    = eth_blob_base_fee_update_fraction(ctx->chain_id, block_ts);
     uint64_t      factor   = eth_min_blob_base_fee(ctx->chain_id);
     uint64_t      fee      = eth_fake_exponential(factor, eth_el_header_get_uint64(el_header, EL_EXCESS_BLOB_GAS), denom);
-    ssz_builder_t builder = ssz_builder_for_type(ETH_SSZ_DATA_UINT256);
+    ssz_builder_t builder  = ssz_builder_for_type(ETH_SSZ_DATA_UINT256);
     ssz_add_uint64(&builder, fee);
     buffer_append(&builder.fixed, bytes(NULL, 24));
     ctx->data = ssz_builder_to_bytes(&builder);
@@ -155,6 +188,7 @@ bool eth_set_block_data(verify_ctx_t* ctx, bytes_t el_header, bool include_txs, 
     keccak(el_header, block_hash);
     bytes32_t     tx_root = {0};
     ssz_builder_t data    = ssz_builder_for_type(ETH_SSZ_DATA_BLOCK);
+    if (c4_chain_type(ctx->chain_id) == C4_CHAIN_TYPE_ARBITRUM) mask = arbitrum_block_mask(el_header, mask);
     ssz_add_uint32(&data, mask);
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_BLOCK_NUMBER));
     ssz_add_bytes(&data, "hash", bytes(block_hash, 32));
@@ -164,11 +198,14 @@ bool eth_set_block_data(verify_ctx_t* ctx, bytes_t el_header, bool include_txs, 
     ssz_add_bytes(&data, "extraData", eth_el_header_get(el_header, EL_EXTRA_DATA));
     ssz_add_bytes(&data, "withdrawalsRoot", eth_el_header_get(el_header, EL_WITHDRAWALS_ROOT));
     ssz_add_uint256(&data, eth_el_header_get(el_header, EL_BASE_FEE_PER_GAS));
-    ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_NONCE));
+    add_block_nonce(&data, el_header);
     ssz_add_bytes(&data, "miner", eth_el_header_get(el_header, EL_FEE_RECIPIENT));
     ssz_add_bytes(&data, "withdrawals", ssz_get(body, "withdrawals").bytes);
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_EXCESS_BLOB_GAS));
-    ssz_add_bytes(&data, "difficulty", NULL_BYTES);
+    if (c4_chain_type(ctx->chain_id) == C4_CHAIN_TYPE_ARBITRUM)
+      ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_DIFFICULTY));
+    else
+      ssz_add_bytes(&data, "difficulty", NULL_BYTES);
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_GAS_LIMIT));
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_GAS_USED));
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_TIMESTAMP));
@@ -182,6 +219,17 @@ bool eth_set_block_data(verify_ctx_t* ctx, bytes_t el_header, bool include_txs, 
     ssz_add_uint64(&data, eth_el_header_get_uint64(el_header, EL_BLOB_GAS_USED));
     ssz_add_bytes(&data, "requestsHash", eth_el_header_get(el_header, EL_REQUESTS_HASH));
     ssz_add_bytes(&data, "blockAccessListHash", eth_el_header_get(el_header, EL_BLOCK_ACCESS_LIST_HASH));
+    bytes_t  mix        = eth_el_header_get(el_header, EL_PREV_RANDAO);
+    bytes_t  extra      = eth_el_header_get(el_header, EL_EXTRA_DATA);
+    uint64_t send_count = 0;
+    uint64_t l1_number  = 0;
+    if (mix.len >= 16) {
+      send_count = bytes_as_be(bytes(mix.data, 8));
+      l1_number  = bytes_as_be(bytes(mix.data + 8, 8));
+    }
+    ssz_add_uint64(&data, l1_number);
+    ssz_add_uint64(&data, send_count);
+    ssz_add_bytes(&data, "sendRoot", extra.len == 32 ? extra : NULL_BYTES);
 
     ctx->data = ssz_builder_to_bytes(&data);
   }
@@ -203,7 +251,7 @@ bool verify_block_proof(verify_ctx_t* ctx) {
   if (c4_verify_block(ctx, ssz_get(&ctx->proof, "elProof"), &el_header, block_hash) != C4_SUCCESS) return false;
 
   ssz_ob_t body          = ssz_get(&ctx->proof, "body");
-  bool     has_body      = body.def && strcmp(body.def->name, "content") == 0;
+  bool     has_body      = body.def && strcmp(body.def->name, ETH_SSZ_NAME_BLOCK_CONTENT) == 0;
   bytes_t  cached_header = NULL_BYTES;
   ssz_ob_t cached_body   = {0};
   if (!has_body && is_full_block) {
@@ -235,17 +283,21 @@ bool verify_block_proof(verify_ctx_t* ctx) {
     // withdrawalsRoot (EIP-4895). On OP Isthmus that header field is the
     // L2ToL1MessagePasser storage root, so equality is not required — but the
     // list is still consensus-empty, so the merkle must be EMPTY_ROOT_HASH.
+    // A pre-Shanghai header (Arbitrum's execution header) has no withdrawalsRoot;
+    // the list must be empty there as well.
     // proof.body and persisted cache bodies are prover-controlled; do not
-    // accept a non-empty spoofed list just because the header is Isthmus.
+    // accept a non-empty spoofed list just because the header is Isthmus
+    // or has no withdrawalsRoot.
     bytes32_t withdrawal_root = {0};
     eth_get_withdrawals_root(withdrawal_root, ssz_get(&body, "withdrawals"));
     bytes_t header_wd = eth_el_header_get(el_header, EL_WITHDRAWALS_ROOT);
-    if (header_wd.len != 32 || memcmp(withdrawal_root, header_wd.data, 32) != 0) {
-      if (c4_chain_type(ctx->chain_id) != C4_CHAIN_TYPE_OP ||
-          memcmp(withdrawal_root, EMPTY_ROOT_HASH, 32) != 0) {
-        safe_free(cached_body.bytes.data);
-        RETURN_VERIFY_ERROR(ctx, "invalid withdrawal root!");
-      }
+    bool    matches   = header_wd.len == 32 && memcmp(withdrawal_root, header_wd.data, 32) == 0;
+    bool    empty     = memcmp(withdrawal_root, EMPTY_ROOT_HASH, 32) == 0;
+    bool    no_root   = header_wd.len != 32;
+    bool    op        = c4_chain_type(ctx->chain_id) == C4_CHAIN_TYPE_OP;
+    if (!matches && !(empty && (no_root || op))) {
+      safe_free(cached_body.bytes.data);
+      RETURN_VERIFY_ERROR(ctx, "invalid withdrawal root!");
     }
   }
 

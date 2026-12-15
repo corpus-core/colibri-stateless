@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -77,7 +77,7 @@ void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, cha
   bytes_t cs       = client_state;
   bool    cs_owned = false;
   if (!cs.data || !cs.len) {
-    cs       = c4_get_client_state(chain_id);
+    cs       = c4_get_client_state(c4_get_l1_chain_id_for_l2(chain_id));
     cs_owned = true;
   }
   if (cs.data && cs.len)
@@ -94,6 +94,17 @@ void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, cha
     bprintf(payload, ",\"signers\":\"0x%x\"", witness_key);
   if (last_block_hash.data && last_block_hash.len == 32)
     bprintf(payload, ",\"last_block_hash\":\"0x%x\"", last_block_hash);
+
+  // TODO: move this into the Arbitrum chain module and create a function to plugin per chain-type
+  if (c4_chain_type(chain_id) == C4_CHAIN_TYPE_ARBITRUM) {
+    uint8_t  address[20] = {0};
+    uint64_t timestamp   = 0;
+    uint64_t number      = 0;
+    uint64_t now         = current_unix_ms();
+    if (c4_get_cached_batch_poster(chain_id, address, &timestamp, &number) &&
+        (now < timestamp || now - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS))
+      bprintf(payload, ",\"batch_poster\":\"0x%x\"", bytes(address, 20));
+  }
 }
 
 void c4_request_free(data_request_t* req) {
@@ -103,6 +114,30 @@ void c4_request_free(data_request_t* req) {
   if (req->payload.data) safe_free(req->payload.data);
   if (req->response.data) safe_free(req->response.data);
   safe_free(req);
+}
+
+void c4_data_request_reject(data_request_t* req, const char* error) {
+  if (!req) return;
+  // Drop the (invalid) response first so a validator failure cannot leak the
+  // raw bytes further up the pipeline. `response.data == NULL` makes
+  // `c4_state_is_pending` report `false` as long as `error` is set too, so the
+  // request stays in the "failed" terminal state instead of flipping back to
+  // pending.
+  if (req->response.data) {
+    safe_free(req->response.data);
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
+  }
+  if (req->error) safe_free(req->error);
+  // `safe_malloc` aborts on OOM. A failing `strdup` would leave `error == NULL`
+  // after the response was already freed, and `c4_state_is_pending` would treat
+  // the rejected request as pending again.
+  if (!error) error = "Response validation failed";
+  size_t n   = strlen(error) + 1;
+  char*  dup = safe_malloc(n);
+  memcpy(dup, error, n);
+  req->error     = dup;
+  req->validated = false;
 }
 
 void c4_state_free(c4_state_t* state) {
@@ -155,7 +190,8 @@ bool c4_state_retry_after(data_request_t* req, uint32_t delay_ms, uint16_t max_r
   if (!req || req->retry_count >= max_retries) return false;
   if (req->response.data) {
     safe_free(req->response.data);
-    req->response = NULL_BYTES;
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
   }
   if (req->error) {
     safe_free(req->error);
@@ -173,10 +209,28 @@ bool c4_state_retry_after(data_request_t* req, uint32_t delay_ms, uint16_t max_r
   return true;
 }
 
+void c4_chain_request_id(bytes32_t out, chain_id_t chain_id, bytes_t material) {
+  uint8_t  prefix[8];
+  uint64_t chain = (uint64_t) chain_id;
+  for (int i = 0; i < 8; i++) {
+    prefix[i] = (uint8_t) (chain & 0xffu);
+    chain >>= 8;
+  }
+  buffer_t buf = {0};
+  buffer_append(&buf, bytes(prefix, 8));
+  if (material.data && material.len) buffer_append(&buf, material);
+  sha256(buf.data, out);
+  buffer_free(&buf);
+}
+
 void c4_state_add_request(c4_state_t* state, data_request_t* data_request) {
-  log_debug("adding request type %d : %s %r", data_request->type, data_request->url ? "url" : "rpc", data_request->url ? bytes(data_request->url, strlen(data_request->url)) : data_request->payload);
+  log_debug_full("adding request type %d : %s %r", data_request->type, data_request->url ? "url" : "rpc", data_request->url ? bytes(data_request->url, strlen(data_request->url)) : data_request->payload);
   if (bytes_all_zero(bytes(data_request->id, C4_BYTES32_SIZE))) {
-    if (data_request->payload.len)
+    if (data_request->chain_id) {
+      bytes_t material = data_request->payload.len ? data_request->payload : bytes((uint8_t*) (data_request->url ? data_request->url : ""), data_request->url ? (uint32_t) strlen(data_request->url) : 0);
+      c4_chain_request_id(data_request->id, data_request->chain_id, material);
+    }
+    else if (data_request->payload.len)
       sha256(data_request->payload, data_request->id);
     else
       sha256(bytes(data_request->url, strlen(data_request->url)), data_request->id);

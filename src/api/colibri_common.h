@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -39,6 +39,8 @@ extern "C" {
  *
  * Parses a hex checkpoint string and stores it globally for the chain.
  * This must be called before verification if the host has a known checkpoint.
+ * For an L2 that settles on L1 (EEZ, Arbitrum One) the checkpoint is stored for the L1 chain
+ * (`c4_get_l1_chain_id_for_l2(chain_id)`).
  *
  * @param chain_id target chain ID
  * @param checkpoint_hex hex string with "0x" prefix (66 chars total, e.g. "0xabcd...")
@@ -61,14 +63,30 @@ void c4_set_checkpoint(chain_id_t chain_id, const char* checkpoint_hex);
 void c4_reset_caches(void);
 
 /**
+ * Registers a chain configuration at runtime from a JSON blob.
+ *
+ * The JSON must be an object with a `"chain_type"` selector plus the fields
+ * required by that chain-type's registration handler. See
+ * [`colibri.h`](colibri.h) for the full schema and examples; the shared
+ * declaration is mirrored here so Emscripten / Node.js bindings can call
+ * `c4_configure_chain` without pulling in the public ABI header.
+ *
+ * @param conf JSON object as C string
+ * @return `NULL` on success; otherwise a dynamically allocated error message
+ *         the caller must free with `free()`.
+ */
+char* c4_configure_chain(const char* conf);
+
+/**
  * RPC context phases for the unified execution flow.
  */
 typedef enum {
-  RPC_PHASE_INIT,      ///< Initial phase: method type not yet determined
-  RPC_PHASE_PROVING,   ///< Prover is active, waiting for proof
-  RPC_PHASE_VERIFYING, ///< Verifier is active, verifying proof
-  RPC_PHASE_RPC,       ///< Forwarding an unproofable request as data_request_t
-  RPC_PHASE_DONE       ///< Terminal: result or error available
+  RPC_PHASE_INIT,          ///< Initial phase: method type not yet determined
+  RPC_PHASE_FORK_SCHEDULE, ///< Awaiting Beacon-API `/eth/v1/config/fork_schedule` response before INIT proceeds
+  RPC_PHASE_PROVING,       ///< Prover is active, waiting for proof
+  RPC_PHASE_VERIFYING,     ///< Verifier is active, verifying proof
+  RPC_PHASE_RPC,           ///< Forwarding an unproofable request as data_request_t
+  RPC_PHASE_DONE           ///< Terminal: result or error available
 } c4_rpc_phase_t;
 
 /**
@@ -76,7 +94,7 @@ typedef enum {
  * by the verifier (e.g. PAP proofCall). Only one is active at a time.
  */
 typedef struct {
-  data_request_t* request; ///< borrowed pointer into verifier.state.requests
+  data_request_t* request; ///< borrowed pointer into verifier.state.requests, or into prover->state.requests while the main prover runs
   prover_ctx_t*   ctx;     ///< owned prover context
 } request_prover_t;
 
@@ -84,7 +102,7 @@ typedef struct {
  * Prover mode controlling how proofs are generated and verified.
  */
 typedef enum {
-  C4_PROVER_MODE_LOCAL        = 0, ///< proof built locally (requires Beacon API + execution client)
+  C4_PROVER_MODE_LOCAL        = 0, ///< proof built locally (requires Beacon API + execution client); no remote prover is used, a proof of another chain the prover needs (L1 proof of an L2 that settles on L1) is built locally as well
   C4_PROVER_MODE_REMOTE       = 1, ///< proof fetched entirely from remote prover server
   C4_PROVER_MODE_HYBRID       = 2, ///< header proof from remote server, execution data from RPC provider
   C4_PROVER_MODE_PROXY        = 3, ///< like remote; client sends RPC/Beacon URLs in proof request (prover server)
@@ -119,7 +137,7 @@ typedef struct {
   char* proxy_rpc_urls;
   char* proxy_beacon_urls;
 
-  request_prover_t* request_prover; ///< active local prover for a verifier-emitted PROVER request (NULL if idle)
+  request_prover_t* request_prover; ///< active local prover for a verifier-emitted PROVER request (NULL if idle); while the proof is built locally also for a PROVER request of the main prover (proof of another chain, e.g. the L1 proof an EEZ rollup needs; not in hybrid and light-client mode)
 
   /**
    * Snapshot of `client_state` taken once in `RPC_PHASE_INIT` (owned).

@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -40,6 +40,7 @@ import { module_dir } from './wasm.js';
 
 type NativeBinding = {
     getMethodType(chainId: bigint, method: string, paramsJson: string | null, flags: number): number;
+    getL1ChainId(chainId: bigint): bigint;
 
     createProverCtx(method: string, argsJson: string, chainId: bigint, flags: number): unknown;
     executeProverCtx(ctx: unknown): string;
@@ -64,6 +65,7 @@ type NativeBinding = {
 
     setCheckpoint(chainId: bigint, checkpoint: string | null): void;
     resetCaches(): void;
+    configureChain(conf: string): string | null;
     decodeProof(data: Uint8Array): string | null;
     registerStorage(storage: Storage): void;
     version(): number;
@@ -99,6 +101,7 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
         kind: 'native',
 
         getMethodType: binding.getMethodType,
+        getL1ChainId: (chainId) => binding.getL1ChainId(chainId),
 
         createProverCtx: binding.createProverCtx,
         executeProverCtx(ctx: CtxHandle): RuntimeStatus {
@@ -123,6 +126,7 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
 
         setCheckpoint: binding.setCheckpoint,
         resetCaches: binding.resetCaches,
+        configureChain: binding.configureChain,
 
         reqSetResponse: (req: DataRequest, data: Uint8Array, nodeIndex: number) =>
             binding.reqSetResponse(String(req.req_ptr), data, nodeIndex),

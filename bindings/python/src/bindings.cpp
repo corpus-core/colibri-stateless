@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -312,6 +312,10 @@ PYBIND11_MODULE(_native, m) {
   m.def("get_method_support", &get_method_support_wrapper,
         "Check method support type",
         py::arg("chain_id"), py::arg("method"), py::arg("params") = "", py::arg("flags") = 0);
+
+  m.def("get_l1_chain_id_for_l2", &c4_get_l1_chain_id_for_l2,
+        "L1 chain id that settles the given chain: Ethereum mainnet for an EEZ L2 such as RollupX, the chain itself otherwise.",
+        py::arg("chain_id"));
 
   m.def("get_current_version_number", &c4_get_current_version_number,
         "Return the current Colibri library version number (uint32 as int).");

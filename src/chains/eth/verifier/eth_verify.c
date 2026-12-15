@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -24,7 +24,9 @@
 #include "eth_verify.h"
 #include "beacon_types.h"
 #include "chains.h"
+#include "el_header.h"
 #include "eth_bloom.h"
+#include "fork_schedule_cache.h"
 #include "header_cache.h"
 #include "json.h"
 #ifdef PAP
@@ -51,6 +53,11 @@ bool eth_json_is_latest(json_t block_tag) {
 
 bool eth_check_latest_freshness(verify_ctx_t* ctx, bool is_latest, bool has_ts, uint64_t block_ts) {
   if (!ctx->min_latest_block_ts || !is_latest) return true;
+  // EEZ milestone 1: `latest` is the last L2 block whose hash was posted to L1, which
+  // is up to 4 hours old while the L2 is idle. The gate would reject every such proof,
+  // so it is suspended for EEZ until newer blocks can be proven (milestone 2).
+  // TODO(eez-milestone-2): remove this exception once L2 blocks newer than the L1 anchor are provable.
+  if (c4_chain_type(ctx->chain_id) == C4_CHAIN_TYPE_EEZ) return true;
   if (!has_ts) RETURN_VERIFY_ERROR(ctx, "cannot verify freshness of latest block without block context");
   if (block_ts < ctx->min_latest_block_ts) RETURN_VERIFY_ERROR(ctx, "proof for latest too old");
   return true;
@@ -189,19 +196,26 @@ bool eth_json_is_unproofable_tag(json_t block_tag) {
          eth_json_is_tag(block_tag, "\"earliest\"", sizeof("\"earliest\"") - 1);
 }
 
-// Parameter index of the block-tag argument for a given method, or:
-//   -1 : the method has no block-tag argument
-//   -2 : the block tag lives inside the filter object at params[0] (`fromBlock`/`toBlock`)
-// Positions mirror the prover modules (proof_account.c, proof_call.c, proof_block.c, logs_cache.c).
-static int eth_block_tag_index(const char* method) {
-  if (strcmp(method, "eth_getStorageAt") == 0 || strcmp(method, "eth_getProof") == 0) return 2;
-  if (strcmp(method, "eth_call") == 0 || strcmp(method, "eth_estimateGas") == 0 ||
-      strcmp(method, "colibri_simulateTransaction") == 0 || strcmp(method, "eth_getBalance") == 0 ||
-      strcmp(method, "eth_getCode") == 0 || strcmp(method, "eth_getTransactionCount") == 0) return 1;
-  if (strcmp(method, "eth_getBlockByNumber") == 0 || strcmp(method, "eth_getBlockHeader") == 0 ||
-      strcmp(method, "eth_getBlockReceipts") == 0 || strcmp(method, "eth_getTransactionByBlockNumberAndIndex") == 0) return 0;
-  if (strcmp(method, "eth_getLogs") == 0 || strcmp(method, "eth_verifyLogs") == 0) return -2;
-  return -1;
+bool eth_check_requested_block(verify_ctx_t* ctx, json_t req_block, bytes_t el_header, const bytes32_t block_hash) {
+  if (req_block.type != JSON_TYPE_STRING || req_block.len < 3) RETURN_VERIFY_ERROR(ctx, "missing or unsupported block identifier");
+  if (eth_json_is_unproofable_tag(req_block)) RETURN_VERIFY_ERROR(ctx, "block tag not provable");
+  if (eth_json_is_latest(req_block) ||
+      eth_json_is_tag(req_block, "\"safe\"", sizeof("\"safe\"") - 1) ||
+      eth_json_is_tag(req_block, "\"finalized\"", sizeof("\"finalized\"") - 1)) return true;
+
+  CHECK_JSON_VERIFY(req_block, req_block.len == 68 ? "bytes32" : "hexuint", "block identifier: ");
+
+  if (req_block.len == 68) { // hash
+    bytes32_t hash = {0};
+    buffer_t  buf  = stack_buffer(hash);
+    if (json_as_bytes(req_block, &buf).len != 32 || memcmp(hash, block_hash, 32) != 0) RETURN_VERIFY_ERROR(ctx, "blockhash mismatch");
+    return true;
+  }
+
+  // a block number has at most 16 nibbles: quotes + "0x" + nibbles
+  if (req_block.len > 20) RETURN_VERIFY_ERROR(ctx, "invalid block number");
+  if (eth_el_header_get_uint64(el_header, EL_BLOCK_NUMBER) != json_as_uint64(req_block)) RETURN_VERIFY_ERROR(ctx, "blocknumber mismatch");
+  return true;
 }
 
 // Returns true if the request targets an unprovable block tag (`"pending"`/`"earliest"`),
@@ -217,9 +231,7 @@ static bool eth_has_unproofable_block_tag(char* method, json_t params) {
   return eth_json_is_unproofable_tag(json_at(params, idx));
 }
 
-method_type_t c4_eth_get_method_type(chain_id_t chain_id, char* method, json_t params, verify_flags_t flags) {
-  if (c4_chain_type(chain_id) != C4_CHAIN_TYPE_ETHEREUM) return METHOD_UNDEFINED;
-
+method_type_t c4_eth_classify_method(char* method, json_t params, verify_flags_t flags) {
   for (int i = 0; i < sizeof(proofable_methods) / sizeof(proofable_methods[0]); i++) {
     if (strcmp(method, proofable_methods[i]) == 0) {
       // Unprovable block tags (pending/earliest) fall back to a direct RPC call.
@@ -248,6 +260,11 @@ method_type_t c4_eth_get_method_type(chain_id_t chain_id, char* method, json_t p
     if (strcmp(method, not_verifieable_yet_methods[i]) == 0) return METHOD_UNPROOFABLE;
   }
   return METHOD_UNDEFINED;
+}
+
+method_type_t c4_eth_get_method_type(chain_id_t chain_id, char* method, json_t params, verify_flags_t flags) {
+  if (c4_chain_type(chain_id) != C4_CHAIN_TYPE_ETHEREUM) return METHOD_UNDEFINED;
+  return c4_eth_classify_method(method, params, flags);
 }
 
 bool c4_eth_get_prover_payload(chain_id_t chain_id, const char* method, const char* params,
@@ -361,7 +378,7 @@ bool c4_eth_dispatch_proof(verify_ctx_t* ctx) {
   else
 #endif
 #ifdef ETH_UTIL
-      if (c4_eth_get_method_type(ctx->chain_id, ctx->method, ctx->args, ctx->flags) == METHOD_LOCAL)
+      if (c4_eth_classify_method(ctx->method, ctx->args, ctx->flags) == METHOD_LOCAL)
     verify_eth_local(ctx);
   else
 #endif
@@ -376,13 +393,15 @@ bool c4_eth_dispatch_proof(verify_ctx_t* ctx) {
   return true;
 }
 
-bool c4_eth_verify(verify_ctx_t* ctx) {
-  if (c4_chain_type(ctx->chain_id) != C4_CHAIN_TYPE_ETHEREUM || c4_eth_get_chain_spec(ctx->chain_id) == NULL) return false;
-  // c4_update_from_sync_data may emit a pending request (e.g. checkpointz for the WSP check).
-  // c4_verify() resolves the resulting state by checking ctx->state for errors or pending requests
-  // before returning to the caller.
+bool c4_eth_verify_request(verify_ctx_t* ctx) {
+  // Pending requests (for example checkpointz) stay in ctx->state for c4_verify().
   if (c4_update_from_sync_data(ctx) != C4_SUCCESS) return true;
   return c4_eth_dispatch_proof(ctx);
+}
+
+bool c4_eth_verify(verify_ctx_t* ctx) {
+  if (c4_chain_type(ctx->chain_id) != C4_CHAIN_TYPE_ETHEREUM || c4_eth_get_chain_spec(ctx->chain_id) == NULL) return false;
+  return c4_eth_verify_request(ctx);
 }
 
 void c4_eth_reset_caches(void) {
@@ -390,4 +409,5 @@ void c4_eth_reset_caches(void) {
 #ifdef PAP
   pap_tx_cache_reset();
 #endif
+  c4_fork_schedule_cache_reset();
 }

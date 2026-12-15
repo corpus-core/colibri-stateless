@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -70,8 +70,13 @@ bool verify_block_receipts_proof_for(verify_ctx_t* ctx, ssz_ob_t receipts_proof,
 bool verify_block_receipts_proof(verify_ctx_t* ctx) {
   bytes_t   el_header;
   bytes32_t block_hash;
+  if (!ctx->method || strcmp(ctx->method, "eth_getBlockReceipts") != 0) RETURN_VERIFY_ERROR(ctx, "method mismatch for block receipts proof");
   if (ctx->data.def->type != SSZ_TYPE_NONE) RETURN_VERIFY_ERROR(ctx, "data must be empty; verifier builds receipt data from RLP!");
   if (!verify_block_receipts_proof_for(ctx, ctx->proof, &el_header, block_hash)) RETURN_VERIFY_ERROR(ctx, "invalid block receipts proof!");
+
+  // the receipts are only an answer to the request if they are the ones of the requested block
+  if (!eth_check_requested_block(ctx, json_at(ctx->args, 0), el_header, block_hash)) return false;
+  if (!eth_check_latest_freshness(ctx, eth_json_is_latest(json_at(ctx->args, 0)), true, eth_el_header_get_uint64(el_header, EL_TIMESTAMP))) return false;
 
   // write data for the block receipts
   ssz_builder_t data_builder    = ssz_builder_for_type(ETH_SSZ_DATA_BLOCK_RECEIPTS);
@@ -92,6 +97,11 @@ bool verify_block_receipts_proof(verify_ctx_t* ctx) {
 
     if (!c4_write_receipt_data_from_raw(ctx, &item_builder, raw_tx, raw_receipt, block_hash, blk_num, i,
                                         base_fee, excess_blob_gas, block_ts,
+#ifdef CHAIN_ARB
+                                        c4_arb_header_l1_block_number(el_header),
+#else
+                                        0,
+#endif
                                         &prev_cumulative, &next_log_index)) {
       ssz_builder_free(&data_builder);
       ssz_builder_free(&item_builder);

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -104,6 +104,10 @@ method_type_t EMSCRIPTEN_KEEPALIVE c4w_get_method_type(uint64_t chain_id, char* 
                             params ? json_parse(params) : (json_t){0}, (verify_flags_t) flags);
 }
 
+uint64_t EMSCRIPTEN_KEEPALIVE c4w_get_l1_chain_id_for_l2(uint64_t chain_id) {
+  return (uint64_t) c4_get_l1_chain_id_for_l2((chain_id_t) chain_id);
+}
+
 /* ── Unified RPC API ── */
 
 void* EMSCRIPTEN_KEEPALIVE c4w_create_rpc_ctx(char* method, char* params, uint64_t chain_id, uint32_t prover_flags, uint32_t verify_flags, int prover_mode) {
@@ -126,6 +130,12 @@ void EMSCRIPTEN_KEEPALIVE c4w_set_checkpoint(uint64_t chain_id, char* checkpoint
 
 void EMSCRIPTEN_KEEPALIVE c4w_reset_caches(void) {
   c4_reset_caches();
+}
+
+// Returns a heap-allocated error string on failure (JS side frees via
+// `_free` after reading it with `UTF8ToString`) or `NULL` on success.
+char* EMSCRIPTEN_KEEPALIVE c4w_configure_chain(char* conf) {
+  return c4_configure_chain(conf);
 }
 
 void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_witness_keys(void* ctx, char* keys) {

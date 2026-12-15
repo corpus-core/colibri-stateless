@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -24,6 +24,7 @@
 #include "bytes.h"
 #include "call_ctx.h"
 #include "crypto.h"
+#include "eth_account.h"
 #include "eth_verify.h"
 #include "evmone_c_wrapper.h"
 #include "json.h"
@@ -151,6 +152,25 @@ static void add_evm_result(evmone_context_t* ctx, struct evmone_result* result) 
   ctx->results              = new_result;
 }
 
+/**
+ * Hands a heap buffer to an evmone result.
+ *
+ * `result->output_data` must already point at `output->data`. The block stays
+ * alive until `evmone_release_result` runs the release callback. `output` is
+ * detached so the caller does not free it. Fixed buffers (`allocated < 0`) and
+ * empty buffers are left untouched.
+ *
+ * @param result result that references `output->data`
+ * @param output buffer whose malloc block is transferred
+ */
+static void adopt_precompile_output(struct evmone_result* result, buffer_t* output) {
+  if (output->allocated <= 0 || !output->data.data) return;
+  result->release_callback = (void*) evmone_free_malloc_output;
+  output->data.data        = NULL;
+  output->allocated        = 0;
+  output->data.len         = 0;
+}
+
 static bool host_account_exists(void* context, const evmc_address* addr) {
   evmone_context_t* ctx = (evmone_context_t*) context;
   debug_print_address("account_exists for", addr);
@@ -168,6 +188,21 @@ static bool host_account_exists(void* context, const evmc_address* addr) {
   return false;
 }
 
+/**
+ * Records that an SLOAD or SSTORE has no storage proof.
+ *
+ * @param ctx host context
+ * @param addr account that was read
+ * @param key storage key that was read
+ */
+static void fail_unproven_storage(evmone_context_t* ctx, const evmc_address* addr, const evmc_bytes32* key) {
+  call_mark_storage_miss(ctx);
+  if (ctx->ctx->state.error) return;
+  char msg[180];
+  sbprintf(msg, "unproven storage slot 0x%x for 0x%x", bytes((uint8_t*) key->bytes, 32), bytes((uint8_t*) addr->bytes, 20));
+  c4_state_add_error(&ctx->ctx->state, msg);
+}
+
 static evmc_bytes32 host_get_storage(void* context, const evmc_address* addr, const evmc_bytes32* key) {
   evmone_context_t* ctx = (evmone_context_t*) context;
   debug_print_address("get_storage for account", addr);
@@ -180,6 +215,7 @@ static evmc_bytes32 host_get_storage(void* context, const evmc_address* addr, co
     if (s) {
       memcpy(result.bytes, s->post_value, 32);
       s->accessed = true;
+      s->warm     = true;
       debug_print_bytes32("get_storage result (found)", &result);
       return result;
     }
@@ -187,13 +223,26 @@ static evmc_bytes32 host_get_storage(void* context, const evmc_address* addr, co
       debug_print_bytes32("get_storage result (full_state override -> zero)", &result);
       return result;
     }
+    // The account proof commits to an empty storage trie, so every slot is zero.
+    if ((acc->flags & ACCOUNT_HAS_STORAGE_ROOT) && memcmp(acc->storage_root, EMPTY_ROOT_HASH, 32) == 0) {
+      debug_print_bytes32("get_storage result (empty storage root)", &result);
+      return result;
+    }
+    // CREATE/CREATE2 starts from empty storage. The new account has no proof yet.
+    if (acc->flags & ACCOUNT_CREATED) {
+      debug_print_bytes32("get_storage result (created account)", &result);
+      return result;
+    }
   }
 
   if (ctx->pap_mode) {
     call_account_lazy_fetch_storage(ctx, addr->bytes, key->bytes, result.bytes);
     debug_print_bytes32("get_storage result (pap lazy)", &result);
+    return result;
   }
 
+  EVM_LOG("get_storage: unproven slot");
+  fail_unproven_storage(ctx, addr, key);
   return result;
 }
 
@@ -230,6 +279,7 @@ static evmone_storage_status host_set_storage(void* context, const evmc_address*
     memcpy(s->post_value, value->bytes, 32);
     s->modified  = true;
     s->accessed  = true;
+    s->warm      = true;
     s->next      = acc->storage;
     acc->storage = s;
   }
@@ -352,9 +402,9 @@ static void host_selfdestruct(void* context, const evmc_address* addr, const evm
   if (!bytes_all_zero(bytes(acc->balance, 32)) && memcmp(addr->bytes, beneficiary->bytes, 20) != 0) {
     // Snapshot the transferred amount for the EIP-7708 log below; acc->balance
     // is zeroed after the credit so we cannot read it back afterwards.
-    bytes32_t        transferred = {0};
+    bytes32_t transferred = {0};
     memcpy(transferred, acc->balance, 32);
-    call_account_t*  ben         = call_account_get_or_create(ctx, beneficiary->bytes);
+    call_account_t* ben = call_account_get_or_create(ctx, beneficiary->bytes);
     uint256_add(ben->balance, acc->balance);
     ben->flags |= ACCOUNT_HAS_BALANCE;
     memset(acc->balance, 0, 32);
@@ -379,12 +429,28 @@ static evmone_context_t* context_root(evmone_context_t* ctx) {
   return ctx;
 }
 
+/**
+ * Allocate a nested trace entry for `msg` and prepend it to the root list.
+ *
+ * `to` is `code_address` for DELEGATECALL/CALLCODE (implementation) and
+ * `destination` otherwise. `from` is always EVMC `sender` (msg.sender).
+ *
+ * @param ctx - Current (parent) execution context; owns subtrace numbering
+ * @param msg - EVMC message for this child call
+ * @return The new entry (also linked at the root of the trace list)
+ */
 static trace_entry_t* create_trace_entry(evmone_context_t* ctx, const struct evmone_message* msg) {
   trace_entry_t* entry = safe_calloc(1, sizeof(trace_entry_t));
   entry->type          = (msg->kind == CALL_KIND_CALL && msg->is_static) ? TRACE_STATICCALL : (uint8_t) msg->kind;
   entry->gas           = (uint64_t) msg->gas;
   memcpy(entry->from, msg->sender.bytes, 20);
-  memcpy(entry->to, msg->destination.bytes, 20);
+  // DELEGATECALL/CALLCODE keep destination as the storage context (the proxy)
+  // and put the bytecode account in code_address. Traces report that code
+  // address as `to` so the parent CALL's `to` (via traceAddress) is the proxy.
+  if (msg->kind == CALL_KIND_DELEGATECALL || msg->kind == CALL_KIND_CALLCODE)
+    memcpy(entry->to, msg->code_address.bytes, 20);
+  else
+    memcpy(entry->to, msg->destination.bytes, 20);
   memcpy(entry->value, msg->value.bytes, 32);
   if (msg->input_data && msg->input_size)
     entry->input = bytes_dup(bytes(msg->input_data, msg->input_size));
@@ -415,6 +481,25 @@ static void bump_creator_nonce(evmone_context_t* ctx, const address_t sender) {
   acc->flags |= ACCOUNT_HAS_NONCE;
 }
 
+/**
+ * EIP-684: creation fails when the target already has code or a non-zero nonce.
+ *
+ * A missing account, or one only warmed by `access_account`, has neither and
+ * is not a collision. Storage alone does not collide; a successful create
+ * starts from an empty trie.
+ *
+ * @param ctx host context of the caller
+ * @param address computed CREATE or CREATE2 address
+ * @return true when init code must not run
+ */
+static bool create_target_collides(evmone_context_t* ctx, const address_t address) {
+  call_account_t* prior = call_account_find(ctx, address);
+  if (!prior) return false;
+  if ((prior->flags & ACCOUNT_HAS_NONCE) && prior->nonce != 0) return true;
+  if ((prior->flags & ACCOUNT_HAS_CODE) && prior->code.len > 0) return true;
+  return false;
+}
+
 static void host_call(void* context, const struct evmone_message* msg, const uint8_t* code, size_t code_size, struct evmone_result* result) {
   evmone_context_t* ctx = (evmone_context_t*) context;
   EVM_LOG("========Executing child call...");
@@ -431,6 +516,7 @@ static void host_call(void* context, const struct evmone_message* msg, const uin
     result->output_data     = output.data.data;
     result->output_size     = output.data.len;
     result->gas_refund      = 0;
+    adopt_precompile_output(result, &output);
     /* Do not copy pre_result_t into EVMC status_code: PRE_INVALID_INPUT==3
      * would otherwise look like EVMC out-of-gas. */
     if (pre_result == PRE_SUCCESS && gas_used <= gas_limit) {
@@ -471,6 +557,18 @@ static void host_call(void* context, const struct evmone_message* msg, const uin
   if (is_create) {
     bump_creator_nonce(ctx, msg->sender.bytes);
     EVM_LOG("CREATE/CREATE2: bumped creator nonce");
+    // Light failure: the sender nonce stays incremented and evmone leaves the
+    // pushed address at 0 because the status is not success. Refund the gas
+    // stipend; the init-code cost was already charged by the VM.
+    if (create_target_collides(ctx, msg->destination.bytes)) {
+      EVM_LOG("CREATE/CREATE2: collision, creation fails");
+      result->status_code = 1;
+      result->gas_left    = msg->gas;
+      result->gas_refund  = 0;
+      result->output_data = NULL;
+      result->output_size = 0;
+      return;
+    }
   }
 
   const uint8_t* execution_code      = code;
@@ -527,8 +625,12 @@ static void host_call(void* context, const struct evmone_message* msg, const uin
   // Spurious Dragon+: newly created accounts start at nonce 1 (revertible with child).
   if (is_create) {
     call_account_t* created = call_account_get_or_create(&child, msg->destination.bytes);
-    created->nonce          = 1;
-    created->flags |= ACCOUNT_HAS_NONCE;
+    // The copy includes any previously proven slots. A new account does not.
+    call_storage_free_list(created->storage);
+    created->storage = NULL;
+    memcpy(created->storage_root, EMPTY_ROOT_HASH, 32);
+    created->nonce = 1;
+    created->flags |= ACCOUNT_HAS_NONCE | ACCOUNT_HAS_STORAGE_ROOT | ACCOUNT_CREATED;
   }
 
   // Value transfer for CALL/CREATE/CREATE2: debit sender, credit destination on
@@ -581,8 +683,21 @@ static void host_call(void* context, const struct evmone_message* msg, const uin
   }
   add_evm_result(ctx, &exec_result);
 
+  if (is_create && exec_result.status_code == 0) {
+    // Drop slots that belonged to the address before this create. context_apply
+    // then copies only the slots written by the init code. The storage root
+    // itself is not copied by context_apply.
+    call_account_t* parent_acc = call_account_get_or_create(ctx, msg->destination.bytes);
+    call_storage_free_list(parent_acc->storage);
+    parent_acc->storage = NULL;
+    memcpy(parent_acc->storage_root, EMPTY_ROOT_HASH, 32);
+    parent_acc->flags |= ACCOUNT_HAS_STORAGE_ROOT | ACCOUNT_CREATED;
+  }
+
   if (exec_result.status_code == 0)
     context_apply(&child);
+  else
+    context_keep_reads(&child);
   EVM_LOG("========/child call complete ====");
 
   context_free(&child);
@@ -599,6 +714,9 @@ static void host_get_tx_context(void* context, evmone_tx_context* result) {
   //    return;
   //  }
   EVM_LOG("get_tx_context called");
+  // evmone loads the whole tx context on first use, so any block-dependent opcode ends up here
+  if (root->pap_mode && !root->has_block_context) call_lazy_fetch_block_header(root);
+  if (root->evm) root->evm->block_ctx_used = true;
   memset(result, 0, sizeof(evmone_tx_context));
   memcpy(result->tx_origin.bytes, root->tx_origin, 20);
   memcpy(result->block_coinbase.bytes, root->block_coinbase, 20);
@@ -638,7 +756,7 @@ static evmc_bytes32 host_get_block_hash(void* context, int64_t number) {
   EVM_LOG("get_block_hash for block number: %l", (size_t) number);
   evmc_bytes32 result = {0};
   c4_status_t  status = call_fetch_block_hash(ctx, number, result.bytes);
-  if (status == C4_PENDING) ctx->storage_miss = true;
+  if (status == C4_PENDING) call_mark_storage_miss(ctx);
   debug_print_bytes32("get_block_hash result", &result);
   return result;
 }
@@ -705,11 +823,12 @@ static int host_access_storage(void* context, const evmc_address* addr, const ev
   if (acc) {
     call_storage_t* s = call_storage_find(acc, key->bytes);
     if (s) {
-      if (s->accessed) {
+      if (s->warm) {
         EVM_LOG("access_storage: WARM");
         return EVMONE_ACCESS_WARM;
       }
       s->accessed = true;
+      s->warm     = true;
       EVM_LOG("access_storage: COLD (marked)");
       return EVMONE_ACCESS_COLD;
     }
@@ -820,6 +939,50 @@ static void set_message(evmone_message* message, json_t tx, buffer_t* buffer) {
              message->input_size > 64 ? "..." : "");
   }
   debug_print_bytes32("  value", &message->value);
+}
+
+/**
+ * Returns the JUMPDEST set for `address`, creating an empty bitmap on first use.
+ *
+ * Sets are appended so the first code address that runs stays first.
+ *
+ * @param head list head
+ * @param address 20-byte code address
+ * @return the set for `address`
+ */
+static jumpdest_set_t* jumpdest_set_get(jumpdest_set_t** head, const uint8_t address[20]) {
+  jumpdest_set_t* tail = NULL;
+  for (jumpdest_set_t* set = *head; set; set = set->next) {
+    if (memcmp(set->address, address, 20) == 0) return set;
+    tail = set;
+  }
+
+  jumpdest_set_t* created = safe_calloc(1, sizeof(*created));
+  memcpy(created->address, address, 20);
+  created->bits = safe_calloc(EVM_JUMPDEST_PC_LIMIT / 8, 1);
+  if (tail)
+    tail->next = created;
+  else
+    *head = created;
+  return created;
+}
+
+/**
+ * Records one executed JUMPDEST. Repeated hits of the same program counter
+ * stay a single bit.
+ *
+ * @param context pointer to the `jumpdest_set_t*` list head
+ * @param code_address bytecode address reported by evmone
+ * @param pc program counter of the JUMPDEST
+ */
+static void jumpdest_hook_cb(void* context, const evmc_address* code_address, uint32_t pc) {
+  if (!context || !code_address || pc >= EVM_JUMPDEST_PC_LIMIT) return;
+
+  jumpdest_set_t* set = jumpdest_set_get((jumpdest_set_t**) context, code_address->bytes);
+  uint8_t         bit = (uint8_t) (1u << (pc & 7));
+  if (set->bits[pc >> 3] & bit) return;
+  set->bits[pc >> 3] |= bit;
+  set->count++;
 }
 
 static void keccak_hook_cb(void* context, const uint8_t* data, size_t size, const uint8_t* hash) {
@@ -944,21 +1107,34 @@ INTERNAL c4_status_t eth_run_call_evmone_with_events(verify_ctx_t* ctx, evm_call
   if (capture_events)
     emit_eth_transfer_log(&top_level_transfer_log, message.sender.bytes, message.destination.bytes, message.value.bytes);
 
+  // child entries are prepended to context.traces, so the top-level entry ends up at the tail
+  trace_entry_t* root_trace = NULL;
   if (capture_events) {
     free_keccak_entries(evm->keccak_entries);
     evm->keccak_entries = NULL;
     evmone_set_keccak_hook(keccak_hook_cb, &evm->keccak_entries);
 
     // top-level trace entry with traceAddress = []
-    trace_entry_t* root_trace = safe_calloc(1, sizeof(trace_entry_t));
-    root_trace->type          = (uint8_t) message.kind;
-    root_trace->gas           = (uint64_t) message.gas;
+    root_trace       = safe_calloc(1, sizeof(trace_entry_t));
+    root_trace->type = (uint8_t) message.kind;
+    root_trace->gas  = (uint64_t) message.gas;
     memcpy(root_trace->from, message.sender.bytes, 20);
     memcpy(root_trace->to, message.destination.bytes, 20);
     memcpy(root_trace->value, message.value.bytes, 32);
     if (message.input_data && message.input_size)
       root_trace->input = bytes_dup(bytes(message.input_data, message.input_size));
     context.traces = root_trace;
+  }
+
+  bool track_positions = (evm->sim_flags & EVM_SIM_POSITIONS) != 0;
+  if (track_positions) {
+    free_jumpdest_sets(evm->positions);
+    evm->positions = NULL;
+    evmone_set_jumpdest_hook(jumpdest_hook_cb, &evm->positions);
+  }
+  else {
+    // Drop a hook left behind by an earlier call on this thread before this run.
+    evmone_set_jumpdest_hook(NULL, NULL);
   }
 
   evmone_result result = evmone_execute(
@@ -970,6 +1146,7 @@ INTERNAL c4_status_t eth_run_call_evmone_with_events(verify_ctx_t* ctx, evm_call
       code.data,
       code.len);
 
+  evmone_set_jumpdest_hook(NULL, NULL);
   if (capture_events)
     evmone_set_keccak_hook(NULL, NULL);
 
@@ -1023,11 +1200,11 @@ INTERNAL c4_status_t eth_run_call_evmone_with_events(verify_ctx_t* ctx, evm_call
     context.logs = NULL;
 
     // update the root trace entry with gas_used, output, subtraces
-    if (context.traces) {
-      context.traces->gas_used  = evm->gas_used;
-      context.traces->subtraces = context.subtrace_count;
+    if (root_trace) {
+      root_trace->gas_used  = evm->gas_used;
+      root_trace->subtraces = context.subtrace_count;
       if (result.output_data && result.output_size)
-        context.traces->output = bytes_dup(bytes(result.output_data, result.output_size));
+        root_trace->output = bytes_dup(bytes(result.output_data, result.output_size));
     }
     evm->traces    = context.traces;
     context.traces = NULL;

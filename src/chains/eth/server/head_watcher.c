@@ -247,7 +247,7 @@ static size_t sse_write_callback(char* ptr, size_t size, size_t nmemb, void* use
   beacon_watcher_state_t* state      = (beacon_watcher_state_t*) userdata;
   size_t                  total_size = size * nmemb;
 
-  log_debug("Beacon watcher received %d bytes", (int) total_size);
+  log_debug_full("Beacon watcher received %d bytes", (int) total_size);
 
   // Guard against writes after stop
   if (!state || !state->is_running) {
@@ -489,7 +489,7 @@ static char* join_paths(const char* path1, const char* path2) {
 void c4_watch_beacon_events() {
   if (!eth_config.stream_beacon_events) return;
   if (BEACON_WATCHER_URL == NULL) {
-    server_list_t* list = c4_get_server_list(C4_DATA_TYPE_BEACON_API);
+    server_list_t* list = c4_get_server_list(C4_DATA_TYPE_BEACON_API, 0);
     if (list->count == 0) {
       log_error("No beacon nodes configured!");
       return;
@@ -582,6 +582,8 @@ static void start_beacon_watch() {
   watcher_state.error_buffer[0] = '\0';
 
   // Set CURL options
+  // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+  curl_easy_setopt(watcher_state.easy_handle, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_URL, BEACON_WATCHER_URL);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_WRITEFUNCTION, sse_write_callback);
   curl_easy_setopt(watcher_state.easy_handle, CURLOPT_WRITEDATA, &watcher_state);
@@ -623,7 +625,7 @@ static void start_beacon_watch() {
   // Start the inactivity timer ONLY after successfully adding the handle
   uv_timer_start(&watcher_state.inactivity_timer, (uv_timer_cb) on_inactivity_timeout, INACTIVITY_TIMEOUT_MS, 0);
 
-  log_debug("Beacon watcher connection initiated and added to multi handle.");
+  log_debug_full("Beacon watcher connection initiated and added to multi handle.");
 }
 
 // --- Test helpers ---

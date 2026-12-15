@@ -20,6 +20,13 @@ const RUST_CONST = {
   100: 'GNOSIS',
   10200: 'CHIADO',
   7091047534: 'PLATABERGET',
+  696991: 'ROLLUPX',
+  42161: 'ARBITRUM',
+  8453: 'BASE',
+  10: 'OPTIMISM',
+  130: 'UNICHAIN',
+  7777777: 'ZORA',
+  57073: 'INK',
 };
 
 const RUST_DOC = {
@@ -28,6 +35,13 @@ const RUST_DOC = {
   100: 'Gnosis Chain.',
   10200: 'Chiado testnet (Gnosis).',
   7091047534: 'Platåberget (Glamsterdam devnet-8).',
+  696991: 'RollupX (EEZ).',
+  42161: 'Arbitrum One.',
+  8453: 'Base (OP-Stack).',
+  10: 'OP Mainnet.',
+  130: 'Unichain (OP-Stack).',
+  7777777: 'Zora (OP-Stack).',
+  57073: 'Ink (OP-Stack).',
 };
 
 function loadSpec() {
@@ -204,6 +218,19 @@ function rustVec(urls) {
   return `vec![\n${inner}\n        ]`;
 }
 
+/**
+ * rustfmt wraps an array once `[...]` is wider than array_width (60) or the
+ * whole statement exceeds max_width (100). The vertical form matches
+ * `cargo fmt` for the known-chain test list.
+ */
+function rustIdArray(names) {
+  const flat = `[${names.join(', ')}]`;
+  const oneLine = `        for id in ${flat} {`;
+  if (flat.length <= 60 && oneLine.length <= 100) return flat;
+  const inner = names.map((name) => `            ${name},`).join('\n');
+  return `[\n${inner}\n        ]`;
+}
+
 function genRs(spec) {
   let out = banner('rs');
   out += '//!\n';
@@ -243,7 +270,7 @@ function genRs(spec) {
   out += '    use super::*;\n\n';
   out += '    #[test]\n';
   out += '    fn known_chains_have_endpoints() {\n';
-  out += `        for id in [${spec.chains.map((c) => RUST_CONST[c.id]).join(', ')}] {\n`;
+  out += `        for id in ${rustIdArray(spec.chains.map((c) => RUST_CONST[c.id]))} {\n`;
   out += '            assert!(!default_provers(id).is_empty());\n';
   out += '            assert!(!default_eth_rpcs(id).is_empty());\n';
   out += '            assert!(!default_beacon_apis(id).is_empty());\n';
@@ -263,14 +290,14 @@ function genRs(spec) {
   out += '        assert_eq!(gnosis[1], "https://gnosis1.colibri-proof.tech");\n';
   out += '    }\n\n';
   out += '    #[test]\n';
-    out += '    fn plataberget_defaults() {\n';
-    out += '        assert_eq!(\n';
-    out += '            default_provers(PLATABERGET),\n';
-    out += '            vec!["https://plataberget.colibri-proof.tech"]\n';
-    out += '        );\n';
-    out += '        assert!(default_eth_rpcs(PLATABERGET)[0].contains("/execution"));\n';
-    out += '        assert!(default_beacon_apis(PLATABERGET)[0].contains("/consensus"));\n';
-    out += '    }\n\n';
+  out += '    fn plataberget_defaults() {\n';
+  out += '        assert_eq!(\n';
+  out += '            default_provers(PLATABERGET),\n';
+  out += '            vec!["https://plataberget.colibri-proof.tech"]\n';
+  out += '        );\n';
+  out += '        assert!(default_eth_rpcs(PLATABERGET)[0].contains("/execution"));\n';
+  out += '        assert!(default_beacon_apis(PLATABERGET)[0].contains("/consensus"));\n';
+  out += '    }\n\n';
   out += '    #[test]\n';
   out += '    fn unknown_chain_has_prover_fallback_only() {\n';
   out += '        assert!(!default_provers(999999).is_empty());\n';

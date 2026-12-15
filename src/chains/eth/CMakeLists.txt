@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -100,10 +100,12 @@ set(VERIFIER_SOURCES
   verifier/prover_cache_url.c
   verifier/rlp.c
   verifier/el_header.c
+  verifier/eip2935.c
   verifier/header_cache.c
   ssz/verify_types.c
   ssz/beacon_types.c
   ssz/chain_spec.c
+  ssz/fork_schedule_cache.c
   ssz/beacon_denep.c
   ssz/beacon_electra.c
   ssz/beacon_gloas.c
@@ -179,6 +181,8 @@ add_verifier(
   PROVER_PAYLOAD c4_eth_get_prover_payload
   PROVER_CACHE_URL c4_eth_get_prover_cache_request
   RESET_CACHES c4_eth_reset_caches
+  REGISTER_CHAIN c4_eth_register_chain
+  CHAIN_TYPE C4_CHAIN_TYPE_ETHEREUM
 )
 
 # Register ETH chain properties provider
@@ -206,6 +210,7 @@ add_prover(
     prover/proof_block.c
     prover/historic_proof.c
     prover/historic_proof_zk.c
+    prover/eip2935_proof.c
     prover/state_proofs.c
     prover/bootstrap_gloas.c
     prover/lcu_gloas.c
@@ -227,6 +232,7 @@ add_server_handler(
     server/handle_checkpoints.c
     server/client_detection.c
     server/client_mappings.c
+    server/rpc_body.c
     server/period_store.c
     server/period_store_call.c
     server/period_store_lc.c
@@ -248,6 +254,7 @@ add_server_handler(
   GET_CLIENT_MAPPINGS_FUNC eth_get_client_mappings
   METRICS_FUNC eth_server_metrics
   CONFIG_FUNC eth_configure
+  REWRITE_BODY_FUNC eth_rewrite_rpc_body
 )
 
 # Checkpoint signer CLI (external cronjob helper)

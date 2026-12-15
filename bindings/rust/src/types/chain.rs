@@ -12,6 +12,20 @@ pub const GNOSIS: u64 = 100;
 pub const CHIADO: u64 = 10_200;
 /// Platåberget (Glamsterdam devnet-8).
 pub const PLATABERGET: u64 = 7_091_047_534;
+/// RollupX (EEZ).
+pub const ROLLUPX: u64 = 696_991;
+/// Arbitrum One.
+pub const ARBITRUM: u64 = 42_161;
+/// Base (OP-Stack).
+pub const BASE: u64 = 8_453;
+/// OP Mainnet.
+pub const OPTIMISM: u64 = 10;
+/// Unichain (OP-Stack).
+pub const UNICHAIN: u64 = 130;
+/// Zora (OP-Stack).
+pub const ZORA: u64 = 7_777_777;
+/// Ink (OP-Stack).
+pub const INK: u64 = 57_073;
 
 /// Default prover URLs per chain.
 pub fn default_provers(chain_id: u64) -> Vec<String> {
@@ -34,6 +48,13 @@ pub fn default_provers(chain_id: u64) -> Vec<String> {
         ],
         CHIADO => vec!["https://chiado.colibri-proof.tech".into()],
         PLATABERGET => vec!["https://plataberget.colibri-proof.tech".into()],
+        ROLLUPX => vec!["https://rollupx.colibri-proof.tech".into()],
+        ARBITRUM => vec!["https://arbitrum.colibri-proof.tech".into()],
+        BASE => vec!["https://base.colibri-proof.tech".into()],
+        OPTIMISM => vec!["https://optimism.colibri-proof.tech".into()],
+        UNICHAIN => vec!["https://unichain.colibri-proof.tech".into()],
+        ZORA => vec!["https://zora.colibri-proof.tech".into()],
+        INK => vec!["https://ink.colibri-proof.tech".into()],
         _ => vec!["https://c4.incubed.net".into()],
     }
 }
@@ -67,6 +88,38 @@ pub fn default_eth_rpcs(chain_id: u64) -> Vec<String> {
             "https://plataberget.colibri-proof.tech/execution".into(),
             "https://rpc.glamsterdam-devnet-8.ethpandaops.io/".into(),
         ],
+        ROLLUPX => vec![
+            "https://rollupx.colibri-proof.tech/execution".into(),
+            "https://rollupx.eez.dev/rpc/l2".into(),
+        ],
+        ARBITRUM => vec![
+            "https://arbitrum.colibri-proof.tech/execution".into(),
+            "https://arb1.arbitrum.io/rpc".into(),
+            "https://arbitrum-one-rpc.publicnode.com".into(),
+        ],
+        BASE => vec![
+            "https://base.colibri-proof.tech/execution".into(),
+            "https://mainnet.base.org".into(),
+            "https://base-rpc.publicnode.com".into(),
+        ],
+        OPTIMISM => vec![
+            "https://optimism.colibri-proof.tech/execution".into(),
+            "https://mainnet.optimism.io".into(),
+            "https://optimism-rpc.publicnode.com".into(),
+        ],
+        UNICHAIN => vec![
+            "https://unichain.colibri-proof.tech/execution".into(),
+            "https://mainnet.unichain.org".into(),
+            "https://unichain-rpc.publicnode.com".into(),
+        ],
+        ZORA => vec![
+            "https://zora.colibri-proof.tech/execution".into(),
+            "https://rpc.zora.energy".into(),
+        ],
+        INK => vec![
+            "https://ink.colibri-proof.tech/execution".into(),
+            "https://rpc-gel.inkonchain.com".into(),
+        ],
         _ => vec![],
     }
 }
@@ -93,6 +146,17 @@ pub fn default_beacon_apis(chain_id: u64) -> Vec<String> {
             "https://plataberget.colibri-proof.tech/consensus".into(),
             "https://beacon.glamsterdam-devnet-8.ethpandaops.io/".into(),
         ],
+        ROLLUPX => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ARBITRUM => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
+        BASE => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        OPTIMISM => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        UNICHAIN => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ZORA => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        INK => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
         _ => vec![],
     }
 }
@@ -116,6 +180,16 @@ pub fn default_checkpointz(chain_id: u64) -> Vec<String> {
         GNOSIS => vec!["https://checkpoint.gnosischain.com".into()],
         CHIADO => vec!["https://checkpoint.chiadochain.net".into()],
         PLATABERGET => vec!["https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io".into()],
+        ROLLUPX => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ARBITRUM => vec![
+            "https://sync-mainnet.beaconcha.in".into(),
+            "https://mainnet.checkpoint.sigp.io".into(),
+        ],
+        BASE => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        OPTIMISM => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        UNICHAIN => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ZORA => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        INK => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
         _ => vec![],
     }
 }
@@ -126,7 +200,20 @@ mod tests {
 
     #[test]
     fn known_chains_have_endpoints() {
-        for id in [MAINNET, SEPOLIA, GNOSIS, CHIADO, PLATABERGET] {
+        for id in [
+            MAINNET,
+            SEPOLIA,
+            GNOSIS,
+            CHIADO,
+            PLATABERGET,
+            ROLLUPX,
+            ARBITRUM,
+            BASE,
+            OPTIMISM,
+            UNICHAIN,
+            ZORA,
+            INK,
+        ] {
             assert!(!default_provers(id).is_empty());
             assert!(!default_eth_rpcs(id).is_empty());
             assert!(!default_beacon_apis(id).is_empty());

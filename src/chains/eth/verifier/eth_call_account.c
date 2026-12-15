@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -97,11 +97,12 @@ void call_account_set_storage(call_account_t* account, const bytes32_t key, cons
 
 void call_account_reset_accessed(call_account_t* list) {
   for (call_account_t* n = list; n; n = n->next) {
-    n->flags &= ~(ACCOUNT_ACCESSED | ACCOUNT_BALANCE_MODIFIED | ACCOUNT_NONCE_MODIFIED);
+    n->flags &= ~(ACCOUNT_ACCESSED | ACCOUNT_BALANCE_MODIFIED | ACCOUNT_NONCE_MODIFIED | ACCOUNT_CREATED);
     memcpy(n->src_balance, n->balance, 32);
     n->src_nonce = n->nonce;
     for (call_storage_t* s = n->storage; s; s = s->next) {
       s->accessed = false;
+      s->warm     = false;
       s->modified = false;
       memcpy(s->post_value, s->src_value, 32);
     }
@@ -117,7 +118,7 @@ void eth_call_account_serialize(buffer_t* out, const call_account_t* account) {
   uint8_t version = CACHE_VERSION;
   buffer_append(out, bytes(&version, 1));
 
-  uint32_to_le(tmp4, account->flags);
+  uint32_to_le(tmp4, account->flags & ~ACCOUNT_CREATED);
   buffer_append(out, bytes(tmp4, 4));
 
   uint64_to_le(tmp8, account->nonce);
@@ -165,6 +166,16 @@ bool eth_call_account_deserialize(bytes_t data, call_account_t* out) {
   p += 32;
   memcpy(out->code_hash, p, 32);
   p += 32;
+
+  // Simulation baseline: `src_balance` / `src_nonce` are the pre-simulation
+  // values reported as `previousValue` in `stateChanges`. `call_account_reset_accessed`
+  // is only ever called for accounts already present at the start of the
+  // top-level frame; accounts materialised later (from cache or fetched via
+  // `host_access_account`) skip that reset and would otherwise ship
+  // `previousValue = 0` in the SSZ result — a plausible but wrong "started
+  // from zero" claim.
+  memcpy(out->src_balance, out->balance, 32);
+  out->src_nonce = out->nonce;
 
   uint32_t num_storage = uint32_from_le(p);
   p += 4;

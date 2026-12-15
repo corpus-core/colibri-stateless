@@ -193,7 +193,10 @@ bool c4_handle_proof_get_request(client_t* client) {
   if (version_num < c4_version_number(3, 0, 0)) {
     const char* v2 = http_server.v2_prover;
     if (!v2 || !*v2) {
-      proof_get_error(client, 503, "Legacy prover is not configured on this server");
+      // This branch returns before c4_try_forward_legacy_proof, which is where other
+      // pre-3.0 requests are counted. Record the version here so a 503 still shows up.
+      c4_metrics_add_client_version(version_num);
+      proof_get_error(client, 503, "Colibri must be updated to v3 to verify Glamsterdam blocks");
       if (cs.data) safe_free(cs.data);
       if (wk.data) safe_free(wk.data);
       return true;
@@ -223,7 +226,7 @@ bool c4_handle_proof_get_request(client_t* client) {
   // GET responses are shared-cache friendly: never include the client-specific
   // last_block_hash here, the proof always carries the full block proof.
   c4_proof_request_dispatch(client, method_str, params_str, version_num, extra_flags,
-                            cs, wk, NULL_BYTES, NULL, NULL, cc_buf);
+                            cs, wk, NULL_BYTES, NULL_BYTES, NULL, NULL, cc_buf);
 
   if (cs.data) safe_free(cs.data);
   if (wk.data) safe_free(wk.data);

@@ -6,6 +6,7 @@
 #include "cache.h"
 #include "logger.h"
 #include "server.h"
+#include "server_handlers.h"
 #include <stddef.h> // Added for offsetof
 #include <string.h>
 #ifdef _WIN32
@@ -63,7 +64,16 @@ static pending_request_t* pending_requests = NULL;
 static CURLM*             multi_handle;
 static CURLSH*            g_curl_share    = NULL;
 static mc_t*              memcache_client = NULL;
-const char*               CURL_METHODS[]  = {"GET", "POST", "PUT", "DELETE"};
+static bool               curl_alive      = false;
+
+typedef struct request_delay {
+  uv_timer_t            timer;
+  single_request_t*     request;
+  struct request_delay* next;
+} request_delay_t;
+
+static request_delay_t* request_delays = NULL;
+const char*             CURL_METHODS[] = {"GET", "POST", "PUT", "DELETE"};
 
 // Tracing helper: annotate selection, weights and unsupported methods for a request attempt
 static void c4_tracing_annotate_attempt(single_request_t* r, server_list_t* servers, int selected_index, const char* base_url) {
@@ -324,6 +334,15 @@ static server_list_t beacon_api_servers  = {0};
 static server_list_t prover_servers      = {0};
 static server_list_t checkpointz_servers = {0};
 
+// Extra RPC lists registered by L2 server modules for a non-server chain (e.g. the L1
+// RPC of an EEZ L2). The server owns these entries; they are freed in `c4_cleanup_curl`.
+typedef struct {
+  chain_id_t    chain_id;
+  server_list_t list;
+} eth_rpc_entry_t;
+static eth_rpc_entry_t* extra_eth_rpc       = NULL;
+static size_t           extra_eth_rpc_count = 0;
+
 static void cache_response(single_request_t* r);
 static void trigger_uncached_curl_request(void* data, char* value, size_t value_len);
 static void trigger_cached_curl_requests(request_t* req);
@@ -433,6 +452,9 @@ static pending_request_t* pending_find(single_request_t* req) {
 }
 
 static inline bool pending_request_matches(data_request_t* in, data_request_t* pending) {
+  // The JSON-RPC body does not carry the chain, so two in-flight requests
+  // with the same method and params must not share a response.
+  if (in->chain_id != pending->chain_id) return false;
   if (in->type != pending->type || in->encoding != pending->encoding || in->method != pending->method) return false;
   if ((in->url == NULL) != (pending->url == NULL)) return false;
   if (in->url && strcmp(in->url, pending->url) != 0) return false;
@@ -558,7 +580,7 @@ static void handle_curl_events() {
     }
 #endif
 
-    server_list_t* servers           = c4_get_effective_server_list(r->req->type, r->parent);
+    server_list_t* servers           = c4_get_effective_server_list(r->req->type, r->parent, r->req->chain_id);
     r->end_time                      = current_ms();
     uint64_t           response_time = r->end_time - r->start_time;
     c4_response_type_t response_type = c4_classify_response(http_code,
@@ -631,9 +653,11 @@ static void handle_curl_events() {
         tracing_finish(r->attempt_span);
         r->attempt_span = NULL;
       }
-      log_info(GREEN("   [curl ]") " %s -> OK %d bytes, %d ms from " BLUE("%s"),
-               c4_req_info(r->req->type, r->req->url, r->req->payload),
-               r->buffer.data.len, (int) response_time, server_name);
+      // Successful outgoing calls are verbose under load; only show them at debug level.
+      if (c4_get_log_level() >= LOG_DEBUG)
+        log_info(GREEN("   [curl ]") " %s -> OK %d bytes, %d ms from " BLUE("%s"),
+                 c4_req_info(r->req->type, r->req->url, r->req->payload),
+                 r->buffer.data.len, (int) response_time, server_name);
       r->req->response = response; // set the response
       cache_response(r);           // and write to cache
 
@@ -887,9 +911,17 @@ static int socket_callback(CURL* easy, curl_socket_t s, int what, void* userp, v
   return 0;
 }
 
-server_list_t* c4_get_server_list(data_request_type_t type) {
+server_list_t* c4_get_server_list(data_request_type_t type, chain_id_t chain_id) {
   switch (type) {
     case C4_DATA_TYPE_ETH_RPC:
+      // A request from a chain other than the one this server was configured for goes
+      // to a list registered by an L2 handler, if there is one. `chain_id == 0` means
+      // the caller is not tied to a request and keeps the built-in list.
+      if (chain_id && chain_id != http_server.chain_id) {
+        for (size_t i = 0; i < extra_eth_rpc_count; i++) {
+          if (extra_eth_rpc[i].chain_id == chain_id) return (server_list_t*) &extra_eth_rpc[i].list;
+        }
+      }
       return (server_list_t*) &eth_rpc_servers;
     case C4_DATA_TYPE_BEACON_API:
       return (server_list_t*) &beacon_api_servers;
@@ -902,14 +934,36 @@ server_list_t* c4_get_server_list(data_request_type_t type) {
   }
 }
 
-server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t* req) {
+void c4_register_eth_rpc_list(chain_id_t chain_id, char* csv) {
+  if (!chain_id || chain_id == http_server.chain_id || !csv || !*csv) return;
+  // Replace an existing entry, otherwise append.
+  eth_rpc_entry_t* entry = NULL;
+  for (size_t i = 0; i < extra_eth_rpc_count; i++) {
+    if (extra_eth_rpc[i].chain_id == chain_id) {
+      entry = &extra_eth_rpc[i];
+      c4_free_server_list(&entry->list);
+      break;
+    }
+  }
+  if (!entry) {
+    extra_eth_rpc = safe_realloc(extra_eth_rpc, (extra_eth_rpc_count + 1) * sizeof(eth_rpc_entry_t));
+    entry         = &extra_eth_rpc[extra_eth_rpc_count++];
+    memset(entry, 0, sizeof(*entry));
+    entry->chain_id = chain_id;
+  }
+  c4_parse_server_config(&entry->list, csv);
+  c4_detect_server_client_types(&entry->list, C4_DATA_TYPE_ETH_RPC);
+  c4_detect_archive_status(&entry->list);
+}
+
+server_list_t* c4_get_effective_server_list(data_request_type_t type, request_t* req, chain_id_t chain_id) {
   if (req) {
     if (type == C4_DATA_TYPE_ETH_RPC && req->proxy_rpc_servers && req->proxy_rpc_servers->count > 0)
       return req->proxy_rpc_servers;
     if (type == C4_DATA_TYPE_BEACON_API && req->proxy_beacon_servers && req->proxy_beacon_servers->count > 0)
       return req->proxy_beacon_servers;
   }
-  return c4_get_server_list(type);
+  return c4_get_server_list(type, chain_id);
 }
 
 static size_t curl_append(void* contents, size_t size, size_t nmemb, void* buf) {
@@ -937,12 +991,10 @@ static void c4_add_request_response(request_t* req) {
   data_request_t*  dr  = req->requests->req;
   if (c4_check_retry_request(req)) return; // if there are data_request in the req, we either clean it up or retry in case of an error (if possible.)
 
-  // Check that client is still valid and not being closed
-  if (!res->client || res->client->being_closed)
-    log_warn("Client is no longer valid or is being closed - discarding response");
-  else
-    // Client is still valid, deliver the response
-    res->cb(req->client, res->data, dr);
+  // Always deliver. A disconnected peer stays allocated until the callback reaches
+  // c4_http_respond, which discards the bytes and frees the client. Skipping the
+  // callback here leaked the handler context and left open_requests stuck.
+  if (res->cb) res->cb(req->client, res->data, dr);
 
   // Clean up resources regardless of client state
   safe_free(res);
@@ -1042,6 +1094,85 @@ void c4_curl_configure_ssl(CURL* easy) {
 #endif
 }
 
+static void trigger_uncached_curl_request(void* data, char* value, size_t value_len);
+
+static void request_delay_unlink(request_delay_t* delay) {
+  request_delay_t** link = &request_delays;
+  while (*link) {
+    if (*link == delay) {
+      *link = delay->next;
+      return;
+    }
+    link = &(*link)->next;
+  }
+}
+
+static void request_delay_close(uv_handle_t* handle) {
+  request_delay_t* delay = container_of(handle, request_delay_t, timer);
+  safe_free(delay);
+}
+
+/**
+ * Fires when `data_request_t.delay` has elapsed and continues the same request.
+ *
+ * @param handle timer created in `arm_request_delay`
+ */
+static void request_delay_cb(uv_timer_t* handle) {
+  request_delay_t*  delay   = container_of(handle, request_delay_t, timer);
+  single_request_t* request = delay->request;
+  request_delay_unlink(delay);
+  uv_close((uv_handle_t*) handle, request_delay_close);
+  if (!curl_alive || !request) return;
+  trigger_uncached_curl_request(request, NULL, 0);
+}
+
+/**
+ * Waits `req->delay` milliseconds, then runs the request.
+ *
+ * The delay is cleared before the timer starts, so the continuation does not wait again.
+ * A timer that cannot be started returns false and the caller sends the request immediately.
+ *
+ * @param request request whose `delay` is non-zero
+ * @return true when the wait is armed
+ */
+static bool arm_request_delay(single_request_t* request) {
+  uint64_t         wait_ms = request->req->delay;
+  request_delay_t* delay   = NULL;
+  request->req->delay      = 0;
+  if (!curl_alive || wait_ms == 0) return false;
+
+  delay          = safe_calloc(1, sizeof(*delay));
+  delay->request = request;
+  if (uv_timer_init(uv_default_loop(), &delay->timer) != 0) {
+    safe_free(delay);
+    log_error("delay timer init failed");
+    return false;
+  }
+  delay->next    = request_delays;
+  request_delays = delay;
+  if (uv_timer_start(&delay->timer, request_delay_cb, wait_ms, 0) != 0) {
+    request_delay_unlink(delay);
+    uv_close((uv_handle_t*) &delay->timer, request_delay_close);
+    log_error("delay timer start failed");
+    return false;
+  }
+  log_info(GRAY("   [delay]") " %u ms %s", (unsigned) wait_ms, c4_req_info(request->req->type, request->req->url, request->req->payload));
+  return true;
+}
+
+/** Drops every armed delay. Close callbacks free the timer structs. */
+static void cancel_request_delays(void) {
+  request_delay_t* delay = request_delays;
+  request_delays         = NULL;
+  while (delay) {
+    request_delay_t* next = delay->next;
+    delay->request        = NULL;
+    uv_timer_stop(&delay->timer);
+    uv_close((uv_handle_t*) &delay->timer, request_delay_close);
+    delay = next;
+  }
+}
+
 // Callback for memcache get operations
 static void trigger_uncached_curl_request(void* data, char* value, size_t value_len) {
   single_request_t*  r       = (single_request_t*) data;
@@ -1066,6 +1197,9 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
     r->wait_span = NULL;
   }
 
+  // An in-flight match is handled below and is not delayed. Otherwise wait out data_request_t.delay before sending.
+  if (!pending && !value && r->req && r->req->delay && arm_request_delay(r)) return;
+
   if (r->req->type == C4_DATA_TYPE_INTERN && !value) { // this is an internal request, so we need to handle it differently
     c4_handle_internal_request(r);
     return;
@@ -1082,8 +1216,9 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
     // callback will be called when the pending-request is done
   }
   else if (value) { // there is a cached response
-    // Cache hit - create response from cached data
-    log_info(GRAY("   [cache]") " %s", c4_req_info(r->req->type, r->req->url, r->req->payload));
+    // Cache hit - create response from cached data (verbose under load, debug only)
+    if (c4_get_log_level() >= LOG_DEBUG)
+      log_info(GRAY("   [cache]") " %s", c4_req_info(r->req->type, r->req->url, r->req->payload));
     r->req->response = bytes_dup(bytes(value, value_len));
     r->curl          = NULL; // Mark as done
     r->cached        = true;
@@ -1092,7 +1227,7 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
   }
   else {
     // Cache miss - proceed with normal request handling
-    server_list_t* servers = c4_get_effective_server_list(r->req->type, r->parent);
+    server_list_t* servers = c4_get_effective_server_list(r->req->type, r->parent, r->req->chain_id);
 
     int selected_index = -1;
 
@@ -1171,10 +1306,15 @@ static void trigger_uncached_curl_request(void* data, char* value, size_t value_
     }
 #endif
 
+    // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_URL, r->url);
     if (r->req->payload.len && r->req->payload.data) {
-      curl_easy_setopt(easy, CURLOPT_POSTFIELDS, r->req->payload.data);
-      curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long) r->req->payload.len);
+      uint32_t client_type = (servers && servers->client_types && selected_index >= 0 && selected_index < (int) servers->count) ? servers->client_types[selected_index] : 0;
+      buffer_free(&r->post_body);
+      bytes_t body = c4_server_handlers_rewrite_body(r->req->payload, client_type, &r->post_body);
+      curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body.data);
+      curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long) body.len);
     }
 
     // Set up headers
@@ -1278,17 +1418,14 @@ static void trigger_cached_curl_requests(request_t* req) {
 }
 
 void c4_add_request(client_t* client, data_request_t* req, void* data, http_request_cb cb) {
-  // Check if client is valid and not being closed
-  if (!client || client->being_closed) {
-    log_error("Attempted to add request to invalid or closing client");
-    // Clean up resources since we won't be processing this request
-    if (req) {
-      safe_free(req->url);
-      safe_free(req);
-    }
+  if (!req) {
+    log_error("Attempted to add a NULL request");
     return;
   }
 
+  // `client` may be NULL or already disconnected. Internal callers (period store,
+  // backfill) use a stand-in client and still need the callback. A disconnected
+  // HTTP client is freed when that callback responds.
   http_response_t* res = (http_response_t*) safe_calloc(1, sizeof(http_response_t));
   request_t*       r   = (request_t*) safe_calloc(1, sizeof(request_t));
   r->client            = client;
@@ -1308,6 +1445,10 @@ void c4_add_request(client_t* client, data_request_t* req, void* data, http_requ
 
 void c4_start_curl_requests(request_t* req, c4_state_t* state) {
   int len = 0, i = 0;
+
+  // A new batch of HTTP responses is about to arrive; the response-validator
+  // worker has to be reconsidered once the batch completes.
+  req->response_validate_ran = false;
 
   // Count pending requests (server availability will be checked in c4_select_best_server)
   for (data_request_t* r = state->requests; r; r = r->next) {
@@ -1333,6 +1474,7 @@ void c4_start_curl_requests(request_t* req, c4_state_t* state) {
 
 static void free_single_request(single_request_t* r) {
   buffer_free(&r->buffer);
+  buffer_free(&r->post_body);
   safe_free(r->url);
   if (r->headers) {
     curl_slist_free_all(r->headers);
@@ -1348,7 +1490,7 @@ bool c4_check_retry_request(request_t* req) {
   for (size_t i = 0; i < req->request_count; i++) {
     single_request_t* r       = req->requests + i;
     data_request_t*   pending = r->req;
-    server_list_t*    servers = c4_get_effective_server_list(pending->type, req);
+    server_list_t*    servers = c4_get_effective_server_list(pending->type, req, pending->chain_id);
 
     if (pending->error && servers) {
       // Check if too many servers are unhealthy (might indicate user error)
@@ -1408,9 +1550,13 @@ bool c4_check_retry_request(request_t* req) {
       }
     }
     for (int i = 0; i < req->request_count; i++) free_single_request(req->requests + i);
+    safe_free(req->requests);
     req->requests      = pendings;
     req->request_count = retry_requests;
     req->batch_started = 0;
+    // The retried request will produce fresh responses; make sure the
+    // validator worker is reconsidered once the retry completes.
+    req->response_validate_ran = false;
 
     trigger_cached_curl_requests(req);
 
@@ -1438,6 +1584,7 @@ void c4_init_curl(uv_timer_t* timer) {
 
   // Initialize multi handle
   multi_handle = curl_multi_init();
+  curl_alive   = true;
   curl_multi_setopt(multi_handle, CURLMOPT_SOCKETFUNCTION, socket_callback);
   curl_multi_setopt(multi_handle, CURLMOPT_TIMERFUNCTION, timer_callback);
   curl_multi_setopt(multi_handle, CURLMOPT_TIMERDATA, timer);
@@ -1475,8 +1622,19 @@ void c4_init_curl(uv_timer_t* timer) {
 void c4_free_server_list(server_list_t* list) {
   if (!list) return;
   if (list->health_stats) {
-    for (size_t i = 0; i < list->count; i++)
+    for (size_t i = 0; i < list->count; i++) {
       c4_cleanup_method_support(&list->health_stats[i]);
+      // Completed requests attach an EWMA node per RPC method. The health array
+      // owns that list; dropping the array without walking it leaks every node.
+      method_stats_t* stats = list->health_stats[i].method_stats;
+      while (stats) {
+        method_stats_t* next = stats->next;
+        safe_free(stats->name);
+        safe_free(stats);
+        stats = next;
+      }
+      list->health_stats[i].method_stats = NULL;
+    }
     safe_free(list->health_stats);
     list->health_stats = NULL;
   }
@@ -1495,6 +1653,8 @@ void c4_free_server_list(server_list_t* list) {
 }
 
 void c4_cleanup_curl() {
+  curl_alive = false;
+  cancel_request_delays();
   // Close all handles and let the cleanup function free the resources
   curl_multi_setopt(multi_handle, CURLMOPT_SOCKETFUNCTION, NULL);
   curl_multi_cleanup(multi_handle);
@@ -1511,4 +1671,9 @@ void c4_cleanup_curl() {
   c4_free_server_list(&beacon_api_servers);
   c4_free_server_list(&prover_servers);
   c4_free_server_list(&checkpointz_servers);
+  for (size_t i = 0; i < extra_eth_rpc_count; i++)
+    c4_free_server_list(&extra_eth_rpc[i].list);
+  safe_free(extra_eth_rpc);
+  extra_eth_rpc       = NULL;
+  extra_eth_rpc_count = 0;
 }

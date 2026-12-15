@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -82,7 +82,11 @@ c4_status_t c4_verify_init(verify_ctx_t* ctx, bytes_t request_bytes, char* metho
   ctx->chain_id = chain_id;
   ctx->method   = method;
   ctx->args     = args;
-  ctx->flags    = flags;
+  // The data of a request is a view into the request. Ownership is only taken by the verifier
+  // when it builds the result itself, so FREE_DATA is never accepted from the host.
+  // INNER_BLOCK is set only while `c4_verify_block` is on the stack; a host bit must not
+  // suppress the finalized-tag check.
+  ctx->flags = flags & ~((verify_flags_t) (VERIFY_FLAG_FREE_DATA | VERIFY_FLAG_INNER_BLOCK));
   return C4_SUCCESS;
 }
 
