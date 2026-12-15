@@ -139,6 +139,8 @@ static size_t root_length(const char* here) {
 
 // `rel` reads no system clock directly: a `time(NULL)` (or `current_unix_ms()`,
 // `gettimeofday`, `clock_gettime`) there would escape `c4_set_fixed_time` and `c4_set_clock`.
+// Nor `current_ms()`, the prover's and server's duration clock: with libuv its epoch is
+// arbitrary, so it cannot be compared with chain or stored timestamps.
 static void assert_no_system_clock(const char* rel) {
   const char* here = __FILE__;
   size_t      root = root_length(here);
@@ -155,6 +157,7 @@ static void assert_no_system_clock(const char* rel) {
   TEST_ASSERT_EQUAL_UINT64((uint64_t) len, (uint64_t) fread(text, 1, (size_t) len, f));
   fclose(f);
   bool direct = strstr(text, "time(NULL)") || strstr(text, "time(0)") || strstr(text, "current_unix_ms(") ||
+                strstr(text, " current_ms(") || strstr(text, "(current_ms(") || strstr(text, "!current_ms(") ||
                 strstr(text, "gettimeofday") || strstr(text, "clock_gettime");
   free(text);
   TEST_ASSERT_FALSE_MESSAGE(direct, rel);

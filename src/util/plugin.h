@@ -200,6 +200,11 @@ void c4_set_fixed_time(uint64_t unix_seconds);
  * the clock set with `c4_set_clock`, else the system clock. The only wall clock the verifier
  * and the host API read.
  *
+ * Use it for every time that is compared with a timestamp from the chain or from storage
+ * (cache ages, TTLs of stored data, freshness bounds), so a fixed or host clock applies. For
+ * durations and in-memory caches within one process (prover, server, traces) use
+ * `current_ms` (`prover.h`) instead: cheaper, and not frozen by a fixed time.
+ *
  * @return Unix time in milliseconds
  */
 uint64_t c4_now_ms(void);
