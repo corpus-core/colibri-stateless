@@ -66,7 +66,7 @@ type NativeBinding = {
     setCheckpoint(chainId: bigint, checkpoint: string | null): void;
     resetCaches(): void;
     configureChain(conf: string): string | null;
-    decodeProof(data: Uint8Array): string | null;
+    decodeProof(data: Uint8Array): string;
     registerStorage(storage: Storage): void;
     version(): number;
 };
@@ -134,9 +134,10 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
             binding.reqSetError(String(req.req_ptr), error, nodeIndex),
 
         decodeProof(proof: Uint8Array): any {
-            const json = binding.decodeProof(proof);
-            if (!json) throw new Error('Unknown proof format');
-            return JSON.parse(json);
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            const status = JSON.parse(binding.decodeProof(proof));
+            if (status.error) throw new Error(status.error);
+            return status.result;
         },
 
         registerStorage: binding.registerStorage,

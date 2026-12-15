@@ -284,7 +284,10 @@ static void verify_count(char* dirname, char* method, char* args, chain_id_t cha
   if ((flags & C4_PROVER_FLAG_NO_CACHE) == 0)
     set_state(chain_id, dirname);
 
-  c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create(method, args, chain_id, flags, verify_flags, remote_prover);
+  // Recorded fixtures do not ship a mock for `eth/v1/config/fork_schedule`;
+  // skip the Beacon-API refresh so the test harness only needs the proof and
+  // sync data it already stores.
+  c4_rpc_ctx_t* rpc_ctx = c4_rpc_ctx_create(method, args, chain_id, flags, verify_flags | VERIFY_FLAG_SKIP_FORK_SCHEDULE, remote_prover);
 
   bool done = false;
   //  bytes_t  proof_data   = {0};

@@ -1174,6 +1174,8 @@ static void start_connect(void) {
 
   char curl_url[512];
   snprintf(curl_url, sizeof(curl_url), "%s://%s:%d/", feed.tls ? "https" : "http", feed.host, feed.port);
+  // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+  curl_easy_setopt(feed.easy, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(feed.easy, CURLOPT_URL, curl_url);
   curl_easy_setopt(feed.easy, CURLOPT_CONNECT_ONLY, 1L);
   curl_easy_setopt(feed.easy, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);

@@ -29,8 +29,9 @@
 #include "ssz.h"
 #include <stdio.h>
 #include <stdlib.h>
-// Helper type definition for byte arrays with large maximum size (1GB)
-static const ssz_def_t ssz_bytes_1024 = SSZ_BYTES("Bytes", 1073741824);
+// Helper type definition for byte arrays with large maximum size (1GB).
+// `ssz_bytes_1gib` is ByteList[1073741824], the same ceiling as `SSZ_MAX_BYTES`.
+static const ssz_def_t ssz_bytes_1gib = SSZ_BYTES("Bytes", 1073741824);
 // Forward declaration for ETH_LC_SYNCDATA (defined later after includes)
 static const ssz_def_t ETH_LC_SYNCDATA[2];
 static const ssz_def_t ETH_ZK_SYNCDATA[6];

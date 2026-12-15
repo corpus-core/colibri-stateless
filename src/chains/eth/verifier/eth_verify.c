@@ -26,6 +26,7 @@
 #include "chains.h"
 #include "el_header.h"
 #include "eth_bloom.h"
+#include "fork_schedule_cache.h"
 #include "header_cache.h"
 #include "json.h"
 #ifdef PAP
@@ -408,4 +409,5 @@ void c4_eth_reset_caches(void) {
 #ifdef PAP
   pap_tx_cache_reset();
 #endif
+  c4_fork_schedule_cache_reset();
 }

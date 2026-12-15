@@ -125,40 +125,6 @@ static bytes_t alloc_values(eth_account_field_t field, uint32_t storage_keys_len
   return bytes(safe_calloc(count ? count : 1, 32), 32 * count);
 }
 
-bool verify_hybrid_account_proof(verify_ctx_t* ctx) {
-  if (!(ctx->flags & VERIFY_FLAG_HYBRID)) RETURN_VERIFY_ERROR(ctx, "hybrid account proof requires VERIFY_FLAG_HYBRID");
-  ssz_ob_t header_data = ssz_get(&ctx->proof, "header_data");
-  if (!header_data.bytes.data) RETURN_VERIFY_ERROR(ctx, "missing header_data in hybrid proof");
-  bytes32_t           state_root       = {0};
-  bytes32_t           expected_root    = {0};
-  bytes_t             verified_address = ssz_get(&ctx->proof, "address").bytes;
-  eth_account_field_t field            = eth_account_get_field(ctx);
-  ssz_ob_t            storage_proofs   = ssz_get(&ctx->proof, "storageProof");
-
-  if (!check_account_request(ctx, field, storage_proofs)) return false;
-
-  ssz_ob_t sr_ob = ssz_get(&header_data, "stateRoot");
-  if (sr_ob.bytes.len != 32) RETURN_VERIFY_ERROR(ctx, "missing stateRoot in header_data");
-  memcpy(expected_root, sr_ob.bytes.data, 32);
-
-  bytes_t values       = alloc_values(field, ssz_len(storage_proofs));
-  bool    proof_ok     = eth_verify_account_proof_exec(ctx, &ctx->proof, state_root, field == ETH_ACCOUNT_PROOF ? ETH_ACCOUNT_STORAGE_HASH : field, values);
-  bool    root_matches = proof_ok && memcmp(state_root, expected_root, 32) == 0;
-  bool    data_matches = root_matches && eth_account_verify_data(ctx, verified_address.data, field, values);
-  safe_free(values.data);
-  if (!proof_ok) RETURN_VERIFY_ERROR(ctx, "invalid account proof!");
-  if (!root_matches) RETURN_VERIFY_ERROR(ctx, "stateRoot mismatch between account proof and header_data");
-  if (!data_matches) RETURN_VERIFY_ERROR(ctx, "invalid account data!");
-
-  // Hybrid proofs always carry the full header_data, so the timestamp is
-  // unconditionally available for the freshness gate.
-  if (!eth_check_latest_freshness(ctx, eth_json_is_latest(account_block_tag(ctx)), true,
-                                  ssz_get_uint64(&header_data, "timestamp"))) return false;
-
-  ctx->success = true;
-  return true;
-}
-
 bool verify_account_proof(verify_ctx_t* ctx) {
   bytes_t             el_header        = {0};
   bytes32_t           block_hash       = {0};

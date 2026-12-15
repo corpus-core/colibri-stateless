@@ -226,6 +226,48 @@ typedef enum {
 } c4_status_t;
 
 /**
+ * Response size threshold (bytes) at which response validation is offloaded to
+ * a worker thread by the HTTP server.
+ *
+ * A batch that contains at least one response of this size or larger is
+ * validated entirely in one worker thread, including the shorter responses
+ * of that batch. A batch of only shorter responses stays on the libuv event
+ * loop, because scheduling a worker would cost more than the check itself.
+ */
+#define C4_RESPONSE_VALIDATE_INLINE_MAX 30000u
+
+/** Forward declaration so the validator typedef can refer to the request. */
+struct data_request;
+
+/**
+ * Optional validator callback attached to a `data_request_t`.
+ *
+ * Invoked by the host (or the request-producing helper as a fallback) once a
+ * response has arrived. Contract:
+ *
+ * - On success set `req->validated = true` and leave `req->response` intact.
+ * - On a hard failure call `c4_data_request_reject`. That covers a schema/SSZ
+ *   mismatch and a body that is not a JSON object (or whose tokens do not
+ *   parse) when the validator expects a JSON-RPC envelope. The call frees
+ *   `req->response`. Any `json_t`
+ *   previously parsed out of that buffer (for example the `result` view from
+ *   `c4_send_eth_rpc`) is then invalid and must not be read after the caller
+ *   returns `C4_ERROR`. `req->response.data`, when non-NULL, must come from a
+ *   `safe_malloc`-family allocator (`bytes_dup`, the HTTP client buffer, SSZ
+ *   output).
+ * - On a well-formed non-result response (JSON-RPC `error`, `result: null`,
+ *   missing `result`) the callback MUST leave both `response` and `validated`
+ *   untouched so the request-producing helper can still decide to retry.
+ *
+ * The callback is intentionally restricted to the request itself (no
+ * `prover_ctx_t`) so it can safely run from a worker thread without touching
+ * prover-local state.
+ *
+ * @param req the request whose `response` should be validated
+ */
+typedef void (*data_request_validate_fn)(struct data_request* req);
+
+/**
  * Represents a single asynchronous data request in the state machine.
  *
  * This structure encapsulates all information needed to make, track, and retry
@@ -233,23 +275,27 @@ typedef enum {
  * Eth RPC, etc.) and support retry logic with node exclusion.
  */
 typedef struct data_request {
-  chain_id_t              chain_id;              ///< The blockchain chain ID for this request. The creator copies it from the prover, verifier, or RPC context. For `C4_DATA_TYPE_ETH_RPC` the host selects the RPC list for this chain. `0` means the creator did not set it and is not a valid routing key.
-  data_request_type_t     type;                  ///< Type of data source (Beacon API, Eth RPC, etc.)
-  data_request_encoding_t encoding;              ///< Encoding format for request/response (JSON or SSZ)
-  char*                   url;                   ///< URL endpoint for the request (may be NULL for RPC)
-  data_request_method_t   method;                ///< HTTP method to use (GET, POST, etc.)
-  bytes_t                 payload;               ///< Request payload data (e.g., for POST requests)
-  bytes_t                 response;              ///< Response data received from the request
-  uint16_t                response_node_index;   ///< Index of the node that responded with the result
-  uint16_t                node_exclude_mask;     ///< Bitlist marking nodes to exclude when retrying (bit 0 = index 0, max 16 nodes)
-  uint32_t                preferred_client_type; ///< Preferred beacon client type bitmask (0 = any client)
-  char*                   error;                 ///< Error message if request failed (NULL if no error)
-  struct data_request*    next;                  ///< Pointer to next request in linked list
-  bytes32_t               id;                    ///< Unique identifier for this request (32-byte hash)
-  uint32_t                ttl;                   ///< Cache time-to-live in seconds (0 = not cacheable). Used server-side to cache the response (e.g. memcached) and forwarded by hosts as a `Cache-Control: max-age=<n>` request header so a shared cache/CDN never returns a response older than this bound (e.g. short bound for `latest` block proofs).
-  uint32_t                delay;                 ///< Milliseconds the host must wait before (re-)executing this request (0 = no delay). Used for delayed same-node retries (e.g. oblivious node warm-up, or an Arbitrum header the feed already signed but the execution node has not imported). The HTTP server waits on a libuv timer and does not block its event loop. Bindings and the CLI sleep before issuing the request.
-  uint16_t                retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
-  bool                    validated;             ///< Whether the response has been validated
+  chain_id_t               chain_id;              ///< The blockchain chain ID for this request. The creator copies it from the prover, verifier, or RPC context. For `C4_DATA_TYPE_ETH_RPC` the host selects the RPC list for this chain. `0` means the creator did not set it and is not a valid routing key.
+  data_request_type_t      type;                  ///< Type of data source (Beacon API, Eth RPC, etc.)
+  data_request_encoding_t  encoding;              ///< Encoding format for request/response (JSON or SSZ)
+  char*                    url;                   ///< URL endpoint for the request (may be NULL for RPC)
+  data_request_method_t    method;                ///< HTTP method to use (GET, POST, etc.)
+  bytes_t                  payload;               ///< Request payload data (e.g., for POST requests)
+  bytes_t                  response;              ///< Response data received from the request
+  uint16_t                 response_node_index;   ///< Index of the node that responded with the result
+  uint16_t                 node_exclude_mask;     ///< Bitlist marking nodes to exclude when retrying (bit 0 = index 0, max 16 nodes)
+  uint32_t                 preferred_client_type; ///< Preferred beacon client type bitmask (0 = any client)
+  char*                    error;                 ///< Error message if request failed (NULL if no error)
+  struct data_request*     next;                  ///< Pointer to next request in linked list
+  bytes32_t                id;                    ///< Unique identifier for this request (32-byte hash)
+  uint32_t                 ttl;                   ///< Cache time-to-live in seconds (0 = not cacheable). Used server-side to cache the response (e.g. memcached) and forwarded by hosts as a `Cache-Control: max-age=<n>` request header so a shared cache/CDN never returns a response older than this bound (e.g. short bound for `latest` block proofs).
+  uint32_t                 delay;                 ///< Milliseconds the host must wait before (re-)executing this request (0 = no delay). Used for delayed same-node retries (e.g. oblivious node warm-up, or an Arbitrum header the feed already signed but the execution node has not imported). The HTTP server waits on a libuv timer and does not block its event loop. Bindings and the CLI sleep before issuing the request.
+  uint16_t                 retry_count;           ///< Number of delayed *same-node* retries already performed (see `c4_state_retry_after`); managed by the chain module, not the host
+  bool                     validated;             ///< Whether the response has been validated
+  data_request_validate_fn validate;              ///< Optional response validator; NULL = no offload candidate. Request producers set this to the same schema/SSZ check they would otherwise run inline, so the HTTP server can offload large validations to a worker thread. See `data_request_validate_fn` for the full contract.
+  const uint8_t*           result_src;            ///< `response.data` the cached result position below was taken from (NULL = nothing cached). The position is only used while `response.data` is still this buffer.
+  uint32_t                 result_offset;         ///< Offset of the JSON-RPC `result` value within `response`, stored by the first walk over the envelope so the following prover passes do not scan a large response again. Only valid while `result_src` matches.
+  uint32_t                 result_len;            ///< Length of the JSON-RPC `result` value in bytes (0 = nothing cached)
 } data_request_t;
 
 /**
@@ -284,6 +330,25 @@ void c4_state_free(c4_state_t* state);
  * @param req Pointer to the request to free
  */
 void c4_request_free(data_request_t* req);
+
+/**
+ * Rejects a `data_request_t` response from a validator callback.
+ *
+ * Frees `req->response` (if any) and sets `req->error` to a freshly allocated
+ * copy of `error`. Existing `req->error` is replaced. `req->validated` is left
+ * at `false`. Safe to call from a worker thread because it only touches the
+ * request itself.
+ *
+ * Use this from `data_request_validate_fn` implementations when the response
+ * is structurally invalid (schema or SSZ check failed) and must not be
+ * consumed. For a non-result response (JSON-RPC `error`, `result: null`,
+ * missing `result`) do NOT call this helper: leave `response` intact so the
+ * request-producing helper can still decide to retry.
+ *
+ * @param req the request to reject (ignored if NULL)
+ * @param error human-readable error message; copied internally
+ */
+void c4_data_request_reject(data_request_t* req, const char* error);
 
 /**
  * Bit positions for `flags` passed to `c4_append_prover_request_props`.
@@ -796,8 +861,9 @@ static inline bool c4_check_json_verify_cached_inline(c4_state_t* state, bool* s
       req->node_exclude_mask |= (1 << req->response_node_index);                                                                                                                              \
     log_warn("   [retry] request (%s) returned invalid response (%r) from node index=%d, retrying", c4_req_info(req->type, req->url, req->payload), req->response, req->response_node_index); \
     safe_free(req->response.data);                                                                                                                                                            \
-    req->response  = NULL_BYTES;                                                                                                                                                              \
-    req->validated = false;                                                                                                                                                                   \
+    req->response   = NULL_BYTES;                                                                                                                                                             \
+    req->result_len = 0;                                                                                                                                                                      \
+    req->validated  = false;                                                                                                                                                                  \
     return C4_PENDING;                                                                                                                                                                        \
   } while (0)
 

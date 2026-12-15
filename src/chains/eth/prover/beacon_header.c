@@ -318,12 +318,13 @@ static c4_status_t hybrid_fetch_and_verify(prover_ctx_t* ctx, json_t block, hybr
       return resolve_el_header_from_block(ctx, block, el_header);
     }
 
-    // NOTE: verify_flags are intentionally 0 here. prover_flags_t and verify_flags_t use
-    // disjoint bitmasks, so the outer ctx->flags cannot be passed through verbatim. A
-    // proper mapping (e.g. a future C4_PROVER_FLAG_SKIP_WSP_CHECK that translates to
-    // VERIFY_FLAG_SKIP_WSP_CHECK) is tracked separately.
-    verify_ctx_t verify_ctx = {0};
-    c4_status_t  status     = c4_verify_init(&verify_ctx, data_request->response, method, json_parse(arg_buffer), ctx->chain_id, 0);
+    // NOTE: prover_flags_t and verify_flags_t use disjoint bitmasks, so the outer
+    // ctx->flags cannot be passed through verbatim. A ZK request must still be
+    // allowed to carry ZKSyncData; every other verify flag stays unset here.
+    verify_flags_t vflags = 0;
+    if (ctx->flags & C4_PROVER_FLAG_ZK_PROOF) vflags |= VERIFY_FLAG_ACCEPT_ZK_PROOF;
+    verify_ctx_t   verify_ctx = {0};
+    c4_status_t    status     = c4_verify_init(&verify_ctx, data_request->response, method, json_parse(arg_buffer), ctx->chain_id, vflags);
     if (status != C4_SUCCESS) {
       if (verify_ctx.state.error) c4_state_add_error(&ctx->state, verify_ctx.state.error);
       c4_verify_free_data(&verify_ctx);

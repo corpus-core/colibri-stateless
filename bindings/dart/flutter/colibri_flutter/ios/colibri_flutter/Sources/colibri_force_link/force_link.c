@@ -32,6 +32,7 @@ extern int                c4_rpc_execute_json_status(void);
 extern void               c4_free_rpc_ctx(void);
 extern void               c4_set_checkpoint(void);
 extern void               c4_reset_caches(void);
+extern char*              c4_decode_proof(void);
 extern void               c4_rpc_set_witness_keys(void);
 extern void               c4_rpc_set_proxy_urls(void);
 extern void               c4_rpc_set_min_latest_block_ts(void);
@@ -62,6 +63,7 @@ COLIBRI_KEEP(c4_rpc_execute_json_status);
 COLIBRI_KEEP(c4_free_rpc_ctx);
 COLIBRI_KEEP(c4_set_checkpoint);
 COLIBRI_KEEP(c4_reset_caches);
+COLIBRI_KEEP(c4_decode_proof);
 COLIBRI_KEEP(c4_rpc_set_witness_keys);
 // Required by Dart FFI (native.dart). Without this keeper, Release device
 // builds dead-strip the symbol while Debug/simulator often still keep it.
@@ -92,6 +94,7 @@ __attribute__((used, visibility("default"))) void _colibri_force_link(void) {
   COLIBRI_USE(c4_free_rpc_ctx);
   COLIBRI_USE(c4_set_checkpoint);
   COLIBRI_USE(c4_reset_caches);
+  COLIBRI_USE(c4_decode_proof);
   COLIBRI_USE(c4_rpc_set_witness_keys);
   COLIBRI_USE(c4_rpc_set_proxy_urls);
   COLIBRI_USE(c4_rpc_set_min_latest_block_ts);
