@@ -22,8 +22,6 @@
  */
 
 #include "historic_proof.h"
-#include "../server/eth_clients.h"
-#include "../server/period_store_files.h"
 #include "beacon.h"
 #include "beacon_types.h"
 #include "bootstrap_gloas.h"
@@ -32,6 +30,7 @@
 #include "eth_tools.h"
 #include "json.h"
 #include "logger.h"
+#include "period_store_paths.h"
 #include "prover.h"
 #include "ssz.h"
 #include "state_proofs.h"
