@@ -154,6 +154,25 @@ class Colibri {
     ColibriNative.load(libraryPath: libraryPath).resetCaches();
   }
 
+  /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+  ///
+  /// The bytes are checked as an SSZ object of the type the proof's header
+  /// names before they are decoded. Returns the decoded proof, with the
+  /// `C4Request` fields (`version`, `data`, `proof`, `sync_data`).
+  ///
+  /// Throws a [ProofError] with the C core's reason when the header names no
+  /// known proof type (`Unknown proof format: ...`) or the bytes are not a
+  /// valid object of that type (`Invalid proof: ...`).
+  static Map<String, dynamic> decodeProof(Uint8List proof, {String? libraryPath}) {
+    // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+    final status = jsonDecode(
+      ColibriNative.load(libraryPath: libraryPath).decodeProofJsonStatus(proof),
+    ) as Map<String, dynamic>;
+    final error = status['error'];
+    if (error != null) throw ProofError(error.toString());
+    return status['result'] as Map<String, dynamic>;
+  }
+
   /// Closes the underlying HTTP client and stops any light client polling.
   ///
   /// Call when the client is no longer needed to release resources.

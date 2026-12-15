@@ -327,6 +327,22 @@ char* c4i_build_verifier_json_status(c4_status_t status, c4_state_t* state,
                                      ssz_ob_t result, bool reverted,
                                      bool req_ptr_as_string);
 
+/**
+ * Decodes a proof (an SSZ `C4Request`) into JSON, without verifying it, once
+ * it is checked as an SSZ object of the type its header names. Shared by
+ * `c4_decode_proof()` (the C FFI) and the WASM binding's `c4w_decode_proof`,
+ * which links `api` but not `api_ffi`.
+ *
+ * The answer is a JSON status object, as `c4_decode_proof()` documents it:
+ * `{"result": <proof>}` or `{"error": "<message>"}`. Its error carries the
+ * message `ssz_is_valid` reported, so the bindings can raise a meaningful
+ * exception. Earlier versions returned NULL for both errors.
+ *
+ * @param proof the proof bytes
+ * @return heap-allocated JSON status string (caller must `free()`), never NULL
+ */
+char* c4i_decode_proof(bytes_t proof);
+
 #ifdef __cplusplus
 }
 #endif

@@ -328,6 +328,35 @@ public class Colibri {
         c4_reset_caches()
     }
 
+    /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+    /// The bytes are checked as an SSZ object of the type the proof's header
+    /// names before they are decoded.
+    ///
+    /// - Parameter proof: the proof bytes
+    /// - Returns: the decoded proof, with the `C4Request` fields (`version`, `data`, `proof`, `sync_data`)
+    /// - Throws: `ColibriError.proofError` with the C core's reason when the header names no
+    ///   known proof type (`Unknown proof format: ...`) or the bytes are not a valid object of
+    ///   that type (`Invalid proof: ...`)
+    public static func decodeProof(_ proof: Data) throws -> [String: Any] {
+        guard proof.count <= Int(UInt32.max) else {
+            throw ColibriError.proofError("Invalid proof: longer than 4 GiB")
+        }
+        // The pointer is only valid inside the closure, so the C call runs there.
+        let statusPtr: UnsafeMutablePointer<CChar>? = proof.withUnsafeBytes { raw in
+            let base = raw.bindMemory(to: UInt8.self).baseAddress
+            return c4_decode_proof(bytes_t(len: UInt32(proof.count), data: base.map { UnsafeMutablePointer(mutating: $0) }))
+        }
+        guard let statusPtr = statusPtr else { throw ColibriError.nullPointerReceived }
+        defer { free(statusPtr) }
+        // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+        guard let status = try JSONSerialization.jsonObject(with: Data(String(cString: statusPtr).utf8)) as? [String: Any] else {
+            throw ColibriError.invalidJSON
+        }
+        if let error = status["error"] as? String { throw ColibriError.proofError(error) }
+        guard let result = status["result"] as? [String: Any] else { throw ColibriError.invalidJSON }
+        return result
+    }
+
     // MARK: - Verify Flags
 
     /// Computes the lower bound for `block.timestamp` accepted on `"latest"`

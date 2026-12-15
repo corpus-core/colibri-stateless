@@ -52,6 +52,10 @@ export { getRuntime, type C4Runtime, type RuntimeStatus } from './runtime.js';
 
 /**
  * Decodes a serialized proof into its JSON representation using the active runtime.
+ * The proof is checked as an SSZ object of the type its header names before it is
+ * decoded. A rejected proof throws an `Error` whose message says why: `Unknown proof
+ * format: ...` for an unknown proof type, `Invalid proof: ...` for bytes that are not a
+ * valid object of that type.
  * @param proof The proof bytes
  * @return The decoded proof as JSON
  */

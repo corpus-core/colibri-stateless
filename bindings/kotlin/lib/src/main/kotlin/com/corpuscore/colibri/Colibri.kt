@@ -204,6 +204,27 @@ class Colibri(
             com.corpuscore.colibri.c4.c4_reset_caches()
         }
 
+        /**
+         * Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+         * The bytes are checked as an SSZ object of the type the proof's header
+         * names before they are decoded.
+         *
+         * @param proof the proof bytes
+         * @return the decoded proof, with the `C4Request` fields (`version`, `data`, `proof`, `sync_data`)
+         * @throws ColibriException with the C core's reason when the header names no known
+         *   proof type (`Unknown proof format: ...`) or the bytes are not a valid object of
+         *   that type (`Invalid proof: ...`)
+         */
+        fun decodeProof(proof: ByteArray): JSONObject {
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            val status = JSONObject(
+                com.corpuscore.colibri.c4.c4_decode_proof(proof)
+                    ?: throw ColibriException("c4_decode_proof returned NULL")
+            )
+            if (status.has("error")) throw ColibriException(status.getString("error"))
+            return status.getJSONObject("result")
+        }
+
         /** Default prover URLs for supported chains. */
         fun defaultProvers(chainId: BigInteger): Array<String> = DefaultChains.defaultProvers(chainId)
 
