@@ -156,21 +156,57 @@ void c4_set_parallel_for(c4_parallel_for_fn fn);
 c4_parallel_for_fn c4_get_parallel_for(void);
 
 /**
- * Fixes the wall clock the verifier reads, in Unix seconds; 0 (the default) uses the system clock.
+ * A clock the host provides instead of the system clock.
  *
- * The verifier reads the wall clock only for the age of the PAP transaction cache and of its
- * pending list (`pap_tx_cache.c`, `verify_pap_tx.c`). A host that replays recorded traffic, or a
- * test, sets it to the instant the traffic was recorded, so the same input gives the same data
- * requests and the same stored bytes. It is process-wide: set it before a context runs, not
- * while one does.
+ * @param user_data the pointer given to `c4_set_clock`
+ * @return the current Unix time in milliseconds
+ */
+typedef uint64_t (*c4_clock_fn)(void* user_data);
+
+/**
+ * Replaces the system clock with a clock of the host's (`clock`, called with `user_data`);
+ * NULL (the default) goes back to the system clock.
+ *
+ * Every wall-clock read of the verifier and the host API goes through `c4_now_ms`: the age of
+ * the PAP transaction cache and of its pending list (`pap_tx_cache.c`, `verify_pap_tx.c`), the
+ * fork-schedule cache's TTL and fetch time (`fork_schedule_cache.c`, `colibri_common.c`), the
+ * Arbitrum batch poster's age (`state.c`, `arb_verify.c`), and the bound
+ * `c4_rpc_set_max_latest_age` / `c4_verify_set_max_latest_age` compute. A host whose time
+ * comes from elsewhere (an embedded device without a real-time clock, a sandbox) provides it
+ * here. A time fixed with `c4_set_fixed_time` takes precedence. It is process-wide: set it
+ * before contexts run.
+ *
+ * @param clock the host's clock, or NULL for the system clock
+ * @param user_data passed to `clock` on each call
+ */
+void c4_set_clock(c4_clock_fn clock, void* user_data);
+
+/**
+ * Fixes the wall clock the verifier reads, in Unix seconds; 0 (the default) uses the clock set
+ * with `c4_set_clock`, or the system clock.
+ *
+ * Earlier, the verifier read the wall clock only for the age of the PAP transaction cache and
+ * of its pending list (`pap_tx_cache.c`, `verify_pap_tx.c`); every read `c4_set_clock` lists now
+ * follows it. A host that replays recorded traffic, or a test, sets it to the instant the
+ * traffic was recorded, so the same input gives the same data requests and the same stored
+ * bytes. It is process-wide: set it before a context runs, not while one does.
  *
  * @param unix_seconds the fixed time, or 0 for the system clock
  */
 void c4_set_fixed_time(uint64_t unix_seconds);
 
 /**
+ * Returns the current Unix time in milliseconds: the time fixed by `c4_set_fixed_time`, else
+ * the clock set with `c4_set_clock`, else the system clock. The only wall clock the verifier
+ * and the host API read.
+ *
+ * @return Unix time in milliseconds
+ */
+uint64_t c4_now_ms(void);
+
+/**
  * Returns the current Unix time in seconds: the time fixed by `c4_set_fixed_time`, or the
- * system clock.
+ * system clock (`c4_now_ms() / 1000`, so a clock set with `c4_set_clock` counts too).
  *
  * @return Unix time in seconds
  */

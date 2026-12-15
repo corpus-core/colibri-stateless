@@ -66,7 +66,7 @@ void EMSCRIPTEN_KEEPALIVE c4w_req_set_error(data_request_t* ctx, char* error, ui
 
 /* ── Verify API ── */
 
-void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_len, char* method, char* args, uint64_t chain_id, char* trusted_checkpoint, char* witness_keys, uint32_t flags, uint64_t min_latest_block_ts) {
+void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_len, char* method, char* args, uint64_t chain_id, char* trusted_checkpoint, char* witness_keys, uint32_t flags, uint64_t max_latest_age) {
   c4_set_checkpoint((chain_id_t) chain_id, trusted_checkpoint);
   if (method == NULL || strlen(method) == 0) return NULL;
 
@@ -76,7 +76,8 @@ void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_le
 
   c4i_verify_set_witness_keys(&ctx->verify, witness_keys);
 
-  ctx->verify.min_latest_block_ts = min_latest_block_ts;
+  // `now - max_latest_age` on the verifier's clock, fixed here for the whole verification.
+  ctx->verify.min_latest_block_ts = c4_min_latest_block_ts_for_age(max_latest_age);
 
   return (void*) ctx;
 }
@@ -146,8 +147,12 @@ void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_proxy_urls(void* ctx, char* rpc_urls, 
   c4_rpc_ctx_set_proxy_urls((c4_rpc_ctx_t*) ctx, rpc_urls, beacon_urls);
 }
 
-void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_min_latest_block_ts(void* ctx, uint64_t ts) {
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, ts);
+void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_max_latest_age(void* ctx, uint64_t max_latest_age) {
+  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, c4_min_latest_block_ts_for_age(max_latest_age));
+}
+
+void EMSCRIPTEN_KEEPALIVE c4w_set_fixed_time(uint64_t unix_seconds) {
+  c4_set_fixed_time(unix_seconds);
 }
 
 /* ── Utilities ── */

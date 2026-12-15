@@ -130,6 +130,10 @@ void c4_verify_set_min_latest_block_ts(void* ptr, uint64_t ts) {
   ctx->ctx.min_latest_block_ts = ts;
 }
 
+void c4_verify_set_max_latest_age(void* ptr, uint64_t max_age_seconds) {
+  c4_verify_set_min_latest_block_ts(ptr, c4_min_latest_block_ts_for_age(max_age_seconds));
+}
+
 char* c4_decode_proof(bytes_t proof) {
   return c4i_decode_proof(proof);
 }
@@ -165,6 +169,10 @@ void c4_rpc_set_proxy_urls(void* ctx, const char* rpc_urls, const char* beacon_u
 
 void c4_rpc_set_min_latest_block_ts(void* ctx, uint64_t ts) {
   c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, ts);
+}
+
+void c4_rpc_set_max_latest_age(void* ctx, uint64_t max_age_seconds) {
+  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, c4_min_latest_block_ts_for_age(max_age_seconds));
 }
 
 void c4_free_rpc_ctx(void* ctx) {

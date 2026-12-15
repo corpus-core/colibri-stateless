@@ -233,6 +233,18 @@ void verify_set_min_latest_block_ts_wrapper(void* ctx, uint64_t ts) {
   c4_verify_set_min_latest_block_ts(ctx, ts);
 }
 
+void rpc_set_max_latest_age_wrapper(void* ctx, uint64_t max_age_seconds) {
+  c4_rpc_set_max_latest_age(ctx, max_age_seconds);
+}
+
+void verify_set_max_latest_age_wrapper(void* ctx, uint64_t max_age_seconds) {
+  c4_verify_set_max_latest_age(ctx, max_age_seconds);
+}
+
+void set_fixed_time_wrapper(uint64_t unix_seconds) {
+  c4_set_fixed_time(unix_seconds);
+}
+
 // Storage registration function
 void register_storage(
     std::function<py::bytes(const std::string&)>       get_func,
@@ -372,4 +384,18 @@ PYBIND11_MODULE(_native, m) {
   m.def("verify_set_min_latest_block_ts", &verify_set_min_latest_block_ts_wrapper,
         "Set the lower bound for block.timestamp on \"latest\" requests (Unix seconds; 0 disables)",
         py::arg("ctx"), py::arg("ts"));
+
+  m.def("rpc_set_max_latest_age", &rpc_set_max_latest_age_wrapper,
+        "Set the lower bound for block.timestamp on \"latest\" requests to now - max_age_seconds, "
+        "now from the verifier's clock (0 disables)",
+        py::arg("ctx"), py::arg("max_age_seconds"));
+
+  m.def("verify_set_max_latest_age", &verify_set_max_latest_age_wrapper,
+        "Set the lower bound for block.timestamp on \"latest\" requests to now - max_age_seconds, "
+        "now from the verifier's clock (0 disables)",
+        py::arg("ctx"), py::arg("max_age_seconds"));
+
+  m.def("set_fixed_time", &set_fixed_time_wrapper,
+        "Fix the clock the verifier reads (Unix seconds); 0 uses the system clock",
+        py::arg("unix_seconds"));
 }

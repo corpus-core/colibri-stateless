@@ -23,11 +23,11 @@
 
 #include "plugin.h"
 #include "bytes.h"
+#include "common.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define MAX_SYNC_STATES_DEFAULT 3
 
@@ -222,9 +222,24 @@ void c4_set_fixed_time(uint64_t unix_seconds) {
   FIXED_TIME_STORE(unix_seconds);
 }
 
-uint64_t c4_now_unix_s(void) {
+// The host's clock (`c4_set_clock`). Set once before contexts run, so it is not atomic.
+static c4_clock_fn g_clock           = NULL;
+static void*       g_clock_user_data = NULL;
+
+void c4_set_clock(c4_clock_fn clock, void* user_data) {
+  g_clock           = clock;
+  g_clock_user_data = user_data;
+}
+
+uint64_t c4_now_ms(void) {
   uint64_t fixed = FIXED_TIME_LOAD();
-  return fixed ? fixed : (uint64_t) time(NULL);
+  if (fixed) return fixed * 1000ull;
+  if (g_clock) return g_clock(g_clock_user_data);
+  return current_unix_ms();
+}
+
+uint64_t c4_now_unix_s(void) {
+  return c4_now_ms() / 1000ull;
 }
 
 static void batch_poster_key(chain_id_t chain_id, char out[100]) {

@@ -82,6 +82,15 @@ impl RpcCtx {
     pub fn set_min_latest_block_ts(&mut self, ts: u64) {
         unsafe { ffi::c4_rpc_set_min_latest_block_ts(self.ctx, ts) };
     }
+
+    /// Set the freshness lower bound from a maximum age: `now -
+    /// max_age_seconds`, with `now` read once, here, from the verifier's
+    /// clock (the time fixed by [`set_fixed_time`], or the system clock).
+    /// A slow answer is still checked against that bound. `0` disables the
+    /// check.
+    pub fn set_max_latest_age(&mut self, max_age_seconds: u64) {
+        unsafe { ffi::c4_rpc_set_max_latest_age(self.ctx, max_age_seconds) };
+    }
 }
 
 impl Drop for RpcCtx {
@@ -112,11 +121,15 @@ pub fn reset_caches() {
 /// Fixes the wall clock the verifier reads, in Unix seconds; `None` (or
 /// `Some(0)`) goes back to the system clock (mirrors `c4_set_fixed_time`).
 ///
-/// The verifier reads the clock only for the age of the PAP transaction
-/// cache and of its pending list. A host that replays recorded traffic, or
-/// a test, fixes it to the instant the traffic was recorded, so the same
-/// input gives the same data requests and the same stored bytes. It is
-/// process-wide: set it before a context runs, not while one does.
+/// Earlier the verifier read the clock only for the age of the PAP
+/// transaction cache and of its pending list; every clock read of the
+/// verifier now follows it: the PAP cache, the fork-schedule cache, the
+/// Arbitrum batch poster's age and the `"latest"` freshness bound
+/// (`max_latest_age_seconds`, [`RpcCtx::set_max_latest_age`]). A host that
+/// replays recorded traffic, or a test, fixes it to the instant the traffic
+/// was recorded, so the same input gives the same data requests and the
+/// same stored bytes. It is process-wide: set it before a context runs, not
+/// while one does.
 pub fn set_fixed_time(unix_seconds: Option<u64>) {
     unsafe { ffi::c4_set_fixed_time(unix_seconds.unwrap_or(0)) };
 }

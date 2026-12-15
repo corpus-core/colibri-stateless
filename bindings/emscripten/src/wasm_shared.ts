@@ -30,7 +30,7 @@ export interface C4W {
     _c4w_req_set_error: (reqPtr: number, error: number, node_index: number) => void;
     _c4w_get_method_type: (chain_id: bigint, method: number, params: number, flags: number) => number;
     _c4w_get_l1_chain_id_for_l2: (chain_id: bigint) => bigint;
-    _c4w_create_verify_ctx: (proof: number, proof_len: number, method: number, args: number, chain_id: bigint, trusted_checkpoint: number, witness_keys: number, flags: number, min_latest_block_ts: bigint) => number;
+    _c4w_create_verify_ctx: (proof: number, proof_len: number, method: number, args: number, chain_id: bigint, trusted_checkpoint: number, witness_keys: number, flags: number, max_latest_age: bigint) => number;
     _c4w_free_verify_ctx: (verifyCtx: number) => void;
     _c4w_verify_proof: (verifyCtx: number) => number;
     _c4w_req_free: (reqPtr: number) => void;
@@ -44,7 +44,8 @@ export interface C4W {
     _c4w_configure_chain: (conf: number) => number;
     _c4w_rpc_ctx_set_witness_keys: (ctx: number, keys: number) => void;
     _c4w_rpc_ctx_set_proxy_urls: (ctx: number, rpc_urls: number, beacon_urls: number) => void;
-    _c4w_rpc_ctx_set_min_latest_block_ts: (ctx: number, ts: bigint) => void;
+    _c4w_rpc_ctx_set_max_latest_age: (ctx: number, max_latest_age: bigint) => void;
+    _c4w_set_fixed_time: (unix_seconds: bigint) => void;
     _c4w_decode_proof: (data: number, len: number) => number;
     _init_storage: () => void;
     HEAPU8: Uint8Array;

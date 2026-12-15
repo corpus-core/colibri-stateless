@@ -100,7 +100,7 @@ void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, cha
     uint8_t  address[20] = {0};
     uint64_t timestamp   = 0;
     uint64_t number      = 0;
-    uint64_t now         = current_unix_ms();
+    uint64_t now         = c4_now_ms();
     if (c4_get_cached_batch_poster(chain_id, address, &timestamp, &number) &&
         (now < timestamp || now - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS))
       bprintf(payload, ",\"batch_poster\":\"0x%x\"", bytes(address, 20));

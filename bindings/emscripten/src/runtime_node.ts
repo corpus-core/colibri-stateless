@@ -49,7 +49,7 @@ type NativeBinding = {
 
     createVerifyCtx(proof: Uint8Array, method: string, argsJson: string, chainId: bigint,
         trustedCheckpoint: string | null, witnessKeys: string | null,
-        flags: number, minLatestBlockTs: bigint): unknown;
+        flags: number, maxLatestAgeSeconds: bigint): unknown;
     verifyProof(ctx: unknown): string;
     freeVerifyCtx(ctx: unknown): void;
 
@@ -58,7 +58,8 @@ type NativeBinding = {
     freeRpcCtx(ctx: unknown): void;
     rpcCtxSetWitnessKeys(ctx: unknown, keys: string | null): void;
     rpcCtxSetProxyUrls(ctx: unknown, rpcUrls: string | null, beaconUrls: string | null): void;
-    rpcCtxSetMinLatestBlockTs(ctx: unknown, ts: bigint): void;
+    rpcCtxSetMaxLatestAge(ctx: unknown, maxLatestAgeSeconds: bigint): void;
+    setFixedTime(unixSeconds: bigint): void;
 
     reqSetResponse(reqPtr: string, data: Uint8Array, nodeIndex: number): void;
     reqSetError(reqPtr: string, error: string, nodeIndex: number): void;
@@ -122,10 +123,11 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
         freeRpcCtx: binding.freeRpcCtx,
         rpcCtxSetProxyUrls: binding.rpcCtxSetProxyUrls,
         rpcCtxSetWitnessKeys: binding.rpcCtxSetWitnessKeys,
-        rpcCtxSetMinLatestBlockTs: binding.rpcCtxSetMinLatestBlockTs,
+        rpcCtxSetMaxLatestAge: binding.rpcCtxSetMaxLatestAge,
 
         setCheckpoint: binding.setCheckpoint,
         resetCaches: binding.resetCaches,
+        setFixedTime: binding.setFixedTime,
         configureChain: binding.configureChain,
 
         reqSetResponse: (req: DataRequest, data: Uint8Array, nodeIndex: number) =>

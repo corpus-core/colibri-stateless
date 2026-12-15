@@ -1154,13 +1154,28 @@ void c4_verify_free_ctx(void* ctx);
  * `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction` when the
  * request uses the `"latest"` block tag. Pass `0` to disable the check.
  * The host typically computes `ts = now - max_age_seconds` from the platform
- * wallclock; the C library never reads the wallclock itself so the check
- * works the same way on native, WASM, and embedded targets.
+ * wallclock. The check itself reads no clock: it compares against `ts`, so it
+ * works the same way on native, WASM, and embedded targets. To take `now`
+ * from the verifier's clock instead (`c4_now_ms`, which `c4_set_fixed_time`
+ * and `c4_set_clock` control), use `c4_verify_set_max_latest_age`.
  *
  * @param ctx The verification context created by `c4_verify_create_ctx()`
  * @param ts Lower bound as Unix timestamp in seconds (`0` disables the check)
  */
 void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
+
+/**
+ * Sets the lower bound for `block.timestamp` on `"latest"` requests from a maximum age.
+ *
+ * Same as `c4_verify_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with `now` read
+ * once, here, from the verifier's clock (`c4_now_ms`: the time fixed by `c4_set_fixed_time`,
+ * the host's clock set by `c4_set_clock`, or the system clock). The bound is fixed when it is
+ * set: a request that takes long to answer is still checked against it. `0` disables the check.
+ *
+ * @param ctx The verification context created by `c4_verify_create_ctx()`
+ * @param max_age_seconds how old the block of a `"latest"` request may be, in seconds (`0` disables the check)
+ */
+void c4_verify_set_max_latest_age(void* ctx, uint64_t max_age_seconds);
 
 /**
  * Decodes a proof (an SSZ `C4Request`) into JSON, without verifying it.
@@ -1359,16 +1374,35 @@ void* c4_create_rpc_ctx(char* method, char* params, uint64_t chain_id, uint32_t 
 void c4_set_checkpoint(uint64_t chain_id, const char* trusted_checkpoint);
 
 /**
- * Fixes the wall clock the verifier reads, in Unix seconds; 0 (the default) uses the system clock.
+ * Fixes the wall clock the verifier reads, in Unix seconds; 0 (the default) uses the clock set
+ * with `c4_set_clock`, or the system clock.
  *
- * The verifier reads the wall clock only for the age of the PAP transaction cache and of its
- * pending list. A host that replays recorded traffic, or a test, sets it to the instant the
- * traffic was recorded, so the same input gives the same data requests and the same stored
- * bytes. It is process-wide: set it before a context runs, not while one does.
+ * Earlier the verifier read the wall clock only for the age of the PAP transaction cache and of
+ * its pending list. Every wall-clock read of the verifier and of this API now follows it: the
+ * PAP cache and its pending list, the fork-schedule cache (its 24h TTL and the time a schedule
+ * was fetched), the Arbitrum batch poster's age, and the bound `c4_rpc_set_max_latest_age` /
+ * `c4_verify_set_max_latest_age` compute. A host that replays recorded traffic, or a test, sets
+ * it to the instant the traffic was recorded, so the same input gives the same data requests
+ * and the same stored bytes. It is process-wide: set it before a context runs, not while one
+ * does.
  *
  * @param unix_seconds the fixed time, or 0 for the system clock
  */
 void c4_set_fixed_time(uint64_t unix_seconds);
+
+/**
+ * Replaces the system clock the verifier reads with a clock of the host's; NULL (the default)
+ * goes back to the system clock.
+ *
+ * For a host whose time comes from elsewhere: an embedded device without a real-time clock, a
+ * sandbox, a network time the host trusts more than the device's. `clock` returns the current
+ * Unix time in milliseconds and is called with `user_data`. A time fixed with
+ * `c4_set_fixed_time` takes precedence. It is process-wide: set it before contexts run.
+ *
+ * @param clock the host's clock (Unix milliseconds), or NULL for the system clock
+ * @param user_data passed to `clock` on each call
+ */
+void c4_set_clock(uint64_t (*clock)(void* user_data), void* user_data);
 
 /**
  * Clears all in-process prover and verifier caches.
@@ -1410,13 +1444,29 @@ void c4_rpc_set_proxy_urls(void* ctx, const char* rpc_urls, const char* beacon_u
  * `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction` when the
  * request uses the `"latest"` block tag. Pass `0` to disable the check.
  * The host typically computes `ts = now - max_age_seconds` from the platform
- * wallclock; the C library never reads the wallclock itself so the check
- * works the same way on native, WASM, and embedded targets.
+ * wallclock. The check itself reads no clock: it compares against `ts`, so it
+ * works the same way on native, WASM, and embedded targets. To take `now`
+ * from the verifier's clock instead (`c4_now_ms`, which `c4_set_fixed_time`
+ * and `c4_set_clock` control), use `c4_rpc_set_max_latest_age`.
  *
  * @param ctx The RPC context created by `c4_create_rpc_ctx()`
  * @param ts Lower bound as Unix timestamp in seconds (`0` disables the check)
  */
 void c4_rpc_set_min_latest_block_ts(void* ctx, uint64_t ts);
+
+/**
+ * Sets the lower bound for `block.timestamp` on `"latest"` requests from a maximum age.
+ *
+ * Same as `c4_rpc_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with `now` read once,
+ * here, from the verifier's clock (`c4_now_ms`: the time fixed by `c4_set_fixed_time`, the
+ * host's clock set by `c4_set_clock`, or the system clock). The bound is fixed when it is set:
+ * a request that takes long to answer (a busy prover, a large `eth_getLogs` or `eth_call`) is
+ * still checked against it, so a slow answer does not fail the check. `0` disables the check.
+ *
+ * @param ctx The RPC context created by `c4_create_rpc_ctx()`
+ * @param max_age_seconds how old the block of a `"latest"` request may be, in seconds (`0` disables the check)
+ */
+void c4_rpc_set_max_latest_age(void* ctx, uint64_t max_age_seconds);
 
 /**
  * Executes one step of the unified RPC state machine.

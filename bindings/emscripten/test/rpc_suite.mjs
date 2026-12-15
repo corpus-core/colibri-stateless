@@ -237,6 +237,22 @@ export async function run_rpc_suite(t, Colibri, decode_proof) {
             await assert.rejects(() => decode_proof(new Uint8Array([0, 0, 1, 0, 0xff, 0xff, 0xff, 0xff])), /Invalid proof: /);
         });
 
+    await t.test('the "latest" freshness bound follows set_fixed_time', async () => {
+        const { test_conf, conf } = await setup_fixture(Colibri, 'eth_call1');
+        const c4 = new Colibri({ ...conf, max_latest_age_seconds: 60 });
+        const proof = await c4.createProof(test_conf.method, test_conf.params);
+        try {
+            // A clock long before the recorded block: the block counts as fresh.
+            await Colibri.set_fixed_time(1_000_000_000);
+            assertDeepEqual(await c4.verifyProof(test_conf.method, test_conf.params, proof), test_conf.expected_result, 'fresh at the fixed time');
+            // A clock long after it: the same proof is too old.
+            await Colibri.set_fixed_time(4_000_000_000);
+            await assert.rejects(() => c4.verifyProof(test_conf.method, test_conf.params, proof), /too old/);
+        } finally {
+            await Colibri.set_fixed_time(0);
+        }
+    });
+
     const tests = fs.readdirSync(testdir).filter(f => fs.existsSync(`${testdir}/${f}/test.json`));
     for (const test of tests) {
         await t.test(`run ${test}`, async () => {

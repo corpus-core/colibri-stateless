@@ -21,9 +21,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The verifier's wall clock (`c4_set_fixed_time`, `c4_now_unix_s`) and the PAP pending list,
-// whose entries carry the clock's time and expire after `PAP_PENDING_TX_TTL_S`.
+// The verifier's wall clock (`c4_set_fixed_time`, `c4_set_clock`, `c4_now_ms`, `c4_now_unix_s`),
+// the `"latest"` freshness bound computed from it, and the PAP pending list, whose entries carry
+// the clock's time and expire after `PAP_PENDING_TX_TTL_S`.
 
+#include "../../src/api/colibri_common.h"
 #include "../../src/util/bytes.h"
 #include "../../src/util/plugin.h"
 #include "unity.h"
@@ -69,6 +71,7 @@ void setUp(void) {
 
 void tearDown(void) {
   c4_set_fixed_time(0);
+  c4_set_clock(NULL, NULL);
 }
 
 void test_fixed_time(void) {
@@ -84,6 +87,46 @@ void test_system_clock_by_default(void) {
   TEST_ASSERT_TRUE(now >= before && now <= after);
 }
 
+// A host clock that returns the time it points to.
+static uint64_t host_clock(void* user_data) {
+  return *(uint64_t*) user_data;
+}
+
+void test_host_clock(void) {
+  uint64_t host_ms = 1800000000123ull;
+  c4_set_clock(host_clock, &host_ms);
+  TEST_ASSERT_EQUAL_UINT64(1800000000123ull, c4_now_ms());
+  TEST_ASSERT_EQUAL_UINT64(1800000000, c4_now_unix_s());
+  host_ms += 5000;
+  TEST_ASSERT_EQUAL_UINT64(1800000005123ull, c4_now_ms());
+}
+
+void test_fixed_time_takes_precedence_over_the_host_clock(void) {
+  uint64_t host_ms = 1800000000123ull;
+  c4_set_clock(host_clock, &host_ms);
+  c4_set_fixed_time(1700000000);
+  TEST_ASSERT_EQUAL_UINT64(1700000000000ull, c4_now_ms());
+  c4_set_fixed_time(0);
+  TEST_ASSERT_EQUAL_UINT64(1800000000123ull, c4_now_ms());
+  c4_set_clock(NULL, NULL);
+  uint64_t before = (uint64_t) time(NULL);
+  uint64_t now    = c4_now_unix_s();
+  TEST_ASSERT_TRUE(now >= before && now <= (uint64_t) time(NULL));
+}
+
+// `c4_rpc_set_max_latest_age` / `c4_verify_set_max_latest_age`: `now - max_age` on the verifier's clock.
+void test_latest_bound_from_the_verifier_clock(void) {
+  c4_set_fixed_time(1800000000);
+  TEST_ASSERT_EQUAL_UINT64(1800000000 - 60, c4_min_latest_block_ts_for_age(60));
+  TEST_ASSERT_EQUAL_UINT64(0, c4_min_latest_block_ts_for_age(0));
+  // Older than 1970: the check stays on and accepts every block.
+  TEST_ASSERT_EQUAL_UINT64(1, c4_min_latest_block_ts_for_age(1800000000));
+  uint64_t host_ms = 1700000000999ull;
+  c4_set_fixed_time(0);
+  c4_set_clock(host_clock, &host_ms);
+  TEST_ASSERT_EQUAL_UINT64(1700000000 - 30, c4_min_latest_block_ts_for_age(30));
+}
+
 // The repository's root, from this file's path (`<root>/test/unittests/...`).
 static size_t root_length(const char* here) {
   for (const char* p = strstr(here, "unittests"); p; p = strstr(p + 1, "unittests")) {
@@ -94,8 +137,8 @@ static size_t root_length(const char* here) {
   return 0;
 }
 
-// `rel` reads no system clock directly: a `time(NULL)` there would escape
-// `c4_set_fixed_time`.
+// `rel` reads no system clock directly: a `time(NULL)` (or `current_unix_ms()`,
+// `gettimeofday`, `clock_gettime`) there would escape `c4_set_fixed_time` and `c4_set_clock`.
 static void assert_no_system_clock(const char* rel) {
   const char* here = __FILE__;
   size_t      root = root_length(here);
@@ -111,7 +154,8 @@ static void assert_no_system_clock(const char* rel) {
   TEST_ASSERT_NOT_NULL(text);
   TEST_ASSERT_EQUAL_UINT64((uint64_t) len, (uint64_t) fread(text, 1, (size_t) len, f));
   fclose(f);
-  bool direct = strstr(text, "time(NULL)") || strstr(text, "time(0)");
+  bool direct = strstr(text, "time(NULL)") || strstr(text, "time(0)") || strstr(text, "current_unix_ms(") ||
+                strstr(text, "gettimeofday") || strstr(text, "clock_gettime");
   free(text);
   TEST_ASSERT_FALSE_MESSAGE(direct, rel);
 }
@@ -122,6 +166,18 @@ static void assert_no_system_clock(const char* rel) {
 void test_the_pap_cache_reads_the_verifier_clock(void) {
   assert_no_system_clock("src/chains/eth/verifier/pap_tx_cache.c");
   assert_no_system_clock("src/chains/eth/verifier/verify_pap_tx.c");
+}
+
+// The other wall-clock reads of the verifier and the host API: the fork-schedule cache
+// (its TTL, the stored blob's check, the time a schedule was fetched), the Arbitrum batch
+// poster's age, and the `"latest"` bound of the CLI.
+void test_every_verifier_clock_read_goes_through_the_verifier_clock(void) {
+  assert_no_system_clock("src/chains/eth/ssz/fork_schedule_cache.c");
+  assert_no_system_clock("src/api/colibri_common.c");
+  assert_no_system_clock("src/api/colibri.c");
+  assert_no_system_clock("src/util/state.c");
+  assert_no_system_clock("src/chains/arb/verifier/arb_verify.c");
+  assert_no_system_clock("src/cli/verifier.c");
 }
 
 #ifdef PAP
@@ -188,7 +244,11 @@ int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_fixed_time);
   RUN_TEST(test_system_clock_by_default);
+  RUN_TEST(test_host_clock);
+  RUN_TEST(test_fixed_time_takes_precedence_over_the_host_clock);
+  RUN_TEST(test_latest_bound_from_the_verifier_clock);
   RUN_TEST(test_the_pap_cache_reads_the_verifier_clock);
+  RUN_TEST(test_every_verifier_clock_read_goes_through_the_verifier_clock);
 #ifdef PAP
   RUN_TEST(test_pending_entry_carries_the_fixed_time);
   RUN_TEST(test_pending_entry_expires_after_its_ttl);
