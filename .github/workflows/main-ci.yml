@@ -19,6 +19,13 @@ permissions:
   pages: write # Required for GitHub Pages deployment
   id-token: write # Required for GitHub Pages and for pub.dev OIDC in the Dart publish job
 
+# Hosted macOS runners are scarce (5 concurrent jobs per account) and a full run
+# needs ~12 of them. A newer push to the same PR or to `dev` cancels the run that
+# is still in progress, so stale runs do not hold macOS slots. `main` and tags are
+# never cancelled because they publish release artifacts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
   # Core build and test pipeline
@@ -28,6 +35,9 @@ jobs:
   # System installers (DEB, RPM, PKG, MSI)
   build-installers:
     uses: ./.github/workflows/build-installers.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     secrets:
       PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
 
@@ -39,6 +49,9 @@ jobs:
 
   kotlin:
     uses: ./.github/workflows/bindings-kotlin.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
   emscripten:
     uses: ./.github/workflows/bindings-emscripten.yml
@@ -46,21 +59,32 @@ jobs:
       push_image: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')) }}
       ref_name: ${{ github.ref_name }}
       ref_type: ${{ github.ref_type }}
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   python:
     uses: ./.github/workflows/bindings-python.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     secrets:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
 
   rust:
     uses: ./.github/workflows/bindings-rust.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     secrets:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   dart:
     uses: ./.github/workflows/bindings-dart.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
   docker-prover:
     uses: ./.github/workflows/bindings-docker.yml

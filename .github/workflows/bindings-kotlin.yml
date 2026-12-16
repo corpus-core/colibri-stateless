@@ -2,6 +2,12 @@ name: Kotlin CI
 
 on:
   workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write # Required for creating releases and uploading assets
@@ -49,6 +55,7 @@ jobs:
   build-native-macos:
     runs-on: macos-latest
     needs: [generate-java-sources]
+    if: ${{ !inputs.reduce_macos }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v3
@@ -206,6 +213,9 @@ jobs:
         build-native-linux-aarch64,
         generate-java-sources,
       ]
+    # build-native-macos is skipped on reduced (PR) runs; still require every
+    # other native build to have succeeded.
+    if: ${{ !cancelled() && !failure() }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v3
@@ -217,6 +227,7 @@ jobs:
           path: bindings/kotlin/generated/java
 
       - name: Download native-libs-macos
+        if: ${{ !inputs.reduce_macos }}
         uses: actions/download-artifact@v4 # Updated to v4
         with:
           name: native-libs-macos
