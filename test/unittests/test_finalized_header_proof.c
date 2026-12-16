@@ -239,6 +239,19 @@ void test_version_gate_keeps_legacy_clients_on_signature_proof(void) {
   TEST_ASSERT_EQUAL_INT(C4_BLOCK_CHECKPOINT_NONE, c4_prover_block_checkpoint(c4_version_number(3, 1, 3), safe_prefix));
 }
 
+void test_version_gate_zk_sync_requires_rotated_guest(void) {
+  // Clients below the guest rotation pin the previous VK_PROGRAM_HASH: the server must
+  // serve them without ZKSyncData. Unknown versions (0) count as too old.
+  TEST_ASSERT_FALSE(c4_prover_client_accepts_zk_sync(0));
+  TEST_ASSERT_FALSE(c4_prover_client_accepts_zk_sync(c4_version_number(1, 1, 30)));
+  TEST_ASSERT_FALSE(c4_prover_client_accepts_zk_sync(c4_version_number(3, 0, 3)));
+  TEST_ASSERT_FALSE(c4_prover_client_accepts_zk_sync(c4_version_number(3, 2, 4)));
+  TEST_ASSERT_FALSE(c4_prover_client_accepts_zk_sync(C4_ZK_SYNC_MIN_CLIENT_VERSION - 1));
+  TEST_ASSERT_TRUE(c4_prover_client_accepts_zk_sync(C4_ZK_SYNC_MIN_CLIENT_VERSION));
+  TEST_ASSERT_TRUE(c4_prover_client_accepts_zk_sync(c4_version_number(3, 2, 5)));
+  TEST_ASSERT_TRUE(c4_prover_client_accepts_zk_sync(c4_version_number(4, 0, 0)));
+}
+
 void test_local_prover_uses_this_build_version(void) {
   prover_ctx_t* ctx = c4_prover_create("eth_chainId", "[]", C4_CHAIN_MAINNET, 0);
   TEST_ASSERT_NOT_NULL(ctx);
@@ -895,6 +908,7 @@ int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_signature_finalized_is_union_selector_4);
   RUN_TEST(test_version_gate_keeps_legacy_clients_on_signature_proof);
+  RUN_TEST(test_version_gate_zk_sync_requires_rotated_guest);
   RUN_TEST(test_local_prover_uses_this_build_version);
   RUN_TEST(test_finality_update_fork_from_body);
   RUN_TEST(test_gloas_finality_update_serializes_to_fixed_size);

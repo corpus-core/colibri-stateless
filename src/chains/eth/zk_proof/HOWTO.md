@@ -82,6 +82,15 @@ The host rejects a previous key that differs from the current ELF's key before
 execution or proving. `--execute` remains simulation; use compressed/Groth16 proof
 generation and verification to establish the cryptographic recursion linkage.
 
+Set `C4_ZK_SYNC_MIN_CLIENT_VERSION` in `src/chains/eth/prover/beacon.h` to the release
+that ships the new `VK_PROGRAM_HASH`, and update
+`test_version_gate_zk_sync_requires_rotated_guest` in
+`test/unittests/test_finalized_header_proof.c`. The server clears the ZK flag for every
+older client, so those clients sync with light client updates instead of receiving a
+proof they would reject. Deploy the servers and build at least one proof of the new
+guest before publishing the client release: a new client at an old server would get an
+old-guest proof and fail.
+
 ## 3. Pick the first proof period
 
 `eth_proof_sync` for period `P` fetches LCU(`P-2`) and LCU(`P-1`):
