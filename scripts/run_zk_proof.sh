@@ -116,33 +116,39 @@ if [ "$SKIP_TOOLCHAIN" = false ]; then
     # Locate SP1 Toolchain
     # CRITICAL: We pin a specific toolchain version to ensure the Verification Key (VK)
     # remains stable across different machines/developers.
-    # aqFpu2ZKYP corresponds to the sp1 v6.3.0 toolchain (rustc 1.94.0-dev),
-    # installed via `sp1up -v v6.3.0`. The previous v5 pin was "PkFc33VNGO".
-    # NOTE: the toolchain directory name is assigned at install time; on a machine where
-    # this exact name is missing the script falls back to the latest installed toolchain
-    # (with a loud warning). For reproducible VKs always install via `sp1up -v v6.3.0`.
-    PINNED_TOOLCHAIN="aqFpu2ZKYP"
+    # The sp1 v6.10.0 toolchain reports rustc 1.96.0-dev and is installed via
+    # `sp1up -v v6.10.0`. Earlier pins: v6.3.0 = rustc 1.94.0-dev (directory "aqFpu2ZKYP"
+    # on the original build host), v5 = directory "PkFc33VNGO".
+    # The toolchain directory name is assigned at install time and differs between
+    # machines, so the pin matches the rustc version instead of the directory name.
+    # A local build still embeds absolute paths and does not reproduce the committed ELF:
+    # that ELF is built with `cargo prove build --docker --tag v6.10.0` (see HOWTO.md).
+    # If no toolchain matches, the script falls back to the latest installed toolchain
+    # (with a loud warning).
+    PINNED_RUSTC_VERSION="1.96.0-dev"
     SP1_TOOLCHAIN_DIR="$HOME/.sp1/toolchains"
-    RUSTC_PATH="$SP1_TOOLCHAIN_DIR/$PINNED_TOOLCHAIN/bin/rustc"
+    RUSTC_PATH=""
+    for TC in "$SP1_TOOLCHAIN_DIR"/*; do
+        if [ -x "$TC/bin/rustc" ] && "$TC/bin/rustc" --version 2>/dev/null | grep -q "rustc $PINNED_RUSTC_VERSION"; then
+            RUSTC_PATH="$TC/bin/rustc"
+            break
+        fi
+    done
 
-    if [ ! -f "$RUSTC_PATH" ]; then
-        echo "⚠️  Pinned SP1 toolchain ($PINNED_TOOLCHAIN) not found."
-        echo "   Attempting to install/use specific version..."
-        # sp1up doesn't easily support installing a specific hash directly via CLI in all versions,
-        # but we can warn the user or try to find a compatible one.
-        # For now, we will fallback to the latest but WARN heavily.
-        
+    if [ -z "$RUSTC_PATH" ]; then
+        echo "⚠️  Pinned SP1 toolchain (rustc $PINNED_RUSTC_VERSION) not found."
+        echo "   Install it with: sp1up -v v6.10.0"
         LATEST_TOOLCHAIN=$(ls -t "$SP1_TOOLCHAIN_DIR" 2>/dev/null | head -n 1)
         if [ -n "$LATEST_TOOLCHAIN" ]; then
-            echo "⚠️  WARNING: Using latest toolchain ($LATEST_TOOLCHAIN) instead of pinned ($PINNED_TOOLCHAIN)."
+            echo "⚠️  WARNING: Using latest toolchain ($LATEST_TOOLCHAIN) instead of rustc $PINNED_RUSTC_VERSION."
             echo "   This MAY change the Verification Key/Program Hash!"
             RUSTC_PATH="$SP1_TOOLCHAIN_DIR/$LATEST_TOOLCHAIN/bin/rustc"
         else
-             echo "❌ Error: No SP1 toolchain found. Please run 'sp1up'."
+             echo "❌ Error: No SP1 toolchain found. Please run 'sp1up -v v6.10.0'."
              exit 1
         fi
     else
-        echo "✅ Using Pinned SP1 Toolchain: $PINNED_TOOLCHAIN"
+        echo "✅ Using Pinned SP1 Toolchain: $RUSTC_PATH ($PINNED_RUSTC_VERSION)"
     fi
 
     export RUSTC="$RUSTC_PATH"
