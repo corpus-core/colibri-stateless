@@ -39,6 +39,9 @@ shasum -a 256 elf/eth_sync_program   # anyone repeating these steps gets the sam
 SP1 v6.10.0 rotation: `sha256(elf/eth_sync_program)` =
 `9aad98db921cfc94b61cbf374faf2e70b0dd694b3d26c26fb950d6b984547e6d`,
 `VK_PROGRAM_HASH` = `0x0096983dc64c339c77d58cc74b22baecee9b17935f816538c1ec02daa9adc140`.
+Baselines of that rotation (non-recursive, `zk_sync_keys_root` = `current_keys_root`):
+mainnet 1938 (`0x2db9a54d…f477`, fixture `test/data/zk_data/1938`), sepolia 1441
+(`0x309211ef…fd15`), gnosis 3868 (`0x0bb7d44c…80de`).
 
 The Docker tag must match `sp1-zkvm` / `sp1-sdk` in `Cargo.toml`. For local development
 builds the pinned toolchain is `sp1up -v v6.10.0` (rustc `1.96.0-dev`);

@@ -101,7 +101,9 @@ void test_verify_chain(void) {
   // Pre-rotation fixtures (periods 1784/1785). After the Gloas guest / VK_PROGRAM_HASH
   // rotation they do not verify; verify_period_and_get_anchor skips them until
   // new first-proof artifacts (mainnet 1845, sepolia 1348, gnosis 3643) are committed.
-  int periods[] = {1784, 1785};
+  // SP1 v6.10.0 rotation: mainnet 1938 is the non-recursive baseline of the current guest
+  // (its current_keys_root is the mainnet zk_sync_keys_root). 1784/1785 stay listed and skip.
+  int periods[] = {1784, 1785, 1938};
   int count     = sizeof(periods) / sizeof(int);
 
   uint8_t* trust_anchor = NULL;
@@ -131,9 +133,10 @@ void test_verify_chain(void) {
   if (trust_anchor) free(trust_anchor);
 }
 
-// Keep the tampering test for robustness (using 1785 as target if available, else 1784)
+// Keep the tampering test for robustness (using 1785 as target if available, else 1784).
+// Since the SP1 v6.10.0 rotation the target is the current-guest baseline 1938.
 void test_verify_tampered(void) {
-  int  period = 1785;
+  int  period = 1938;
   char proof_path[64];
   snprintf(proof_path, sizeof(proof_path), "zk_data/%d/zk_proof_g16.bin", period);
 
@@ -257,6 +260,34 @@ void test_verify_v6_anchor_values(void) {
   free(pub.data);
 }
 
+// Baseline of the SP1 v6.10.0 guest rotation (mainnet period 1938, non-recursive).
+// Unlike the pre-rotation fixtures this one must verify: it is the first proof of the
+// current guest and pins the 168-byte public-output contract end to end.
+void test_verify_rotation_baseline_1938(void) {
+  bytes_t proof = read_testdata("zk_data/1938/zk_proof_g16.bin");
+  bytes_t pub   = read_testdata("zk_data/1938/zk_pub.bin");
+  TEST_ASSERT_NOT_NULL_MESSAGE(proof.data, "zk_data/1938/zk_proof_g16.bin missing");
+  TEST_ASSERT_NOT_NULL_MESSAGE(pub.data, "zk_data/1938/zk_pub.bin missing");
+  TEST_ASSERT_EQUAL_UINT32(356, proof.len);
+  TEST_ASSERT_EQUAL_UINT32(C4_ZK_VERIFICATION_OUTPUT_LEN, pub.len);
+  TEST_ASSERT_TRUE_MESSAGE(verify_zk_proof(proof, pub), "baseline proof of the current guest must verify");
+
+  // current_keys_root = mainnet zk_sync_keys_root (pubkeys-only HTR of the period 1937 committee)
+  const uint8_t anchor[32] = {0x2d, 0xb9, 0xa5, 0x4d, 0x19, 0x04, 0x26, 0x05, 0x00, 0x06, 0xeb, 0x5e, 0x8d, 0x8a, 0x55, 0x96,
+                              0xba, 0x1c, 0x94, 0xbb, 0x37, 0xd9, 0xcf, 0x55, 0xa6, 0x80, 0x0c, 0x1b, 0xa4, 0xa5, 0xf4, 0x77};
+  const uint8_t next[32]   = {0x6b, 0xde, 0xba, 0xed, 0xe5, 0x62, 0xdd, 0xe4, 0x8a, 0x2d, 0x8f, 0x6c, 0x9b, 0xb3, 0xcf, 0x6d,
+                              0x2d, 0x89, 0xc7, 0xba, 0x28, 0x6e, 0x4e, 0x82, 0x55, 0x30, 0x13, 0x22, 0xaf, 0xbf, 0x31, 0x98};
+  TEST_ASSERT_EQUAL_MEMORY_MESSAGE(anchor, pub.data, 32, "current_keys_root != mainnet trust anchor");
+  TEST_ASSERT_EQUAL_MEMORY_MESSAGE(next, pub.data + 32, 32, "next_keys_root mismatch");
+  uint64_t next_period = 0;
+  memcpy(&next_period, pub.data + 64, 8);
+  TEST_ASSERT_EQUAL_UINT64(1938, next_period);
+  TEST_ASSERT_EQUAL_MEMORY(VK_PROGRAM_HASH, pub.data + C4_ZK_VERIFICATION_OUTPUT_PROGRAM_HASH_OFFSET, C4_ZK_PROGRAM_HASH_LEN);
+
+  free(proof.data);
+  free(pub.data);
+}
+
 // Runs without a proof fixture, so the identity binding stays covered while every
 // pre-rotation fixture is skipped.
 void test_rejects_legacy_and_foreign_program_identity(void) {
@@ -299,6 +330,7 @@ int main(void) {
   RUN_TEST(test_verify_chain);
   RUN_TEST(test_verify_tampered);
   RUN_TEST(test_verify_v6_anchor_values);
+  RUN_TEST(test_verify_rotation_baseline_1938);
   RUN_TEST(test_rejects_legacy_and_foreign_program_identity);
 #else
   RUN_TEST(test_skipped);
