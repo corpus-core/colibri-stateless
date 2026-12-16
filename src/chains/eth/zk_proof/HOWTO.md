@@ -41,6 +41,15 @@ by hand. Do not let it overwrite the v6 Groth16 points.
 Rebuild `zk_verifier` and confirm old fixtures skip rather than fail
 (`test/unittests/test_zk_proof.c`).
 
+Set `C4_ZK_SYNC_MIN_CLIENT_VERSION` in `src/chains/eth/prover/beacon.h` to the release
+that ships the new `VK_PROGRAM_HASH`, and update
+`test_version_gate_zk_sync_requires_rotated_guest` in
+`test/unittests/test_finalized_header_proof.c`. The server clears the ZK flag for every
+older client, so those clients sync with light client updates instead of receiving a
+proof they would reject. Deploy the servers and build at least one proof of the new
+guest before publishing the client release: a new client at an old server would get an
+old-guest proof and fail.
+
 ## 3. Pick the first proof period
 
 `eth_proof_sync` for period `P` fetches LCU(`P-2`) and LCU(`P-1`):
