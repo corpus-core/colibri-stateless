@@ -103,21 +103,47 @@ static bool fork_schedule_chain_eligible(chain_id_t chain_id) {
 // top-level function reads like a small decision tree.
 //
 // Note on request lifecycle: once the Beacon response has been applied
-// (or degraded to `mark_unavailable`), the `data_request_t` is simply
-// left in `ctx->rpc_state.requests`. It is reaped together with the rest
+// (or degraded to `mark_unavailable`), the `data_request_t` is removed
+// from `ctx->rpc_state.requests` and freed (`rpc_drop_fork_schedule_request`).
+// Leaving it there is NOT harmless: `rpc_handle_remote_proof` and
+// `rpc_handle_unproofable` treat a non-empty `ctx->rpc_state.requests`
+// as "my own request was already sent" and take its `response` as their
+// answer, so a leftover fork-schedule entry would hand the Beacon JSON
+// body to the verifier as the proof (`Invalid offset for container` on
+// the first request with an empty or stale cache).
+// Any request still in the list when the context dies (e.g. the host
+// gave up while the fetch was pending) is reaped together with the rest
 // of the context in `c4_rpc_ctx_free` / `c4_state_free`. The host never
-// sees it again because `c4_state_get_pending_request` skips completed
-// entries (`c4_state_is_pending == false`), and `rpc_check_fork_schedule`
-// itself does not look for an in-flight entry once the cache is fresh —
-// after a successful `apply_beacon_response` or `mark_unavailable`,
-// `c4_fork_schedule_cache_is_fresh` returns true, so the function
-// short-circuits before reaching the lookup path.
+// sees a completed entry again because `c4_state_get_pending_request`
+// skips completed entries (`c4_state_is_pending == false`), and
+// `rpc_check_fork_schedule` itself does not look for an in-flight entry
+// once the cache is fresh — after a successful `apply_beacon_response`
+// or `mark_unavailable`, `c4_fork_schedule_cache_is_fresh` returns true,
+// so the function short-circuits before reaching the lookup path.
+
+// Removes the fork-schedule request from `ctx->rpc_state.requests` (if
+// present) and frees it. Matches on URL rather than list position so
+// other entries ahead of or behind it are left untouched, even though no
+// existing code path enqueues anything while the FORK_SCHEDULE phase is
+// active.
+static void rpc_drop_fork_schedule_request(c4_rpc_ctx_t* ctx) {
+  data_request_t** link = &ctx->rpc_state.requests;
+  for (data_request_t* req = *link; req; link = &req->next, req = req->next) {
+    if (!req->url || strcmp(req->url, C4_FORK_SCHEDULE_BEACON_PATH) != 0) continue;
+    *link = req->next;
+    c4_request_free(req);
+    return;
+  }
+}
 
 // Consumes a pending fork-schedule response (success or error) and
 // returns `C4_PENDING` while the host has not provided a body yet.
 // Returns `C4_SUCCESS` once the response has been applied (or
-// explicitly degraded to the built-in table + negative cache).
-static c4_status_t drain_inflight_fork_schedule(data_request_t* req,
+// explicitly degraded to the built-in table + negative cache); in that
+// case the request has been dropped from `ctx->rpc_state` and `req` is
+// no longer valid.
+static c4_status_t drain_inflight_fork_schedule(c4_rpc_ctx_t*   ctx,
+                                                data_request_t* req,
                                                 chain_id_t      consensus,
                                                 uint64_t        now_ms) {
   if (req->response.data && req->response.len) {
@@ -132,11 +158,13 @@ static c4_status_t drain_inflight_fork_schedule(data_request_t* req,
       // instead of re-firing the same broken request.
       c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
     }
+    rpc_drop_fork_schedule_request(ctx);
     return C4_SUCCESS;
   }
   if (req->error) {
     log_warn("fork_schedule_cache: beacon fetch for chain %l failed: %s", (uint64_t) consensus, req->error);
     c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
+    rpc_drop_fork_schedule_request(ctx);
     return C4_SUCCESS;
   }
   return C4_PENDING;
@@ -220,7 +248,7 @@ static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
   // to `char*` is for the (historically non-const) signature of
   // `c4_state_get_data_request_by_url`; the function only reads the URL.
   data_request_t* inflight = c4_state_get_data_request_by_url(&ctx->rpc_state, (char*) C4_FORK_SCHEDULE_BEACON_PATH);
-  if (inflight) return drain_inflight_fork_schedule(inflight, consensus, now_ms);
+  if (inflight) return drain_inflight_fork_schedule(ctx, inflight, consensus, now_ms);
 
   return enqueue_fork_schedule_request(ctx, consensus);
 }
