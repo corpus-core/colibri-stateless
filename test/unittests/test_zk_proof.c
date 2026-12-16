@@ -257,6 +257,33 @@ void test_verify_v6_anchor_values(void) {
   free(pub.data);
 }
 
+// Runs without a proof fixture, so the identity binding stays covered while every
+// pre-rotation fixture is skipped.
+void test_rejects_legacy_and_foreign_program_identity(void) {
+  // The registry resolves only the pinned key, also before any proof was verified.
+  uint8_t foreign[C4_ZK_PROGRAM_HASH_LEN];
+  memcpy(foreign, VK_PROGRAM_HASH, sizeof(foreign));
+  foreign[31] ^= 0x01;
+  TEST_ASSERT_NOT_NULL(c4_zk_get_vk(VK_PROGRAM_HASH));
+  TEST_ASSERT_NULL(c4_zk_get_vk(foreign));
+
+  uint8_t proof_bytes[356] = {0};
+  bytes_t proof            = bytes(proof_bytes, sizeof(proof_bytes));
+
+  // Legacy 136-byte VerificationOutput without the program identity.
+  uint8_t legacy[C4_ZK_VERIFICATION_OUTPUT_PROGRAM_HASH_OFFSET] = {0};
+  TEST_ASSERT_FALSE(verify_zk_proof(proof, bytes(legacy, sizeof(legacy))));
+
+  // Current layout, but committing a different program: the child of a foreign
+  // program must not pass as our own chain.
+  uint8_t pub[C4_ZK_VERIFICATION_OUTPUT_LEN] = {0};
+  memcpy(pub + C4_ZK_VERIFICATION_OUTPUT_PROGRAM_HASH_OFFSET, foreign, sizeof(foreign));
+  TEST_ASSERT_FALSE(verify_zk_proof(proof, bytes(pub, sizeof(pub))));
+
+  // An unregistered key is rejected before any curve arithmetic.
+  TEST_ASSERT_FALSE(c4_verify_zk_proof(proof, bytes(pub, sizeof(pub)), foreign));
+}
+
 #endif
 
 #ifndef ETH_ZKPROOF
@@ -272,6 +299,7 @@ int main(void) {
   RUN_TEST(test_verify_chain);
   RUN_TEST(test_verify_tampered);
   RUN_TEST(test_verify_v6_anchor_values);
+  RUN_TEST(test_rejects_legacy_and_foreign_program_identity);
 #else
   RUN_TEST(test_skipped);
 #endif

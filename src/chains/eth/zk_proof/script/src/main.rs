@@ -1,6 +1,6 @@
 use clap::Parser;
 use eth_sync_common::merkle::create_root_hash;
-use eth_sync_common::{ProofData, RecursionData, SP1GuestInput, VerificationOutput};
+use eth_sync_common::{program_hash_from_vkey, ProofData, RecursionData, SP1GuestInput, VerificationOutput};
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use k256::SecretKey;
 use sha2::{Digest, Sha256};
@@ -198,6 +198,15 @@ fn guest_input(
     vk: &SP1VerifyingKey,
 ) -> SP1GuestInput {
     let program_vkey_hash = vk.hash_u32();
+    // The guest commits `program_hash_from_vkey(program_vkey_hash)` and the C verifier
+    // compares it with VK_PROGRAM_HASH, which `export_vk` takes from `hash_bn254()`.
+    // Fail here if the two encodings of the same key ever diverge.
+    let packed = format!("0x{}", hex::encode(program_hash_from_vkey(&program_vkey_hash)));
+    assert_eq!(
+        packed,
+        vk.bytes32(),
+        "program_hash_from_vkey does not match the SP1 bn254 key digest"
+    );
     if let Some(previous_key) = previous_key {
         assert_eq!(
             previous_key, program_vkey_hash,
