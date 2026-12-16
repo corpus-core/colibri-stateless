@@ -22,6 +22,29 @@ rebuild the guest if the file exists. A rebuild on another toolchain pin changes
 
 Pin the SP1 toolchain with `sp1up -v v6.3.0` (directory name `aqFpu2ZKYP` at the time of writing).
 
+**Since the SP1 v6.10.0 rotation, the committed ELF must come from the reproducible
+Docker build.** A local `cargo prove build` embeds absolute paths of the build host
+(`~/.cargo/registry/...`, `~/.cargo/git/...`) into the ELF, so two machines with the
+same toolchain still produce different ELFs and different `VK_PROGRAM_HASH` values.
+Nobody could then check that the pinned hash belongs to the published source. Build
+inside the SP1 image instead, where all paths are fixed:
+
+```bash
+cd src/chains/eth/zk_proof/program
+cargo prove build --docker --tag v6.10.0 --output-directory /tmp/elf-docker
+cp /tmp/elf-docker/eth-sync-program elf/eth_sync_program
+shasum -a 256 elf/eth_sync_program   # anyone repeating these steps gets the same hash
+```
+
+SP1 v6.10.0 rotation: `sha256(elf/eth_sync_program)` =
+`9aad98db921cfc94b61cbf374faf2e70b0dd694b3d26c26fb950d6b984547e6d`,
+`VK_PROGRAM_HASH` = `0x0096983dc64c339c77d58cc74b22baecee9b17935f816538c1ec02daa9adc140`.
+
+The Docker tag must match `sp1-zkvm` / `sp1-sdk` in `Cargo.toml`. For local development
+builds the pinned toolchain is `sp1up -v v6.10.0` (rustc `1.96.0-dev`);
+`scripts/run_zk_proof.sh` selects it by that rustc version, because the toolchain
+directory name differs per install.
+
 ## 2. Rotate `VK_PROGRAM_HASH` only
 
 The C verifier binds the Groth16 proof to `VK_PROGRAM_HASH` (guest digest) plus the
