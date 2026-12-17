@@ -8,7 +8,7 @@ use std::ptr;
 /// Query whether an RPC method can be handled by Colibri for the given
 /// chain, and how (see [`MethodType`]).
 ///
-/// Wraps [`c4_get_method_support`](crate::ffi::c4_get_method_support).
+/// Wraps `c4_get_method_support`.
 /// `params` (JSON array string) and `flags` are forwarded to the C core
 /// -- they only matter for the small set of methods whose classification
 /// depends on PAP/cache state (e.g. `eth_call` may become

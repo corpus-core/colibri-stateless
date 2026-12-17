@@ -6,6 +6,12 @@
 //! machine for callers who want to drive the loop themselves.
 //!
 //! [py]: https://github.com/corpus-core/colibri-stateless/blob/dev/bindings/python/src/colibri/client.py
+// `Prover` exists only with the `prover` feature; without it the docs link to docs.rs.
+#![cfg_attr(feature = "prover", doc = "[`Prover`]: crate::Prover")]
+#![cfg_attr(
+    not(feature = "prover"),
+    doc = "[`Prover`]: https://docs.rs/colibri-stateless/latest/colibri_stateless/struct.Prover.html"
+)]
 
 mod client;
 mod helpers;
