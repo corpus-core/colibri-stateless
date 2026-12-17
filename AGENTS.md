@@ -423,7 +423,7 @@ ctest --test-dir build/default  # Run tests
 - **Pattern**: `setUp()`, `tearDown()`, `test_*()` functions, `UNITY_BEGIN()`/`UNITY_END()` in `main()`.
 - **Test data**: `test/data/<testname>/` directories with `test.json` and state files.
 - **Create new tests**: `./scripts/create_test.sh <testname> <rpc_method> <args...>` generates test data.
-- **Run**: `ctest --test-dir build/default` or `./build/default/test/unittests/test_<name>`.
+- **Run**: `ctest --test-dir build/default` or `./build/default/test/unittests/test_<name>`. `ctest -j N` is safe: the server tests share one port and a CTest `RESOURCE_LOCK`, so they never run at the same time.
 
 ## Documentation Generation
 

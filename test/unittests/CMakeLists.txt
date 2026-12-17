@@ -276,6 +276,15 @@ foreach(test_source ${TEST_SOURCES})
 
     # Füge den Test zu CTest hinzu
     add_test(NAME ${test_name} COMMAND ${test_name})
+
+    # The server tests all listen on the same port (TEST_PORT 28545 in
+    # test_server_helper.h), so two of them at once fail with "Port 28545 is
+    # already in use". The shared RESOURCE_LOCK makes `ctest -j N` run them one
+    # after another while every other test still runs in parallel.
+    file(STRINGS ${test_source} _uses_server_port REGEX "test_server_helper\\.h|PORT=28545")
+    if(_uses_server_port)
+        set_tests_properties(${test_name} PROPERTIES RESOURCE_LOCK c4_test_server_port)
+    endif()
 endforeach()
 
 if(MSVC)
