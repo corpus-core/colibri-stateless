@@ -14,8 +14,10 @@ pub struct RpcCtx {
 }
 
 /// `VERIFY_FLAG_NO_LOCAL_FALLBACK`: a failed remote proof ends the context
-/// with an error instead of being replaced by a local proof.
-pub(crate) const VERIFY_FLAG_NO_LOCAL_FALLBACK: u32 = 1 << 14;
+/// with an error instead of being replaced by a local proof. Pass it in
+/// the `verify_flags` of [`RpcCtx::new`]; the `Colibri` client sets it
+/// through `ColibriBuilder::no_local_fallback`.
+pub const VERIFY_FLAG_NO_LOCAL_FALLBACK: u32 = 1 << 14;
 
 /// Verify flags every context gets without the `prover` feature: the crate
 /// then never proves locally, also when it is linked against a prebuilt

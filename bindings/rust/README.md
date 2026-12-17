@@ -155,6 +155,17 @@ static archive. Where that archive comes from depends on your build:
   `COLIBRI_LIB_DIR` are available (crates.io install). Turn it off for
   builds that must not download anything.
 
+- `http` (default) -- the high-level async `Colibri` client, which
+  fetches pending data with `reqwest` on `tokio`, and the
+  `ColibriError::HttpClient` variant. Hosts that do their own I/O can
+  turn it off and drive `RpcCtx` / `Verifier` / `Prover` themselves;
+  tokio, reqwest, futures and async-trait then drop out of the
+  dependency tree:
+
+  ```toml
+  colibri-stateless = { version = "3.2", default-features = false, features = ["op", "prover", "prebuilt"] }
+  ```
+
 ## Testing against shared fixtures
 
 The same fixtures in `test/data/*` used by the C / Python / Dart /

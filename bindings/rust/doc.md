@@ -424,7 +424,7 @@ the mechanism you use to decode CCIP-Read / `OffchainLookup` errors.
 
 The crate is intentionally lean:
 
-- `default = ["op", "prover", "prebuilt"]`.
+- `default = ["op", "prover", "prebuilt", "http"]`.
 - `op` -- enable the OP-Stack verifier and prover in the underlying C
   core (`CHAIN_OP=ON`). On by default so verifying Base, OP Mainnet
   and other OP-Stack rollups works out of the box. Disable with
@@ -443,6 +443,11 @@ The crate is intentionally lean:
   the crate version when neither C sources nor `COLIBRI_LIB_DIR` are
   available (crates.io install). On by default; without it the build
   never downloads anything itself.
+- `http` -- the high-level async `Colibri` client (reqwest on tokio)
+  and the `ColibriError::HttpClient` variant. On by default. Without
+  it the crate keeps `RpcCtx`, `Verifier`, `Prover`, storage and the
+  helpers, and tokio, reqwest, futures and async-trait drop out of
+  the dependency tree, for hosts that do their own I/O.
 - All the heavy lifting -- rustls, tokio, reqwest -- is pulled in
   through minimal feature selections so cross-compilation and audits
   stay predictable.

@@ -183,7 +183,18 @@ jobs:
         # fixtures served by a remote prover end to end (those under
         # test/data/op_* and those that need a local proof are skipped),
         # and remote_proof_failure checks that a failed remote proof is
-        # not proven locally.
+        # not proven locally. The suite runs through the `Colibri` client,
+        # so `http` stays on.
+        run: cargo test --release --target ${{ matrix.target }} --no-default-features --features http -- --test-threads=1
+
+      - name: cargo test (no default features)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: bindings/rust
+        shell: bash
+        # Everything that builds without `http`, `op` and `prover`,
+        # doctests included: the crate for hosts that do their own I/O.
+        # The shared fixture suite needs the `http` client and is skipped
+        # here; the step above runs it.
         run: cargo test --release --target ${{ matrix.target }} --no-default-features -- --test-threads=1
 
       - name: cargo test (release)
