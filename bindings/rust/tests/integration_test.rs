@@ -52,6 +52,10 @@ fn build_client(tc: &TestCase) -> Colibri {
         // freshness window; the freshness check itself is exercised
         // separately in `test/unittests/test_verify_call_freshness.c`.
         .max_latest_age_seconds(0)
+        // Recorded fixtures do not ship a mock for the Beacon-API
+        // fork-schedule endpoint; skip the refresh so the harness
+        // only needs the request/response pairs it already stores.
+        .skip_fork_schedule(true)
         .storage(mock_storage)
         .request_handler(handler)
         .build()

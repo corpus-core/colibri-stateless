@@ -149,6 +149,8 @@ typedef _SetCheckpoint = void Function(int, ffi.Pointer<ffi.Int8>);
 
 typedef _ResetCachesNative = ffi.Void Function();
 typedef _ResetCaches = void Function();
+typedef _DecodeProofNative = ffi.Pointer<ffi.Int8> Function(BytesT);
+typedef _DecodeProof = ffi.Pointer<ffi.Int8> Function(BytesT);
 
 typedef _RpcSetWitnessKeysNative = ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int8>);
 typedef _RpcSetWitnessKeys = void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int8>);
@@ -264,6 +266,7 @@ class ColibriNative {
     _setCheckpoint =
         _lib.lookupFunction<_SetCheckpointNative, _SetCheckpoint>('c4_set_checkpoint');
     _resetCaches = _lib.lookupFunction<_ResetCachesNative, _ResetCaches>('c4_reset_caches');
+    _decodeProof = _lib.lookupFunction<_DecodeProofNative, _DecodeProof>('c4_decode_proof');
     _rpcSetWitnessKeys =
         _lib.lookupFunction<_RpcSetWitnessKeysNative, _RpcSetWitnessKeys>('c4_rpc_set_witness_keys');
     _rpcSetProxyUrls =
@@ -295,6 +298,7 @@ class ColibriNative {
   late final _FreeCtx _freeRpcCtx;
   late final _SetCheckpoint _setCheckpoint;
   late final _ResetCaches _resetCaches;
+  late final _DecodeProof _decodeProof;
   late final _RpcSetWitnessKeys _rpcSetWitnessKeys;
   late final _RpcSetProxyUrls _rpcSetProxyUrls;
   late final _SetMinLatestBlockTs _rpcSetMinLatestBlockTs;
@@ -535,6 +539,34 @@ class ColibriNative {
 
   /// Clears in-process prover/verifier caches (for fixture isolation).
   void resetCaches() => _resetCaches();
+
+  /// Decode a proof without verifying it, once it is checked as an SSZ object
+  /// (`c4_decode_proof`). Returns its JSON status: `{"result": <proof>}` or
+  /// `{"error": "<message>"}`.
+  String decodeProofJsonStatus(Uint8List proof) {
+    final proofPtr = proof.isEmpty ? ffi.nullptr : malloc<ffi.Uint8>(proof.length);
+    if (proof.isNotEmpty) {
+      proofPtr.asTypedList(proof.length).setAll(0, proof);
+    }
+    final bytes = calloc<BytesT>();
+    bytes.ref
+      ..len = proof.length
+      ..data = proofPtr;
+    try {
+      final resultPtr = _decodeProof(bytes.ref);
+      if (resultPtr == ffi.nullptr) {
+        throw StateError('c4_decode_proof returned NULL');
+      }
+      final result = resultPtr.cast<Utf8>().toDartString();
+      _free(resultPtr.cast());
+      return result;
+    } finally {
+      if (proofPtr != ffi.nullptr) {
+        malloc.free(proofPtr);
+      }
+      calloc.free(bytes);
+    }
+  }
 
   /// Set a trusted checkpoint for a chain (context-independent).
   void setCheckpoint(int chainId, String checkpoint) {

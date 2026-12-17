@@ -2,6 +2,12 @@ name: Rust CI
 
 on:
   workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       CARGO_REGISTRY_TOKEN:
         required: false
@@ -17,21 +23,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset: colibri-native-x86_64-unknown-linux-gnu.tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: colibri-native-aarch64-apple-darwin.tar.gz
-          # macos-13 was retired on 2025-12-04; macos-15-intel is the
-          # last GitHub-hosted x86_64 macOS image (until August 2027).
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: colibri-native-x86_64-apple-darwin.tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: colibri-native-x86_64-pc-windows-msvc.tar.gz
+        # Targets (asset = colibri-native-<target>.tar.gz):
+        #   ubuntu-latest  -> x86_64-unknown-linux-gnu
+        #   macos-latest   -> aarch64-apple-darwin
+        #   macos-15-intel -> x86_64-apple-darwin
+        #     (macos-13 was retired on 2025-12-04; macos-15-intel is the
+        #      last GitHub-hosted x86_64 macOS image (until August 2027).)
+        #   windows-latest -> x86_64-pc-windows-msvc
+        # Reduced (PR) runs skip both macOS targets; release assets are only
+        # uploaded from tags, which always build every target.
+        include: ${{ fromJSON(inputs.reduce_macos && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]' || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"macos-latest","target":"aarch64-apple-darwin","asset":"colibri-native-aarch64-apple-darwin.tar.gz"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","asset":"colibri-native-x86_64-apple-darwin.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]') }}
 
     runs-on: ${{ matrix.os }}
 

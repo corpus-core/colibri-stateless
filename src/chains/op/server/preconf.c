@@ -37,6 +37,8 @@ static void preconf_remote_worker(uv_work_t* work) {
   CURL* curl = curl_easy_init();
   if (!curl) return;
 
+  // libcurl must not install signal handlers: without this it calls sigaction() around every socket operation
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_URL, ctx->master_url);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, preconf_curl_write);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, ctx);

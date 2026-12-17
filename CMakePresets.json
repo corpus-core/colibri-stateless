@@ -47,6 +47,20 @@
             }
         },
         {
+            "name": "asan",
+            "displayName": "ASan",
+            "description": "Debug build with AddressSanitizer",
+            "inherits": "default",
+            "binaryDir": "${sourceDir}/build/asan",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_C_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+                "CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "1"
+            }
+        },
+        {
             "name": "wasm",
             "displayName": "WASM",
             "description": "WASM Build für Emscripten",
@@ -110,6 +124,11 @@
             "name": "full-build",
             "configurePreset": "full-features",
             "displayName": "Server Build (Alle Features)"
+        },
+        {
+            "name": "asan",
+            "configurePreset": "asan",
+            "displayName": "Build (ASan)"
         },
         {
             "name": "wasm",

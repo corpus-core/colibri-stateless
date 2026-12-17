@@ -6,7 +6,7 @@ Python bindings for the Colibri stateless Ethereum proof library.
 
 import atexit
 from .storage import ColibriStorage, DefaultStorage, MemoryStorage  
-from .types import MethodType, ColibriError, RPCError, RevertError
+from .types import MethodType, ColibriError, ProofError, RPCError, RevertError
 from .testing import MockStorage, MockRequestHandler, MockProofData, TestHelper
 
 # Try to import native module
@@ -59,6 +59,28 @@ def reset_caches():
     if _native and hasattr(_native, 'reset_caches'):
         _native.reset_caches()
 
+def decode_proof(proof: bytes) -> dict:
+    """
+    Decode a proof (an SSZ `C4Request`) into JSON without verifying it.
+
+    The bytes are checked as an SSZ object of the type the proof's header
+    names before they are decoded.
+
+    @param proof the proof bytes
+    @return the decoded proof: a dict with the `C4Request` fields
+            (`version`, `data`, `proof`, `sync_data`)
+    @raises ProofError with the C core's reason when the header names no
+            known proof type (`Unknown proof format: ...`) or the bytes are
+            not a valid object of that type (`Invalid proof: ...`)
+    """
+    import json
+    if not (_native and hasattr(_native, 'decode_proof')):
+        raise ColibriError("decode_proof needs the native module")
+    status = json.loads(_native.decode_proof(bytes(proof)))
+    if "error" in status:
+        raise ProofError(status["error"])
+    return status["result"]
+
 def _cleanup_global_storage():
     """Cleanup global storage on module exit"""
     global _storage_registered
@@ -83,6 +105,7 @@ __all__ = [
     "MemoryStorage",
     "MethodType",
     "ColibriError",
+    "ProofError",
     "RPCError",
     "RevertError",
     "MockStorage",
@@ -90,4 +113,5 @@ __all__ = [
     "MockProofData",
     "TestHelper",
     "reset_caches",
+    "decode_proof",
 ]

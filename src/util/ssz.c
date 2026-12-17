@@ -271,7 +271,9 @@ static bool is_valid_at_depth(ssz_ob_t ob, bool recursive, c4_state_t* state, ui
               THROW_INVALID("Invalid offset for container");
             if (last_ob.def) {
               last_ob.bytes = bytes(ob.bytes.data + last_offset, offset - last_offset);
-              if (!is_valid_at_depth(last_ob, recursive, state, depth + 1)) return add_error_prefix(state, def->name);
+              // `def` is the next dynamic field, whose offset closed this range.
+              // The object just validated is `last_ob`.
+              if (!is_valid_at_depth(last_ob, recursive, state, depth + 1)) return add_error_prefix(state, last_ob.def->name);
             }
             last_ob.def = def;
             last_offset = offset;
