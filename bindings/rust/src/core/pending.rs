@@ -94,7 +94,7 @@ pub enum Step<'ctx> {
         requests: Vec<PendingRequest<'ctx>>,
     },
     /// The context finished. `result` is `None` for a prover, whose proof
-    /// is read with [`Prover::get_proof`](super::Prover::get_proof).
+    /// is read with `Prover::get_proof`.
     Success {
         /// The verified result.
         result: Option<JsonValue>,

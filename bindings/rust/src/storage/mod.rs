@@ -5,7 +5,7 @@
 //! bytes each). All bindings implement the same three-callback interface
 //! (`get` / `set` / `del`); in Rust this maps to the [`Storage`] trait
 //! plus a static bridge that hands the callbacks over to the C core via
-//! [`c4_set_storage_config`](crate::ffi::c4_set_storage_config).
+//! `c4_set_storage_config`.
 //!
 //! # Example: in-memory storage
 //!

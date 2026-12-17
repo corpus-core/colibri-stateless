@@ -54,7 +54,7 @@ Add the crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-colibri-stateless = "0.1"
+colibri-stateless = "3.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -424,7 +424,7 @@ the mechanism you use to decode CCIP-Read / `OffchainLookup` errors.
 
 The crate is intentionally lean:
 
-- `default = ["op", "prover"]`.
+- `default = ["op", "prover", "prebuilt"]`.
 - `op` -- enable the OP-Stack verifier and prover in the underlying C
   core (`CHAIN_OP=ON`). On by default so verifying Base, OP Mainnet
   and other OP-Stack rollups works out of the box. Disable with
@@ -439,6 +439,10 @@ The crate is intentionally lean:
   verifies, contexts run in remote or proxy mode, and a failed remote
   proof ends the request with an error instead of a local proof. Only
   affects the CMake path, like `op`.
+- `prebuilt` -- let `build.rs` download the release archive matching
+  the crate version when neither C sources nor `COLIBRI_LIB_DIR` are
+  available (crates.io install). On by default; without it the build
+  never downloads anything itself.
 - All the heavy lifting -- rustls, tokio, reqwest -- is pulled in
   through minimal feature selections so cross-compilation and audits
   stay predictable.

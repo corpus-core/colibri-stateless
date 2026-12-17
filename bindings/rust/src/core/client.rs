@@ -452,7 +452,7 @@ impl Colibri {
     }
 
     /// Generate a proof for `method(params)` and return the raw proof
-    /// bytes. Skips verification -- use [`verify_proof`] afterwards.
+    /// bytes. Skips verification -- use [`verify_proof`](Self::verify_proof) afterwards.
     /// Needs the `prover` feature.
     #[cfg(feature = "prover")]
     pub async fn create_proof(

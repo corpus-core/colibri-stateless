@@ -107,7 +107,7 @@ impl Prover {
     }
 
     /// Copy the proof out of the context. Only meaningful after
-    /// [`execute_json_status`] reported `"status": "success"`.
+    /// [`execute_json_status`](Self::execute_json_status) reported `"status": "success"`.
     pub fn get_proof(&mut self) -> Result<Vec<u8>, ColibriError> {
         let bytes = unsafe { ffi::c4_prover_get_proof(self.ctx) };
         let vec = bytes_to_vec(bytes);

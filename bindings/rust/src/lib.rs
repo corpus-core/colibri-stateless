@@ -38,6 +38,13 @@
 //!
 //! [repo]: https://github.com/corpus-core/colibri-stateless
 
+//!
+// `Prover` exists only with the `prover` feature; without it the docs link to docs.rs.
+#![cfg_attr(feature = "prover", doc = "[`Prover`]: crate::Prover")]
+#![cfg_attr(
+    not(feature = "prover"),
+    doc = "[`Prover`]: https://docs.rs/colibri-stateless/latest/colibri_stateless/struct.Prover.html"
+)]
 #![warn(missing_docs)]
 #![allow(clippy::needless_doctest_main)]
 

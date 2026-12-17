@@ -279,7 +279,7 @@ impl Storage for FileBackedMockStorage {
 // File-based mock request handler.
 // ---------------------------------------------------------------------
 
-/// [`RequestHandler`] backed by fixture files stored next to the
+/// [`RequestHandler`](crate::RequestHandler) backed by fixture files stored next to the
 /// `test.json` file. Filenames follow the same convention as
 /// `c4_req_mockname` in `src/util/state.c` (used across bindings).
 pub struct FileBackedMockRequestHandler {
