@@ -62,7 +62,16 @@ if(NOT MSVC)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-excess-initializers")
 endif()
 
-if (EVMLIGHT OR EVMONE)
+# The EVM is only used to verify eth_call / eth_estimateGas / colibri_simulateTransaction.
+# Without ETH_CALL the EVM headers and wrapper are not built, so the defines must not be set
+# either (otherwise headers like call_ctx.h would include the missing evmone wrapper).
+if (ETH_CALL AND NOT EVMONE)
+    message(WARNING "ETH_CALL is ON, but EVMONE is OFF: eth_call, eth_estimateGas and colibri_simulateTransaction "
+                    "will be reported as 'not supported' by the verifier (EVMLIGHT has no implementation yet). "
+                    "Set -DETH_CALL=OFF to drop the eth_call verifier, or -DEVMONE=ON to verify calls.")
+endif()
+
+if (ETH_CALL AND (EVMLIGHT OR EVMONE))
     if (EVMONE) 
        set(EVMLIGHT OFF)
        add_definitions(-DEVMONE)
@@ -133,8 +142,17 @@ if(ETH_RECEIPT)
 endif()
 
 if(ETH_LOGS)
-  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/verify_logs_proof.c verifier/verify_logs_completeness.c verifier/eth_bloom.c)
+  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/verify_logs_proof.c verifier/verify_logs_completeness.c)
   add_definitions(-DETH_LOGS)
+endif()
+
+# Helpers that the prover (always built with all methods) uses as well. They must be part of
+# eth_verifier whenever the prover is built, even if the matching verifier module is disabled.
+if(ETH_LOGS OR PROVER)
+  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/eth_bloom.c)
+endif()
+if(ETH_CALL OR PROVER)
+  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/state_overrides.c)
 endif()
 
 
@@ -144,7 +162,7 @@ if(PRECOMPILES_BN128 OR ETH_ZKPROOF)
 endif()
 
 if(ETH_CALL)
-  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/verify_call.c verifier/verify_simulate.c verifier/verify_simulation_events.c verifier/state_overrides.c verifier/eth_call_account.c verifier/call_ctx.c)
+  set(VERIFIER_SOURCES ${VERIFIER_SOURCES} verifier/verify_call.c verifier/verify_simulate.c verifier/verify_simulation_events.c verifier/eth_call_account.c verifier/call_ctx.c)
   add_definitions(-DETH_CALL)
 
   add_subdirectory(precompiles)
@@ -258,8 +276,9 @@ add_server_handler(
 )
 
 # Checkpoint signer CLI (external cronjob helper)
-# Build only when CLI tools are enabled (e.g. skip for WASM builds) and CURL is available.
-if(CLI AND CURL)
+# Build only when CLI tools are enabled (e.g. skip for WASM builds), CURL is available
+# and the secp256k1 signing code is compiled in (WITNESS_SIGNER).
+if(CLI AND CURL AND WITNESS_SIGNER)
   add_executable(colibri-signer cp_signer/main.c)
   add_dependencies(colibri-signer util curl_fetch eth_verifier)
   target_link_libraries(colibri-signer PRIVATE util curl_fetch eth_verifier)

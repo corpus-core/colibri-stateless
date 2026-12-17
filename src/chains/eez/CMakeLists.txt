@@ -29,7 +29,8 @@ if(NOT MSVC)
 endif()
 
 # The Ethereum headers included by this module are configured by these definitions.
-if (EVMLIGHT OR EVMONE)
+# Same rule as in src/chains/eth: the EVM defines only apply together with ETH_CALL.
+if (ETH_CALL AND (EVMLIGHT OR EVMONE))
     if (EVMONE)
        add_definitions(-DEVMONE)
     else()

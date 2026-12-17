@@ -531,6 +531,7 @@ bool secp256k1_recover(const bytes32_t digest, bytes_t signature, uint8_t* pubke
   return true;
 }
 
+#ifdef WITNESS_SIGNER
 bool secp256k1_sign(const bytes32_t sk, const bytes32_t digest, uint8_t* signature) {
   // Sign the digest
   // signature format: r (32 bytes) || s (32 bytes) || v (1 byte recovery id)
@@ -541,3 +542,4 @@ bool secp256k1_sign(const bytes32_t sk, const bytes32_t digest, uint8_t* signatu
 
   return result == 0; // 0 indicates success
 }
+#endif // WITNESS_SIGNER

@@ -1,0 +1,81 @@
+# CMake flag matrix test.
+#
+# Builds colibri with many combinations of CMake options (see
+# scripts/test_cmake_flags.sh). Every combination must either build and pass the
+# runtime check (disabled RPC methods are rejected with a clear "not supported"
+# error) or be rejected by CMake at configure time with a readable message.
+#
+# The matrix is long-running, so it only runs on pushes to `dev` / `main` and on
+# manual dispatch, never on pull requests.
+name: CMake Flag Matrix
+
+on:
+  push:
+    branches: ["main", "dev"]
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Space-separated case names to run (empty = all, see scripts/test_cmake_flags.sh --list)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.cases.outputs.cases }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect cases
+        id: cases
+        env:
+          SELECTED: ${{ github.event.inputs.cases }}
+        run: |
+          if [ -n "$SELECTED" ]; then
+            cases=$(printf '%s\n' $SELECTED | jq -R . | jq -sc .)
+          else
+            cases=$(scripts/test_cmake_flags.sh --list-json)
+          fi
+          echo "cases=$cases" >> "$GITHUB_OUTPUT"
+          echo "Cases: $cases"
+
+  flags:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        case: ${{ fromJson(needs.list.outputs.cases) }}
+    name: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Run case
+        env:
+          BUILD_ROOT: ${{ github.workspace }}/build-flags
+          CASE: ${{ matrix.case }}
+        run: scripts/test_cmake_flags.sh "$CASE"
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmake-flags-${{ matrix.case }}
+          path: |
+            build-flags/${{ matrix.case }}/*.log
+            build-flags/summary.md
+          if-no-files-found: ignore

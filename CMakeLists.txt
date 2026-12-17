@@ -439,6 +439,27 @@ add_definitions(-DCHAIN_PROPS_PATH="${CMAKE_BINARY_DIR}/chain_props.h")
 # Add the binary directory to the include path for generated headers
 include_directories(${CMAKE_BINARY_DIR})
 
+# Validate option combinations that cannot work, so they fail here with a readable
+# message instead of a compile or link error later. scripts/test_cmake_flags.sh
+# checks these messages (it matches the "Invalid CMake option combination" prefix).
+# This runs after all bindings / EMBEDDED overrides above, so forced values count.
+function(c4_invalid_options msg)
+    message(FATAL_ERROR "Invalid CMake option combination: ${msg}")
+endfunction()
+
+if(NOT CHAIN_ETH)
+    c4_invalid_options("CHAIN_ETH=OFF is not supported. The verifier core, the CLI and all other chain modules (CHAIN_OP, CHAIN_EEZ, CHAIN_ARB) are built on the Ethereum module.")
+endif()
+if(PROVER AND NOT VERIFIER)
+    c4_invalid_options("PROVER requires VERIFIER=ON (the prover links the verifier). Set -DVERIFIER=ON or -DPROVER=OFF.")
+endif()
+if(CLI AND NOT (PROVER AND VERIFIER))
+    c4_invalid_options("CLI requires PROVER=ON and VERIFIER=ON. Set -DCLI=OFF for a verifier-only or prover-only build.")
+endif()
+if(HTTP_SERVER AND NOT (PROVER AND VERIFIER))
+    c4_invalid_options("HTTP_SERVER requires PROVER=ON and VERIFIER=ON.")
+endif()
+
 # Add core libraries first
 add_subdirectory(libs)
 add_subdirectory(src)
