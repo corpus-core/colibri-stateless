@@ -352,6 +352,11 @@ bool bytes_contains(bytes_t data, const char* needle);
 
 /**
  * duplicates a bytes_t.
+ *
+ * The copy is allocated with one extra byte, which is set to `0` and is not counted in `len`.
+ * So a copy of text data (e.g. a JSON response) is always a NUL-terminated C string, and
+ * parsers like `json_parse()` stop at the end of the buffer even if the content is invalid.
+ *
  * @param data the bytes_t to duplicate
  * @return the duplicated bytes_t
  */

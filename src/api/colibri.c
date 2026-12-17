@@ -58,6 +58,8 @@ void c4_free_prover_ctx(prover_t* ctx) {
 #endif
 
 void c4_req_set_response(void* req_ptr, bytes_t data, uint16_t node_index) {
+  // Responses come from the host and may be invalid JSON. bytes_dup() always adds a NUL
+  // terminator after `len`, so json_parse() never reads past the end of the copy.
   data_request_t* ctx      = (data_request_t*) req_ptr;
   ctx->response            = bytes_dup(bytes(data.data, data.len));
   ctx->response_node_index = node_index;
