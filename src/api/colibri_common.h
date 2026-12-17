@@ -39,8 +39,9 @@ extern "C" {
 // Built without the prover (`PROVER=OFF`): the RPC context only verifies
 // proofs fetched from a remote prover and never creates a prover context.
 // The types keep the layout of `c4_rpc_ctx_t` the same in both builds.
-typedef uint32_t               prover_flags_t; ///< same as in `prover.h`
-typedef struct c4_prover_ctx_s prover_ctx_t;   ///< opaque; always NULL without the prover
+// The flags sent to a remote prover are the prover's own (`prover_flags.h` has no dependencies).
+#include "../prover/prover_flags.h"
+typedef struct c4_prover_ctx_s prover_ctx_t; ///< opaque; always NULL without the prover
 #endif
 
 /* ── Standalone checkpoint setter (chain-global, not per-context) ── */

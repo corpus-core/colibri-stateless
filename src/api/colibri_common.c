@@ -41,15 +41,6 @@ void c4_prover_header_tags_clear(void);
 #include <string.h>
 #define MAX_PROOF_DEPTH 10 // max number of proofs requested by the verifier
 
-#ifndef PROVER
-// Prover flags this file reads for remote proof requests; same bits as
-// `prover_flag_types_t` in `prover.h`, which is not part of this build.
-enum {
-  C4_PROVER_FLAG_ZK_PROOF     = 1 << 7,
-  C4_PROVER_FLAG_LIGHT_CLIENT = 1 << 11,
-};
-#endif
-
 static bool bytes_memmem(bytes_t p, const char* needle) {
   size_t nl = strlen(needle);
   if (!p.data || p.len < nl) return false;

@@ -7,6 +7,10 @@ use colibri_stateless::{
 };
 use serial_test::serial;
 
+/// `VERIFY_FLAG_SKIP_FORK_SCHEDULE`: without it the context first asks the
+/// Beacon API for the fork schedule, which these tests do not serve.
+const SKIP_FORK_SCHEDULE: u32 = 1 << 13;
+
 fn step(ctx: &mut RpcCtx) -> Status {
     Status::parse(&ctx.execute_json_status().expect("step")).expect("status JSON")
 }
@@ -15,8 +19,15 @@ fn step(ctx: &mut RpcCtx) -> Status {
 #[serial]
 fn failed_remote_proof() {
     register_storage(MemoryStorage::new());
-    let mut ctx =
-        RpcCtx::new("eth_blockNumber", "[]", 1, 0, 0, ProverMode::Remote).expect("rpc ctx");
+    let mut ctx = RpcCtx::new(
+        "eth_blockNumber",
+        "[]",
+        1,
+        0,
+        SKIP_FORK_SCHEDULE,
+        ProverMode::Remote,
+    )
+    .expect("rpc ctx");
 
     let Status::Pending { requests } = step(&mut ctx) else {
         panic!("expected the remote proof request");
@@ -59,7 +70,8 @@ fn local_proving_modes_are_refused() {
         ProverMode::Hybrid,
         ProverMode::LightClient,
     ] {
-        let mut ctx = RpcCtx::new("eth_blockNumber", "[]", 1, 0, 0, mode).expect("rpc ctx");
+        let mut ctx =
+            RpcCtx::new("eth_blockNumber", "[]", 1, 0, SKIP_FORK_SCHEDULE, mode).expect("rpc ctx");
         match step(&mut ctx) {
             Status::Error { message } => assert!(
                 message.contains("PROVER=OFF"),
