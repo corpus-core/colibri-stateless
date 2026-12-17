@@ -56,6 +56,7 @@ const doc_files = [
     // api
     "verifier/verify.h",
     "prover/prover.h",
+    "prover/prover_flags.h", // the prover flags, documented on the prover.h page
     "util/bytes.h",
     "util/ssz.h",
     "util/crypto.h",

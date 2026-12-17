@@ -2,6 +2,12 @@ name: Rust CI
 
 on:
   workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       CARGO_REGISTRY_TOKEN:
         required: false
@@ -17,23 +23,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset: colibri-native-x86_64-unknown-linux-gnu.tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: colibri-native-aarch64-apple-darwin.tar.gz
-          # macos-13 was retired on 2025-12-04; macos-15-intel is the
-          # last GitHub-hosted x86_64 macOS image (until August 2027).
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: colibri-native-x86_64-apple-darwin.tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: colibri-native-x86_64-pc-windows-msvc.tar.gz
+        # Targets (asset = colibri-native-<target>.tar.gz):
+        #   ubuntu-latest  -> x86_64-unknown-linux-gnu
+        #   macos-latest   -> aarch64-apple-darwin
+        #   macos-15-intel -> x86_64-apple-darwin
+        #     (macos-13 was retired on 2025-12-04; macos-15-intel is the
+        #      last GitHub-hosted x86_64 macOS image (until August 2027).)
+        #   windows-latest -> x86_64-pc-windows-msvc
+        # Reduced (PR) runs skip both macOS targets; release assets are only
+        # uploaded from tags, which always build every target.
+        include: ${{ fromJSON(inputs.reduce_macos && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]' || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"macos-latest","target":"aarch64-apple-darwin","asset":"colibri-native-aarch64-apple-darwin.tar.gz"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","asset":"colibri-native-x86_64-apple-darwin.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]') }}
 
     runs-on: ${{ matrix.os }}
+
+    # build.rs keeps its CMake tree under OUT_DIR unless told otherwise;
+    # the packaging steps below collect the archives from this directory.
+    env:
+      COLIBRI_CMAKE_BUILD_DIR: ${{ github.workspace }}/build-rust/${{ matrix.target }}
 
     steps:
       - name: Checkout Repository
@@ -162,17 +168,34 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: cargo build (no default features, Ethereum-only)
+        working-directory: bindings/rust
+        shell: bash
+        # Guards the `--no-default-features` link path (CHAIN_OP=OFF,
+        # PROVER=OFF: a verifier-only C core) for consumers that only
+        # verify Ethereum L1, on every target of the matrix.
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features
+
+      - name: cargo test (no default features, verifier-only)
         if: matrix.os == 'ubuntu-latest'
         working-directory: bindings/rust
         shell: bash
-        # Guards the `--no-default-features` link path (CHAIN_OP=OFF)
-        # for consumers that only verify Ethereum L1. Build-only --
-        # cargo test is NOT run with --no-default-features because the
-        # shared fixture suite (test/data/op_*) requires the OP
-        # verifier; those fixtures are expected to return
-        # "Unsupported chain" when OP is off, which is the correct
-        # behaviour but would fail the fixture-equality check.
-        run: cargo build --release --target ${{ matrix.target }} --no-default-features
+        # The verifier-only C core: the shared fixture suite verifies the
+        # fixtures served by a remote prover end to end (those under
+        # test/data/op_* and those that need a local proof are skipped),
+        # and remote_proof_failure checks that a failed remote proof is
+        # not proven locally. The suite runs through the `Colibri` client,
+        # so `http` stays on.
+        run: cargo test --release --target ${{ matrix.target }} --no-default-features --features http -- --test-threads=1
+
+      - name: cargo test (no default features)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: bindings/rust
+        shell: bash
+        # Everything that builds without `http`, `op` and `prover`,
+        # doctests included: the crate for hosts that do their own I/O.
+        # The shared fixture suite needs the `http` client and is skipped
+        # here; the step above runs it.
+        run: cargo test --release --target ${{ matrix.target }} --no-default-features -- --test-threads=1
 
       - name: cargo test (release)
         working-directory: bindings/rust

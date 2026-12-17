@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ''
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       NPM_TOKEN:
         required: false
@@ -39,12 +44,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x64,    os: ubuntu-latest }
-          - { name: linux-arm64,  os: ubuntu-24.04-arm }
-          - { name: darwin-arm64, os: macos-latest }
-          - { name: darwin-x64,   os: macos-15-intel }
-          - { name: win32-x64,    os: windows-latest }
+        # Reduced (PR) runs skip the darwin prebuilds; the npm package is only
+        # published from tags, which always build every platform.
+        # Full list: linux-x64, linux-arm64, darwin-arm64 (macos-latest),
+        # darwin-x64 (macos-15-intel), win32-x64.
+        include: ${{ fromJSON(inputs.reduce_macos && '[{"name":"linux-x64","os":"ubuntu-latest"},{"name":"linux-arm64","os":"ubuntu-24.04-arm"},{"name":"win32-x64","os":"windows-latest"}]' || '[{"name":"linux-x64","os":"ubuntu-latest"},{"name":"linux-arm64","os":"ubuntu-24.04-arm"},{"name":"darwin-arm64","os":"macos-latest"},{"name":"darwin-x64","os":"macos-15-intel"},{"name":"win32-x64","os":"windows-latest"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Enable Git long paths (Windows)

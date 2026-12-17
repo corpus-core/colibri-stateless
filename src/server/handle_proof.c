@@ -678,6 +678,11 @@ void c4_proof_request_dispatch(client_t* client, char* method_str, char* params_
                                const char* cache_control) {
   prover_flags_t flags = C4_PROVER_FLAG_UV_SERVER_CTX | http_server.prover_flags | extra_flags;
   if (proxy_rpc || proxy_beacon) flags |= C4_PROVER_FLAG_PROXY;
+  // A client that pins an older guest program hash cannot verify the current ZK sync
+  // proof, and it only falls back to light client sync on a "no zk sync proof" error.
+  // Serving it as a plain request lets its verifier sync without ZK in every binding.
+  // Clearing the flag here also keeps it out of delegated L1 / hybrid prover requests.
+  if (!c4_prover_client_accepts_zk_sync(version)) flags &= ~((prover_flags_t) C4_PROVER_FLAG_ZK_PROOF);
 
   request_t*    req         = (request_t*) safe_calloc(1, sizeof(request_t));
   prover_ctx_t* ctx         = c4_prover_create(method_str, params_str, (chain_id_t) http_server.chain_id, flags);

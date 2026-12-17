@@ -103,21 +103,47 @@ static bool fork_schedule_chain_eligible(chain_id_t chain_id) {
 // top-level function reads like a small decision tree.
 //
 // Note on request lifecycle: once the Beacon response has been applied
-// (or degraded to `mark_unavailable`), the `data_request_t` is simply
-// left in `ctx->rpc_state.requests`. It is reaped together with the rest
+// (or degraded to `mark_unavailable`), the `data_request_t` is removed
+// from `ctx->rpc_state.requests` and freed (`rpc_drop_fork_schedule_request`).
+// Leaving it there is NOT harmless: `rpc_handle_remote_proof` and
+// `rpc_handle_unproofable` treat a non-empty `ctx->rpc_state.requests`
+// as "my own request was already sent" and take its `response` as their
+// answer, so a leftover fork-schedule entry would hand the Beacon JSON
+// body to the verifier as the proof (`Invalid offset for container` on
+// the first request with an empty or stale cache).
+// Any request still in the list when the context dies (e.g. the host
+// gave up while the fetch was pending) is reaped together with the rest
 // of the context in `c4_rpc_ctx_free` / `c4_state_free`. The host never
-// sees it again because `c4_state_get_pending_request` skips completed
-// entries (`c4_state_is_pending == false`), and `rpc_check_fork_schedule`
-// itself does not look for an in-flight entry once the cache is fresh —
-// after a successful `apply_beacon_response` or `mark_unavailable`,
-// `c4_fork_schedule_cache_is_fresh` returns true, so the function
-// short-circuits before reaching the lookup path.
+// sees a completed entry again because `c4_state_get_pending_request`
+// skips completed entries (`c4_state_is_pending == false`), and
+// `rpc_check_fork_schedule` itself does not look for an in-flight entry
+// once the cache is fresh — after a successful `apply_beacon_response`
+// or `mark_unavailable`, `c4_fork_schedule_cache_is_fresh` returns true,
+// so the function short-circuits before reaching the lookup path.
+
+// Removes the fork-schedule request from `ctx->rpc_state.requests` (if
+// present) and frees it. Matches on URL rather than list position so
+// other entries ahead of or behind it are left untouched, even though no
+// existing code path enqueues anything while the FORK_SCHEDULE phase is
+// active.
+static void rpc_drop_fork_schedule_request(c4_rpc_ctx_t* ctx) {
+  data_request_t** link = &ctx->rpc_state.requests;
+  for (data_request_t* req = *link; req; link = &req->next, req = req->next) {
+    if (!req->url || strcmp(req->url, C4_FORK_SCHEDULE_BEACON_PATH) != 0) continue;
+    *link = req->next;
+    c4_request_free(req);
+    return;
+  }
+}
 
 // Consumes a pending fork-schedule response (success or error) and
 // returns `C4_PENDING` while the host has not provided a body yet.
 // Returns `C4_SUCCESS` once the response has been applied (or
-// explicitly degraded to the built-in table + negative cache).
-static c4_status_t drain_inflight_fork_schedule(data_request_t* req,
+// explicitly degraded to the built-in table + negative cache); in that
+// case the request has been dropped from `ctx->rpc_state` and `req` is
+// no longer valid.
+static c4_status_t drain_inflight_fork_schedule(c4_rpc_ctx_t*   ctx,
+                                                data_request_t* req,
                                                 chain_id_t      consensus,
                                                 uint64_t        now_ms) {
   if (req->response.data && req->response.len) {
@@ -132,11 +158,13 @@ static c4_status_t drain_inflight_fork_schedule(data_request_t* req,
       // instead of re-firing the same broken request.
       c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
     }
+    rpc_drop_fork_schedule_request(ctx);
     return C4_SUCCESS;
   }
   if (req->error) {
     log_warn("fork_schedule_cache: beacon fetch for chain %l failed: %s", (uint64_t) consensus, req->error);
     c4_fork_schedule_cache_mark_unavailable(consensus, now_ms);
+    rpc_drop_fork_schedule_request(ctx);
     return C4_SUCCESS;
   }
   return C4_PENDING;
@@ -220,7 +248,7 @@ static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
   // to `char*` is for the (historically non-const) signature of
   // `c4_state_get_data_request_by_url`; the function only reads the URL.
   data_request_t* inflight = c4_state_get_data_request_by_url(&ctx->rpc_state, (char*) C4_FORK_SCHEDULE_BEACON_PATH);
-  if (inflight) return drain_inflight_fork_schedule(inflight, consensus, now_ms);
+  if (inflight) return drain_inflight_fork_schedule(ctx, inflight, consensus, now_ms);
 
   return enqueue_fork_schedule_request(ctx, consensus);
 }
@@ -592,6 +620,14 @@ c4_rpc_ctx_t* c4_rpc_ctx_create(const char* method, const char* params, chain_id
     ctx->phase = RPC_PHASE_DONE;
     return ctx;
   }
+#ifndef PROVER
+  // Local, hybrid and light-client mode build (part of) the proof locally.
+  if (prover_mode != C4_PROVER_MODE_REMOTE && prover_mode != C4_PROVER_MODE_PROXY) {
+    ctx->error = strdup("prover_mode needs the local prover, which this build leaves out (PROVER=OFF); use remote or proxy mode");
+    ctx->phase = RPC_PHASE_DONE;
+    return ctx;
+  }
+#endif
   ctx->method       = strdup(method);
   ctx->params       = strdup(params ? params : "[]");
   ctx->chain_id     = chain_id;
@@ -600,10 +636,12 @@ c4_rpc_ctx_t* c4_rpc_ctx_create(const char* method, const char* params, chain_id
   ctx->prover_mode  = prover_mode;
   ctx->phase        = RPC_PHASE_INIT;
   ctx->method_type  = METHOD_UNDEFINED;
+#ifdef PROVER
   if (prover_mode == C4_PROVER_MODE_HYBRID || prover_mode == C4_PROVER_MODE_LIGHT_CLIENT)
     ctx->prover_flags |= C4_PROVER_FLAG_HYBRID;
   if (prover_mode == C4_PROVER_MODE_LIGHT_CLIENT)
     ctx->prover_flags |= C4_PROVER_FLAG_LIGHT_CLIENT;
+#endif
   return ctx;
 }
 
@@ -689,6 +727,7 @@ static c4_status_t rpc_start_verifier(c4_rpc_ctx_t* ctx, bytes_t proof) {
   return rpc_handle_verifying(ctx);
 }
 
+#ifdef PROVER
 static bool        check_proving_prover_requests(c4_rpc_ctx_t* ctx);
 static c4_status_t handle_request_prover(c4_rpc_ctx_t* ctx);
 
@@ -713,6 +752,7 @@ static c4_status_t rpc_handle_proving(c4_rpc_ctx_t* ctx) {
   ctx->phase = RPC_PHASE_DONE;
   return C4_ERROR;
 }
+#endif
 
 static c4_status_t rpc_handle_remote_proof(c4_rpc_ctx_t* ctx) {
   if (!ctx->rpc_state.requests) {
@@ -741,13 +781,26 @@ static c4_status_t rpc_handle_remote_proof(c4_rpc_ctx_t* ctx) {
     return C4_PENDING;
   }
 
-  // fallback to local proving in case of an error
+  // fallback to local proving in case of an error, unless the host excluded it
+  // (`VERIFY_FLAG_NO_LOCAL_FALLBACK`) or the build has no prover
   if (ctx->rpc_state.requests->error) {
+#ifdef PROVER
+    if (ctx->verify_flags & VERIFY_FLAG_NO_LOCAL_FALLBACK) {
+      ctx->error = bprintf(NULL, "remote proof failed (no local proving): %s", ctx->rpc_state.requests->error);
+      ctx->phase = RPC_PHASE_DONE;
+      return C4_ERROR;
+    }
     c4_request_free(ctx->rpc_state.requests);
     ctx->rpc_state.requests = NULL;
     ctx->prover             = c4_prover_create(ctx->method, ctx->params, ctx->chain_id, ctx->prover_flags);
     ctx->phase              = RPC_PHASE_PROVING;
     return rpc_handle_proving(ctx);
+#else
+    // without the prover there is no local proof to fall back to
+    ctx->error = bprintf(NULL, "remote proof failed (no local proving): %s", ctx->rpc_state.requests->error);
+    ctx->phase = RPC_PHASE_DONE;
+    return C4_ERROR;
+#endif
   }
 
   if (ctx->rpc_state.requests->response.data) {
@@ -822,6 +875,7 @@ static c4_status_t rpc_handle_unproofable(c4_rpc_ctx_t* ctx) {
 /* ── Local prover for PROVER requests: emitted by the verifier (PAP), or by a main prover
       that runs locally (proof of another chain, e.g. the L1 proof of an EEZ anchor) ── */
 
+#ifdef PROVER
 static data_request_t* find_pending_prover_request(c4_state_t* state) {
   for (data_request_t* req = state->requests; req; req = req->next) {
     if (req->type == C4_DATA_TYPE_PROVER && c4_state_is_pending(req))
@@ -885,6 +939,7 @@ static void free_request_prover(c4_rpc_ctx_t* ctx) {
   safe_free(ctx->request_prover);
   ctx->request_prover = NULL;
 }
+#endif
 
 bool c4_is_remote_delegated_prover_method(const char* method) {
   if (!method) return false;
@@ -893,6 +948,7 @@ bool c4_is_remote_delegated_prover_method(const char* method) {
          strcmp(method, "eth_getBlockByHash") == 0;
 }
 
+#ifdef PROVER
 static bool is_remote_delegated_method(data_request_t* req) {
   if (req->method != C4_DATA_METHOD_POST) return req->method == C4_DATA_METHOD_GET;
   if (!req->payload.data || !req->payload.len || req->payload.len > (UINT32_MAX - 1)) return false;
@@ -928,6 +984,8 @@ static bool start_request_prover(c4_rpc_ctx_t* ctx, data_request_t* prover_req) 
   return true;
 }
 
+#endif
+
 // returns true if there is a prover request which needs to be handled
 static bool check_prover_requests(c4_rpc_ctx_t* ctx) {
   if (ctx->request_prover) return true;
@@ -935,6 +993,9 @@ static bool check_prover_requests(c4_rpc_ctx_t* ctx) {
     enrich_pending_prover_requests(ctx);
     return false;
   }
+#ifndef PROVER
+  return false; // not reached: without the prover only remote and proxy contexts are created
+#else
   data_request_t* prover_req = find_pending_prover_request(&ctx->verifier.state);
   if (!prover_req) return false;
   if ((ctx->prover_mode == C4_PROVER_MODE_HYBRID || ctx->prover_mode == C4_PROVER_MODE_LIGHT_CLIENT) && is_remote_delegated_method(prover_req)) {
@@ -942,7 +1003,10 @@ static bool check_prover_requests(c4_rpc_ctx_t* ctx) {
     return false;
   }
   return start_request_prover(ctx, prover_req);
+#endif
 }
+
+#ifdef PROVER
 
 /**
  * Checks whether the main prover waits for a proof that is built locally.
@@ -994,11 +1058,14 @@ static c4_status_t handle_request_prover(c4_rpc_ctx_t* ctx) {
       return C4_PENDING;
   }
 }
+#endif
 
 static c4_status_t rpc_handle_verifying(c4_rpc_ctx_t* ctx) {
   for (int i = 0; i < MAX_PROOF_DEPTH; i++) {
+#ifdef PROVER
     if (ctx->request_prover) // if the verifier requested proof, we need to handle it first.
       TRY_ASYNC(handle_request_prover(ctx));
+#endif
 
     c4_status_t status = c4_verify(&ctx->verifier);
     if (status == C4_SUCCESS || status == C4_ERROR) { // are we done?
@@ -1063,10 +1130,17 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
             return rpc_handle_remote_proof(ctx);
           }
           else { // local or hybrid: create the proof locally
+#ifdef PROVER
             ctx->prover               = c4_prover_create(ctx->method, ctx->params, ctx->chain_id, ctx->prover_flags);
             ctx->phase                = RPC_PHASE_PROVING;
             ctx->prover->client_state = bytes_dup(ctx->client_state);
             return rpc_handle_proving(ctx);
+#else
+            // not reached: `c4_rpc_ctx_create` refuses these modes without the prover
+            ctx->error = strdup("local proving is not available (PROVER=OFF)");
+            ctx->phase = RPC_PHASE_DONE;
+            return C4_ERROR;
+#endif
           }
 
         case METHOD_LOCAL:
@@ -1098,7 +1172,11 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
     }
 
     case RPC_PHASE_PROVING:
+#ifdef PROVER
       return rpc_handle_proving(ctx);
+#else
+      return C4_ERROR; // not reached: no context enters this phase without the prover
+#endif
 
     case RPC_PHASE_VERIFYING:
       return rpc_handle_verifying(ctx);
@@ -1118,14 +1196,18 @@ c4_status_t c4_rpc_execute(c4_rpc_ctx_t* ctx) {
 
 c4_state_t* c4_rpc_get_state(c4_rpc_ctx_t* ctx) {
   switch (ctx->phase) {
+#ifdef PROVER
     case RPC_PHASE_PROVING:
       // a local prover for a PROVER request of the main prover runs first
       if (ctx->request_prover)
         return &ctx->request_prover->ctx->state;
       return ctx->prover ? &ctx->prover->state : NULL;
+#endif
     case RPC_PHASE_VERIFYING:
+#ifdef PROVER
       if (ctx->request_prover)
         return &ctx->request_prover->ctx->state;
+#endif
       return &ctx->verifier.state;
     case RPC_PHASE_RPC:
     case RPC_PHASE_FORK_SCHEDULE:
@@ -1145,10 +1227,14 @@ void c4_rpc_ctx_free(c4_rpc_ctx_t* ctx) {
   // removed because it could starve a concurrent RPC into verifying
   // with a stale `fork_epochs` table — see the long comment above
   // `enqueue_fork_schedule_request`).
+#ifdef PROVER
   free_request_prover(ctx);
+#endif
   if (ctx->method) free(ctx->method);
   if (ctx->params) free(ctx->params);
+#ifdef PROVER
   if (ctx->prover) c4_prover_free(ctx->prover);
+#endif
   c4_verify_free_data(&ctx->verifier);
   if (ctx->proof_owned && ctx->proof.data) free(ctx->proof.data);
   if (ctx->witness_keys.data) free(ctx->witness_keys.data);
@@ -1193,8 +1279,10 @@ char* c4_rpc_build_json_status(c4_rpc_ctx_t* ctx, bool req_ptr_as_string) {
         bprintf(&buf, "\"error\": \"%S\"", ctx->error);
       else if (ctx->phase == RPC_PHASE_VERIFYING || ctx->phase == RPC_PHASE_DONE)
         bprintf(&buf, "\"error\": \"%S\"", ctx->verifier.state.error);
+#ifdef PROVER
       else if (ctx->prover && ctx->prover->state.error)
         bprintf(&buf, "\"error\": \"%S\"", ctx->prover->state.error);
+#endif
       else
         bprintf(&buf, "\"error\": \"unknown error\"");
       break;

@@ -2,6 +2,12 @@ name: Python CI
 
 on:
   workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       PYPI_TOKEN:
         required: false
@@ -19,22 +25,20 @@ jobs:
   build-wheels:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Reduced (PR) runs skip macOS. Platform/arch are derived in `env` below
+        # instead of a matrix `include`: an include entry for macos-latest would
+        # re-add a macOS job once macos-latest is no longer in `os`.
+        os: ${{ fromJSON(inputs.reduce_macos && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         python-version: ['3.12', '3.14']  # For releases: manually add more versions (e.g. 3.9–3.13)
-        include:
-          # Add architecture info for each OS
-          - os: ubuntu-latest
-            platform: linux
-            arch: x86_64
-          - os: macos-latest  
-            platform: macos
-            arch: arm64  # For releases: also add universal2 or x86_64
-          - os: windows-latest
-            platform: windows
-            arch: x86_64
       fail-fast: false # Don't cancel other builds if one fails
       
     runs-on: ${{ matrix.os }}
+    env:
+      # Architecture info for each OS: ubuntu-latest -> linux/x86_64,
+      # macos-latest -> macos/arm64 (for releases: also add universal2 or x86_64),
+      # windows-latest -> windows/x86_64.
+      WHEEL_PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || (matrix.os == 'windows-latest' && 'windows' || 'linux') }}
+      WHEEL_ARCH: ${{ matrix.os == 'macos-latest' && 'arm64' || 'x86_64' }}
     
     steps:
       - name: Checkout Repository
@@ -159,7 +163,7 @@ jobs:
         if: matrix.os != 'windows-latest'
         working-directory: bindings/python
         run: |
-          echo "🔧 Building Python extension for ${{ matrix.platform }}-${{ matrix.arch }}..."
+          echo "🔧 Building Python extension for ${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }}..."
           echo "🐍 Python version: ${{ matrix.python-version }}"
           ./build.sh
           
@@ -280,7 +284,7 @@ jobs:
         if: matrix.os != 'windows-latest'
         working-directory: bindings/python
         run: |
-          echo "📦 Building Python wheel for ${{ matrix.platform }}-${{ matrix.arch }}..."
+          echo "📦 Building Python wheel for ${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }}..."
           
           # Create wheel using built extension
           python -m build --wheel --outdir dist/
@@ -312,7 +316,7 @@ jobs:
           PYTHONIOENCODING: utf-8
         shell: cmd
         run: |
-          echo Building Python wheel for ${{ matrix.platform }}-${{ matrix.arch }}...
+          echo Building Python wheel for ${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }}...
           
           REM Create wheel using built extension
           python -m build --wheel --outdir dist/
@@ -376,7 +380,7 @@ jobs:
       - name: Upload Wheel Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: python-wheel-${{ matrix.platform }}-${{ matrix.arch }}-py${{ matrix.python-version }}
+          name: python-wheel-${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }}-py${{ matrix.python-version }}
           path: bindings/python/dist/*.whl
           if-no-files-found: warn
           
@@ -384,11 +388,11 @@ jobs:
         if: always() && matrix.os != 'windows-latest'
         working-directory: bindings/python
         run: |
-          echo "## 🐍 Python Build Results - ${{ matrix.platform }}-${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
+          echo "## 🐍 Python Build Results - ${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Platform**: ${{ matrix.os }}" >> $GITHUB_STEP_SUMMARY  
           echo "**Python Version**: ${{ matrix.python-version }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Architecture**: ${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Architecture**: ${{ env.WHEEL_ARCH }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           
           # Check for files and report status
@@ -419,11 +423,11 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: |
-          echo ## Python Build Results - ${{ matrix.platform }}-${{ matrix.arch }} >> %GITHUB_STEP_SUMMARY%
+          echo ## Python Build Results - ${{ env.WHEEL_PLATFORM }}-${{ env.WHEEL_ARCH }} >> %GITHUB_STEP_SUMMARY%
           echo. >> %GITHUB_STEP_SUMMARY%
           echo **Platform**: ${{ matrix.os }} >> %GITHUB_STEP_SUMMARY%
           echo **Python Version**: ${{ matrix.python-version }} >> %GITHUB_STEP_SUMMARY%
-          echo **Architecture**: ${{ matrix.arch }} >> %GITHUB_STEP_SUMMARY%
+          echo **Architecture**: ${{ env.WHEEL_ARCH }} >> %GITHUB_STEP_SUMMARY%
           echo. >> %GITHUB_STEP_SUMMARY%
           
           dir src\colibri\_native*.pyd >nul 2>&1

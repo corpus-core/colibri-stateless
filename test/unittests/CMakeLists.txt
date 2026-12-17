@@ -22,6 +22,12 @@
 # Finde alle C-Dateien im aktuellen Verzeichnis
 file(GLOB TEST_SOURCES test_*.c)
 
+# A verifier-only build (PROVER=OFF) has no prover to link. It builds the tests
+# listed here: those that need the host API and the verifier only.
+if(NOT PROVER)
+    set(TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/test_rpc_remote_only.c)
+endif()
+
 set(TEST_INCLUDES
   ${unity_SOURCE_DIR}/src 
   ${CMAKE_SOURCE_DIR}/src 
@@ -67,7 +73,11 @@ foreach(test_source ${TEST_SOURCES})
     if(UNIX AND NOT APPLE)
         target_link_libraries(${test_name} PRIVATE "-Wl,--start-group")
     endif()
-    target_link_libraries(${test_name} PRIVATE api verifier prover eth_verifier eth_prover)
+    if(PROVER)
+        target_link_libraries(${test_name} PRIVATE api verifier prover eth_verifier eth_prover)
+    else()
+        target_link_libraries(${test_name} PRIVATE api verifier eth_verifier)
+    endif()
     # c4_verify_create_ctx lives in api_ffi (colibri.c), not in api.
     if("${test_name}" STREQUAL "test_colibri_ffi")
         target_link_libraries(${test_name} PRIVATE api_ffi)
@@ -276,6 +286,15 @@ foreach(test_source ${TEST_SOURCES})
 
     # Füge den Test zu CTest hinzu
     add_test(NAME ${test_name} COMMAND ${test_name})
+
+    # The server tests all listen on the same port (TEST_PORT 28545 in
+    # test_server_helper.h), so two of them at once fail with "Port 28545 is
+    # already in use". The shared RESOURCE_LOCK makes `ctest -j N` run them one
+    # after another while every other test still runs in parallel.
+    file(STRINGS ${test_source} _uses_server_port REGEX "test_server_helper\\.h|PORT=28545")
+    if(_uses_server_port)
+        set_tests_properties(${test_name} PROPERTIES RESOURCE_LOCK c4_test_server_port)
+    endif()
 endforeach()
 
 if(MSVC)
