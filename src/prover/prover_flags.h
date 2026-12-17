@@ -34,6 +34,14 @@ extern "C" {
 // (`src/api`) includes it in a build without the prover (`PROVER=OFF`) too, where it still
 // sends flags to a remote prover. `prover.h` includes it.
 
+// The flags stay part of the `prover.h` page of the documentation:
+
+// : APIs
+
+// :: Internal APIs
+
+// ::: prover.h
+
 /**
  * Prover options and runtime flags stored in `prover_ctx_t.flags`.
  *
