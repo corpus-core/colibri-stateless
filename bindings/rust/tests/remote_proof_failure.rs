@@ -81,3 +81,36 @@ fn local_proving_modes_are_refused() {
         }
     }
 }
+
+/// With `VERIFY_FLAG_NO_LOCAL_FALLBACK` a failed remote proof ends the
+/// context in every build, with or without the prover.
+#[test]
+#[serial]
+fn failed_remote_proof_without_fallback() {
+    const NO_LOCAL_FALLBACK: u32 = 1 << 14;
+    register_storage(MemoryStorage::new());
+    let mut ctx = RpcCtx::new(
+        "eth_blockNumber",
+        "[]",
+        1,
+        0,
+        SKIP_FORK_SCHEDULE | NO_LOCAL_FALLBACK,
+        ProverMode::Remote,
+    )
+    .expect("rpc ctx");
+
+    let Status::Pending { requests } = step(&mut ctx) else {
+        panic!("expected the remote proof request");
+    };
+    // SAFETY: the request comes from the latest step of `ctx`, which is
+    // alive and has not been advanced since.
+    unsafe { req_set_error(requests[0].req_ptr, "prover down", 0) }.expect("set error");
+
+    match step(&mut ctx) {
+        Status::Error { message } => assert_eq!(
+            message,
+            "remote proof failed (no local proving): prover down"
+        ),
+        other => panic!("unexpected step: {other:?}"),
+    }
+}

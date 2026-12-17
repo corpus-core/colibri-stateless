@@ -189,6 +189,10 @@ typedef struct {
  * its first step, and a failed remote proof ends the context with an error instead of
  * falling back to a local proof.
  *
+ * In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` in `verify_flags` gives a
+ * remote or proxy context the same behaviour: a failed remote proof ends it with
+ * `remote proof failed (no local proving): <error>`.
+ *
  * @param method RPC method name (e.g. "eth_getBalance"). Copied internally.
  * @param params JSON array string of params. Copied internally.
  * @param chain_id target chain ID

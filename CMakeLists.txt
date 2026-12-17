@@ -249,8 +249,10 @@ endif()
 # A verifier-only build (PROVER=OFF) consists of the libraries, the host API
 # (src/api, api_ffi) and colibri-ssz. The components behind these options link
 # the prover, so they are refused here instead of failing at link time.
+# TEST is allowed: it then builds the tests that need no prover
+# (test/unittests/CMakeLists.txt).
 if(NOT PROVER AND NOT EMBEDDED)
-    foreach(_c4_needs_prover HTTP_SERVER INSTALLER TEST WASM NODE_ADDON KOTLIN SWIFT C4_PYTHON DART)
+    foreach(_c4_needs_prover HTTP_SERVER INSTALLER WASM NODE_ADDON KOTLIN SWIFT C4_PYTHON DART)
         if(${_c4_needs_prover})
             message(FATAL_ERROR "${_c4_needs_prover}=ON needs the prover, which PROVER=OFF leaves out. "
                 "Turn ${_c4_needs_prover} off for a verifier-only build, or keep PROVER=ON.")

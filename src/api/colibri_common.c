@@ -775,9 +775,15 @@ static c4_status_t rpc_handle_remote_proof(c4_rpc_ctx_t* ctx) {
     return C4_PENDING;
   }
 
-  // fallback to local proving in case of an error
+  // fallback to local proving in case of an error, unless the host excluded it
+  // (`VERIFY_FLAG_NO_LOCAL_FALLBACK`) or the build has no prover
   if (ctx->rpc_state.requests->error) {
 #ifdef PROVER
+    if (ctx->verify_flags & VERIFY_FLAG_NO_LOCAL_FALLBACK) {
+      ctx->error = bprintf(NULL, "remote proof failed (no local proving): %s", ctx->rpc_state.requests->error);
+      ctx->phase = RPC_PHASE_DONE;
+      return C4_ERROR;
+    }
     c4_request_free(ctx->rpc_state.requests);
     ctx->rpc_state.requests = NULL;
     ctx->prover             = c4_prover_create(ctx->method, ctx->params, ctx->chain_id, ctx->prover_flags);

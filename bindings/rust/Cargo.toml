@@ -40,6 +40,9 @@ op = []
 # locally, also not when the remote prover fails. Like `op`, it only
 # changes the CMake build; prebuilt and `COLIBRI_LIB_DIR` archives are
 # linked as they are.
+# Whatever the archive contains, every RPC context then gets
+# `VERIFY_FLAG_NO_LOCAL_FALLBACK`, so a failed remote proof is never proven
+# locally. With the feature, `ColibriBuilder::no_local_fallback(true)` sets it.
 prover = []
 
 [dependencies]

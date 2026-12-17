@@ -373,10 +373,15 @@ jobs:
           sudo apt-get install -y libcurl4-openssl-dev
 
       - name: Configure CMake (PROVER=OFF)
-        run: cmake -B build-verifier-only -S . -DCMAKE_BUILD_TYPE=Release -DPROVER=OFF
+        run: cmake -B build-verifier-only -S . -DCMAKE_BUILD_TYPE=Release -DPROVER=OFF -DTEST=ON
 
       - name: Build
         run: cmake --build build-verifier-only --parallel 4
+
+      # TEST=ON with PROVER=OFF builds the tests that need no prover: the RPC
+      # context never proves locally, and refuses the local proving modes.
+      - name: Test
+        run: ctest --test-dir build-verifier-only --output-on-failure
 
       - name: Check that the build is verifier-only
         shell: bash

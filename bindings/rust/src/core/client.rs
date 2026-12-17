@@ -21,7 +21,7 @@ use super::helpers::get_current_version_number;
 #[cfg(feature = "prover")]
 use super::prover::Prover;
 use super::request::{set_error as req_set_error, set_response as req_set_response};
-use super::rpc::{set_checkpoint, RpcCtx};
+use super::rpc::{set_checkpoint, RpcCtx, VERIFY_FLAG_NO_LOCAL_FALLBACK};
 use super::verifier::Verifier;
 use crate::storage::{register_storage, FileStorage, MemoryStorage, Storage};
 use crate::types::{
@@ -59,6 +59,13 @@ pub struct ColibriConfig {
     /// new fork activation epochs are picked up from the Beacon node even when
     /// the local release is not up to date.
     pub skip_fork_schedule: bool,
+    /// Never replace a failed remote proof by a local one
+    /// (`VERIFY_FLAG_NO_LOCAL_FALLBACK`, bit `1 << 14`). With it, a request
+    /// whose remote prover fails ends with an error instead of being
+    /// proven locally from the configured RPC and Beacon endpoints, which
+    /// would widen who receives the request. Without the `prover` feature
+    /// this is always the case, whatever the value here.
+    pub no_local_fallback: bool,
     pub logs_completeness: bool,
     /// Upper bound (in seconds) on the age of a `"latest"`-anchored
     /// proof accepted by the verifier. `0` disables the check.
@@ -87,6 +94,7 @@ impl ColibriConfig {
             checkpoint_witness_keys: None,
             skip_wsp_check: false,
             skip_fork_schedule: false,
+            no_local_fallback: false,
             logs_completeness: false,
             max_latest_age_seconds: 60,
             request_timeout: Duration::from_secs(30),
@@ -133,6 +141,9 @@ impl ColibriConfig {
         }
         if self.skip_fork_schedule {
             flags |= 1 << 13;
+        }
+        if self.no_local_fallback {
+            flags |= VERIFY_FLAG_NO_LOCAL_FALLBACK;
         }
         flags
     }
@@ -263,6 +274,14 @@ impl ColibriBuilder {
     /// to date.
     pub fn skip_fork_schedule(mut self, skip: bool) -> Self {
         self.config.skip_fork_schedule = skip;
+        self
+    }
+    /// Never replace a failed remote proof by a local one: the request
+    /// then ends with an error instead of being proven locally from the
+    /// configured RPC and Beacon endpoints. Always so without the `prover`
+    /// feature.
+    pub fn no_local_fallback(mut self, no_fallback: bool) -> Self {
+        self.config.no_local_fallback = no_fallback;
         self
     }
     /// Enable log-completeness proofs for `eth_getLogs`.

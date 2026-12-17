@@ -1324,7 +1324,10 @@ chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
  *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
  *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
  *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
- *                     recorded-fixture tests only).
+ *                     recorded-fixture tests only),
+ *                     `16384` = `VERIFY_FLAG_NO_LOCAL_FALLBACK` (a failed remote proof ends the context
+ *                     with an error instead of being replaced by a local proof from the configured RPC
+ *                     and Beacon endpoints; always so in a build without the prover).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *
