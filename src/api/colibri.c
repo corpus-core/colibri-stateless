@@ -40,6 +40,8 @@ typedef struct {
   bool         initialised;
 } c4_verify_ctx_t;
 
+// The prover functions exist only in builds with the prover (`PROVER=ON`).
+#ifdef PROVER
 prover_t* c4_create_prover_ctx(char* method, char* params, uint64_t chain_id, uint32_t flags) {
   return (void*) c4_prover_create(method, params, chain_id, flags);
 }
@@ -53,6 +55,7 @@ char* c4_prover_execute_json_status(prover_t* prover) {
 void c4_free_prover_ctx(prover_t* ctx) {
   c4_prover_free((prover_ctx_t*) ctx);
 }
+#endif
 
 void c4_req_set_response(void* req_ptr, bytes_t data, uint16_t node_index) {
   data_request_t* ctx      = (data_request_t*) req_ptr;
@@ -66,30 +69,47 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index) {
   ctx->response_node_index = node_index;
 }
 
+#ifdef PROVER
 bytes_t c4_prover_get_proof(prover_t* prover) {
   prover_ctx_t* ctx = (prover_ctx_t*) prover;
   return ctx->proof;
 }
+#endif
 
 void* c4_verify_create_ctx(bytes_t proof, char* method, char* args, uint64_t chain_id, char* trusted_checkpoint, uint32_t flags) {
   c4_verify_ctx_t* ctx = calloc(1, sizeof(c4_verify_ctx_t));
   if (!ctx) return NULL;
   ctx->proof = bytes_dup(proof);
   char* method_copy = method ? strdup(method) : NULL;
-  char* args_copy   = args ? strdup(args) : NULL;
-  json_t args_json  = args_copy ? json_parse(args_copy) : (json_t){0};
+  // json_parse() skips leading whitespace, so the token is not the allocation
+  // base of the strdup. c4_verify_free_ctx() frees ctx->args.start, which must
+  // therefore be its own buffer. Copying the token also drops the original
+  // allocation before c4_verify_init(), so scan-build can see it is released.
+  char*  args_buf   = args ? strdup(args) : NULL;
+  json_t args_json  = {0};
+  char*  args_owned = NULL;
+  if (args_buf) {
+    json_t parsed = json_parse(args_buf);
+    if (parsed.type != JSON_TYPE_INVALID && parsed.type != JSON_TYPE_NOT_FOUND && parsed.start && parsed.len) {
+      args_owned = safe_malloc(parsed.len + 1);
+      memcpy(args_owned, parsed.start, parsed.len);
+      args_owned[parsed.len] = 0;
+      args_json              = parsed;
+      args_json.start        = args_owned;
+    }
+    free(args_buf);
+  }
   if (c4_verify_init(&ctx->ctx, ctx->proof, method_copy, args_json, (chain_id_t) chain_id, (verify_flags_t) flags) != C4_SUCCESS) {
     if (ctx->proof.data) free(ctx->proof.data);
     free(method_copy);
-    free(args_copy);
+    free(args_owned);
+    c4_state_free(&ctx->ctx.state);
     free(ctx);
     return NULL;
   }
   c4_set_checkpoint((chain_id_t) chain_id, trusted_checkpoint);
-  /* method_copy and args_copy are transferred to ctx (ctx->ctx.method, ctx->ctx.args.start) and
-   * freed in c4_verify_free_ctx() below. scan-build reports a false-positive leak here because
-   * it does not track inter-procedural ownership; suppressed in scripts/scan-build-suppressions.txt.
-   * Valgrind confirms no leak. */
+  // method_copy and args_owned are now owned by ctx (ctx->method, ctx->args.start)
+  // and released in c4_verify_free_ctx().
   return (void*) ctx;
 }
 
@@ -113,6 +133,10 @@ void c4_verify_set_min_latest_block_ts(void* ptr, uint64_t ts) {
   if (!ptr) return;
   c4_verify_ctx_t* ctx     = (c4_verify_ctx_t*) ptr;
   ctx->ctx.min_latest_block_ts = ts;
+}
+
+char* c4_decode_proof(bytes_t proof) {
+  return c4i_decode_proof(proof);
 }
 
 int c4_get_method_support(uint64_t chain_id, char* method, char* params, uint32_t flags) {

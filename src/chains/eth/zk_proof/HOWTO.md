@@ -22,6 +22,32 @@ rebuild the guest if the file exists. A rebuild on another toolchain pin changes
 
 Pin the SP1 toolchain with `sp1up -v v6.3.0` (directory name `aqFpu2ZKYP` at the time of writing).
 
+**Since the SP1 v6.10.0 rotation, the committed ELF must come from the reproducible
+Docker build.** A local `cargo prove build` embeds absolute paths of the build host
+(`~/.cargo/registry/...`, `~/.cargo/git/...`) into the ELF, so two machines with the
+same toolchain still produce different ELFs and different `VK_PROGRAM_HASH` values.
+Nobody could then check that the pinned hash belongs to the published source. Build
+inside the SP1 image instead, where all paths are fixed:
+
+```bash
+cd src/chains/eth/zk_proof/program
+cargo prove build --docker --tag v6.10.0 --output-directory /tmp/elf-docker
+cp /tmp/elf-docker/eth-sync-program elf/eth_sync_program
+shasum -a 256 elf/eth_sync_program   # anyone repeating these steps gets the same hash
+```
+
+SP1 v6.10.0 rotation: `sha256(elf/eth_sync_program)` =
+`9aad98db921cfc94b61cbf374faf2e70b0dd694b3d26c26fb950d6b984547e6d`,
+`VK_PROGRAM_HASH` = `0x0096983dc64c339c77d58cc74b22baecee9b17935f816538c1ec02daa9adc140`.
+Baselines of that rotation (non-recursive, `zk_sync_keys_root` = `current_keys_root`):
+mainnet 1938 (`0x2db9a54d…f477`, fixture `test/data/zk_data/1938`), sepolia 1441
+(`0x309211ef…fd15`), gnosis 3868 (`0x0bb7d44c…80de`).
+
+The Docker tag must match `sp1-zkvm` / `sp1-sdk` in `Cargo.toml`. For local development
+builds the pinned toolchain is `sp1up -v v6.10.0` (rustc `1.96.0-dev`);
+`scripts/run_zk_proof.sh` selects it by that rustc version, because the toolchain
+directory name differs per install.
+
 ## 2. Rotate `VK_PROGRAM_HASH` only
 
 The C verifier binds the Groth16 proof to `VK_PROGRAM_HASH` (guest digest) plus the
@@ -40,6 +66,30 @@ by hand. Do not let it overwrite the v6 Groth16 points.
 
 Rebuild `zk_verifier` and confirm old fixtures skip rather than fail
 (`test/unittests/test_zk_proof.c`).
+
+The current guest commits a 32-byte `program_hash` at public-value offset 136
+(168 bytes total). The host supplies `program_vkey_hash` from the current ELF's
+verification key; the guest preserves that identity across every child proof.
+The C sync verifier reconstructs the appended hash from the registered outer key,
+so both the pinned program hash and this public commitment must rotate together.
+Do not reuse a compressed proof or public-value file from a guest without this
+commitment, even when its committee roots and period would otherwise match.
+
+Rebuild the host with `cargo build --release --locked -p eth-sync-script` and deploy
+the host, frozen ELF, and native verifier together. The previous host input format
+does not include `program_vkey_hash` and cannot be used with this guest.
+The host rejects a previous key that differs from the current ELF's key before
+execution or proving. `--execute` remains simulation; use compressed/Groth16 proof
+generation and verification to establish the cryptographic recursion linkage.
+
+Set `C4_ZK_SYNC_MIN_CLIENT_VERSION` in `src/chains/eth/prover/beacon.h` to the release
+that ships the new `VK_PROGRAM_HASH`, and update
+`test_version_gate_zk_sync_requires_rotated_guest` in
+`test/unittests/test_finalized_header_proof.c`. The server clears the ZK flag for every
+older client, so those clients sync with light client updates instead of receiving a
+proof they would reject. Deploy the servers and build at least one proof of the new
+guest before publishing the client release: a new client at an old server would get an
+old-guest proof and fail.
 
 ## 3. Pick the first proof period
 
@@ -83,6 +133,10 @@ Cross-check against an *old* recursive `zk_pub.bin` if one is still around:
 - Bytes `0..31` (`current_keys_root`) on a **recursive** proof are the *old chain* anchor,
   not this period's `oldKeys`. Only a non-recursive baseline has
   `current_keys_root == oldKeys` HTR.
+- For a newly generated 168-byte output, bytes `136..167` must be the SP1
+  `hash_bn254()` encoding of the selected program VK. The sync verifier rebuilds
+  these bytes from its registered key instead of accepting a separate identity.
+
 
 Write the pubkeys-only root into `chain_spec_t.zk_sync_keys_root` in
 `src/chains/eth/ssz/chain_spec.c` and pin it in
@@ -122,7 +176,7 @@ export SP1_PRIVATE_KEY_FILE=/path/to/.proverkey   # gitignored
 `--execute` / `--prove` write the same filenames the period-store prover consumes:
 
 ```
-zk_pub.bin          current = oldKeys HTR, next = newKeys HTR, period = P
+zk_pub.bin          168 bytes: current = oldKeys HTR, next = newKeys HTR, period = P, program hash
 zk_proof_g16.bin    356-byte Groth16
 zk_proof.bin        compressed (recursion input for P+1)
 zk_vk_raw.bin       compressed VK (recursion input for P+1)

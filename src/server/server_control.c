@@ -176,6 +176,12 @@ int c4_server_start(server_instance_t* instance, int port) {
   c4_init_curl(&instance->curl_timer);
 
   // Setup signal handlers for graceful shutdown
+#ifdef SIGPIPE
+  // A write to a socket the peer already closed must fail with EPIPE instead of killing the process.
+  // libcurl runs with CURLOPT_NOSIGNAL and therefore does not block SIGPIPE itself anymore (TLS writes
+  // do not use MSG_NOSIGNAL), and libuv does not block it for the client sockets either.
+  signal(SIGPIPE, SIG_IGN);
+#endif
   UV_CHECK("SIGTERM handler init", uv_signal_init(instance->loop, &instance->sigterm_handle), instance);
   instance->sigterm_handle.data = instance;
   UV_CHECK("SIGTERM start", uv_signal_start(&instance->sigterm_handle, on_signal, SIGTERM), instance);

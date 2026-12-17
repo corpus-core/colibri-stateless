@@ -730,18 +730,14 @@ static napi_value configure_chain(napi_env env, napi_callback_info info) {
   return make_owned_string(env, err);
 }
 
-// decodeProof(data: Uint8Array) -> JSON string | null
+// decodeProof(data: Uint8Array) -> JSON status string: {"result": <proof>} or {"error": "<message>"}
+// The proof comes from outside (a prover), so it is checked before the JSON encoder
+// walks it: see `c4i_decode_proof`, shared with the C API and the WASM binding.
 static napi_value decode_proof(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 1);
   bytes_t data = {0};
   if (!get_bytes_view(env, argv[0], &data)) return NULL;
-  const ssz_def_t* def = c4_get_req_type_from_req(data);
-  if (!def) {
-    napi_value result;
-    NAPI_CALL(env, napi_get_null(env, &result));
-    return result;
-  }
-  return make_owned_string(env, bprintf(NULL, "%Z", (ssz_ob_t) {.def = def, .bytes = data}));
+  return make_owned_string(env, c4i_decode_proof(data));
 }
 
 // version() -> number

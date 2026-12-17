@@ -340,6 +340,61 @@ c4_status_t cl_get_historical_summaries(prover_ctx_t* ctx, bytes_t state_root, j
   return status;
 }
 
+/**
+ * Validator callback for `SignedBeaconBlock` SSZ responses.
+ *
+ * Runs on a worker thread when attached by the HTTP server. Derives the fork
+ * from the embedded slot (same offset layout as
+ * `cl_validate_signed_beacon_block`) and executes the full `ssz_is_valid` pass
+ * against the fork-specific container type. JSON bodies (Beacon nodes that
+ * ignore the SSZ Accept header) are left untouched -- the follow-up conversion
+ * to SSZ happens on the event loop in `c4_send_beacon_ssz_with_client_type`
+ * and the subsequent `ssz_is_valid` fallback in `cl_validate_signed_beacon_block`
+ * then applies the same check with `req->validated` still `false`.
+ */
+static void cl_validate_signed_beacon_block_response(data_request_t* req) {
+  if (!req || !req->response.data) return;
+  // JSON bodies are converted to SSZ later on the event loop; the conversion
+  // itself is cheap compared to ssz_is_valid, which is what we actually want
+  // to offload.
+  if (req->response.len > 20 && req->response.data[0] == '{' && req->response.data[1] == '"') return;
+  if (req->response.len < 108) {
+    c4_data_request_reject(req, "Invalid block data: length too small for SignedBeaconBlock");
+    return;
+  }
+  // SignedBeaconBlock fixed section is the 4-byte message offset plus the
+  // 96-byte signature, so the slot (first field of `message`) cannot start
+  // before byte 100. A smaller offset would read the slot out of the signature.
+  uint32_t offset = uint32_from_le(req->response.data);
+  if (offset < 100 || offset > req->response.len - 8) {
+    c4_data_request_reject(req, "Invalid block data: slot offset out of bounds");
+    return;
+  }
+  uint64_t slot = uint64_from_le(req->response.data + offset);
+  // Chain specs are registered before the HTTP server accepts traffic. This
+  // lookup is read-only and intentionally unsynchronized.
+  const chain_spec_t* chain = c4_eth_get_chain_spec(req->chain_id);
+  if (chain == NULL) {
+    c4_data_request_reject(req, "unsupported chain id");
+    return;
+  }
+  fork_id_t        fork = c4_chain_fork_id(req->chain_id, epoch_for_slot(slot, chain));
+  const ssz_def_t* def  = eth_ssz_type_for_fork(ETH_SSZ_SIGNED_BEACON_BLOCK_CONTAINER, fork, req->chain_id);
+  if (!def) {
+    c4_data_request_reject(req, "Invalid fork id");
+    return;
+  }
+  ssz_ob_t   ob  = {.def = def, .bytes = req->response};
+  c4_state_t tmp = {0};
+  if (!ssz_is_valid(ob, true, &tmp)) {
+    c4_data_request_reject(req, tmp.error ? tmp.error : "SignedBeaconBlock SSZ validation failed");
+    c4_state_free(&tmp);
+    return;
+  }
+  c4_state_free(&tmp);
+  req->validated = true;
+}
+
 static c4_status_t cl_validate_signed_beacon_block(prover_ctx_t* ctx, ssz_ob_t* signed_block, data_request_t* req) {
   if (!signed_block || !signed_block->bytes.data) THROW_ERROR("no block data!");
   if (signed_block->bytes.len < 108) THROW_ERROR_WITH("Invalid block data len=%d !", signed_block->bytes.len);
@@ -374,7 +429,16 @@ c4_status_t cl_fetch_signed_beacon_block(prover_ctx_t* ctx, const uint8_t* root,
     bprintf(&buffer, "eth/v2/beacon/blocks/%l", slot);
 
   data_request_t* req = NULL;
-  TRY_ASYNC(c4_send_beacon_ssz(ctx, path, NULL, NULL, ttl, signed_block, &req));
+  c4_status_t     st  = c4_send_beacon_ssz(ctx, path, NULL, NULL, ttl, signed_block, &req);
+  // Attach the SSZ validator before any early return: the HTTP server may run
+  // it on a worker thread before the next prover pass. If the worker rejects
+  // the response, `c4_send_beacon_ssz` returns `C4_ERROR` and propagates the
+  // error through `THROW_ERROR` on the next call.
+  if (req && !req->validate) req->validate = cl_validate_signed_beacon_block_response;
+  if (st != C4_SUCCESS) return st;
+  // `cl_validate_signed_beacon_block` sets `signed_block->def` (cheap) and
+  // skips `ssz_is_valid` when `req->validated` is already `true` from the
+  // worker. For CLI / bindings it runs the full check as before.
   return cl_validate_signed_beacon_block(ctx, signed_block, req);
 }
 

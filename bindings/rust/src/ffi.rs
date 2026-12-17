@@ -15,6 +15,7 @@
 use std::os::raw::{c_char, c_int, c_void};
 
 /// Opaque handle for the prover context.
+#[cfg(feature = "prover")]
 pub type prover_t = c_void;
 
 /// Fat pointer wrapping a byte span. Mirrors `bytes_t` from
@@ -65,9 +66,10 @@ pub struct storage_plugin_t {
 
 extern "C" {
     // ------------------------------------------------------------------
-    // Prover API (src/api/colibri.h)
+    // Prover API (src/api/colibri.h); not in a `PROVER=OFF` build
     // ------------------------------------------------------------------
 
+    #[cfg(feature = "prover")]
     pub fn c4_create_prover_ctx(
         method: *mut c_char,
         params: *mut c_char,
@@ -75,10 +77,13 @@ extern "C" {
         flags: u32,
     ) -> *mut prover_t;
 
+    #[cfg(feature = "prover")]
     pub fn c4_prover_execute_json_status(ctx: *mut prover_t) -> *mut c_char;
 
+    #[cfg(feature = "prover")]
     pub fn c4_prover_get_proof(ctx: *mut prover_t) -> bytes_t;
 
+    #[cfg(feature = "prover")]
     pub fn c4_free_prover_ctx(ctx: *mut prover_t);
 
     // ------------------------------------------------------------------
@@ -97,6 +102,12 @@ extern "C" {
     pub fn c4_verify_execute_json_status(ctx: *mut c_void) -> *mut c_char;
 
     pub fn c4_verify_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
+
+    /// Decode a proof into JSON without verifying it. Returns a JSON status,
+    /// `{"result": <proof>}`, or `{"error": "<message>"}` when its header
+    /// names no known type or it is not a valid object of that type
+    /// (formerly NULL in both cases). The caller frees the result.
+    pub fn c4_decode_proof(proof: bytes_t) -> *mut c_char;
 
     pub fn c4_verify_free_ctx(ctx: *mut c_void);
 

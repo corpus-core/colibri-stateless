@@ -19,8 +19,9 @@ use serde_json::Value as JsonValue;
 
 use super::helpers::get_current_version_number;
 use super::pending::{PendingRequest, Step};
+#[cfg(feature = "prover")]
 use super::prover::Prover;
-use super::rpc::{set_checkpoint, RpcCtx};
+use super::rpc::{set_checkpoint, RpcCtx, VERIFY_FLAG_NO_LOCAL_FALLBACK};
 use super::verifier::Verifier;
 use crate::storage::{register_storage, FileStorage, MemoryStorage, Storage};
 use crate::types::{
@@ -50,6 +51,21 @@ pub struct ColibriConfig {
     pub prover_mode: Option<ProverMode>,
     pub checkpoint_witness_keys: Option<String>,
     pub skip_wsp_check: bool,
+    /// If true, the client skips the automatic Beacon-API
+    /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+    /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+    /// Intended for recorded-fixture tests whose mock data does not include a
+    /// fork-schedule response. Production clients should leave this off so
+    /// new fork activation epochs are picked up from the Beacon node even when
+    /// the local release is not up to date.
+    pub skip_fork_schedule: bool,
+    /// Never replace a failed remote proof by a local one
+    /// (`VERIFY_FLAG_NO_LOCAL_FALLBACK`, bit `1 << 14`). With it, a request
+    /// whose remote prover fails ends with an error instead of being
+    /// proven locally from the configured RPC and Beacon endpoints, which
+    /// would widen who receives the request. Without the `prover` feature
+    /// this is always the case, whatever the value here.
+    pub no_local_fallback: bool,
     pub logs_completeness: bool,
     /// Upper bound (in seconds) on the age of a `"latest"`-anchored
     /// proof accepted by the verifier. `0` disables the check.
@@ -77,6 +93,8 @@ impl ColibriConfig {
             prover_mode: None,
             checkpoint_witness_keys: None,
             skip_wsp_check: false,
+            skip_fork_schedule: false,
+            no_local_fallback: false,
             logs_completeness: false,
             max_latest_age_seconds: 60,
             request_timeout: Duration::from_secs(30),
@@ -117,6 +135,15 @@ impl ColibriConfig {
         }
         if self.logs_completeness {
             flags |= 1 << 9;
+        }
+        if self.zk_proof {
+            flags |= 1 << 12;
+        }
+        if self.skip_fork_schedule {
+            flags |= 1 << 13;
+        }
+        if self.no_local_fallback {
+            flags |= VERIFY_FLAG_NO_LOCAL_FALLBACK;
         }
         flags
     }
@@ -237,6 +264,24 @@ impl ColibriBuilder {
     /// hard-coded checkpoint).
     pub fn skip_wsp_check(mut self, skip: bool) -> Self {
         self.config.skip_wsp_check = skip;
+        self
+    }
+    /// Skip the automatic Beacon-API `/eth/v1/config/fork_schedule`
+    /// refresh. Intended for recorded-fixture tests whose mock data
+    /// does not include a fork-schedule response. Production clients
+    /// should leave this off so new fork activation epochs are picked
+    /// up from the Beacon node even when the local release is not up
+    /// to date.
+    pub fn skip_fork_schedule(mut self, skip: bool) -> Self {
+        self.config.skip_fork_schedule = skip;
+        self
+    }
+    /// Never replace a failed remote proof by a local one: the request
+    /// then ends with an error instead of being proven locally from the
+    /// configured RPC and Beacon endpoints. Always so without the `prover`
+    /// feature.
+    pub fn no_local_fallback(mut self, no_fallback: bool) -> Self {
+        self.config.no_local_fallback = no_fallback;
         self
     }
     /// Enable log-completeness proofs for `eth_getLogs`.
@@ -408,6 +453,8 @@ impl Colibri {
 
     /// Generate a proof for `method(params)` and return the raw proof
     /// bytes. Skips verification -- use [`verify_proof`] afterwards.
+    /// Needs the `prover` feature.
+    #[cfg(feature = "prover")]
     pub async fn create_proof(
         &self,
         method: &str,
@@ -684,6 +731,7 @@ mod tests {
         };
         let params = JsonValue::Array(Vec::new());
         assert_send(&client.rpc("eth_blockNumber", &params));
+        #[cfg(feature = "prover")]
         assert_send(&client.create_proof("eth_blockNumber", &params));
         assert_send(&client.verify_proof(&[], "eth_blockNumber", &params));
     }

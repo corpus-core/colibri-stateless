@@ -411,6 +411,42 @@ void test_dynamic_container_shorter_than_fixed_part_is_rejected(void) {
   TEST_ASSERT_TRUE(ssz_is_valid((ssz_ob_t) {.def = &TRUNCATED_CONTAINER, .bytes = bytes(only_offset, 36)}, true, NULL));
 }
 
+/**
+ * A failing dynamic field is reported under its own name.
+ *
+ * The container stores the previous dynamic field until the next offset is known.
+ * The error path must use that field. Naming the next field instead turned a
+ * failure of `proof.receipts` into `.sync_data.transactionProof`.
+ */
+static const ssz_def_t ERROR_PATH_INNER[] = {
+    SSZ_BYTES("receipts", 4),
+    SSZ_BYTES("transactionProof", 4),
+};
+static const ssz_def_t ERROR_PATH_INNER_CONTAINER = SSZ_CONTAINER("Inner", ERROR_PATH_INNER);
+static const ssz_def_t ERROR_PATH_OUTER[]         = {
+    SSZ_CONTAINER("proof", ERROR_PATH_INNER),
+    SSZ_BYTES("sync_data", 4),
+};
+static const ssz_def_t ERROR_PATH_REQUEST = SSZ_CONTAINER("Request", ERROR_PATH_OUTER);
+
+void test_dynamic_field_error_names_the_failing_field(void) {
+  uint8_t       too_long[5] = {1, 1, 1, 1, 1};
+  ssz_builder_t inner       = ssz_builder_for_def(&ERROR_PATH_INNER_CONTAINER);
+  ssz_add_bytes(&inner, "receipts", bytes(too_long, sizeof(too_long)));
+  ssz_add_bytes(&inner, "transactionProof", NULL_BYTES);
+
+  ssz_builder_t outer = ssz_builder_for_def(&ERROR_PATH_REQUEST);
+  ssz_add_builders(&outer, "proof", inner);
+  ssz_add_bytes(&outer, "sync_data", NULL_BYTES);
+  ssz_ob_t   ob    = ssz_builder_to_bytes(&outer);
+  c4_state_t state = {0};
+
+  TEST_ASSERT_FALSE(ssz_is_valid(ob, true, &state));
+  TEST_ASSERT_EQUAL_STRING(".proof.receipts: Invalid length for list", state.error);
+  c4_state_free(&state);
+  safe_free(ob.bytes.data);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_ssz);
@@ -425,5 +461,6 @@ int main(void) {
   RUN_TEST(test_witness_block_proof_rejects_after_hook);
   RUN_TEST(test_truncated_dynamic_container_is_rejected);
   RUN_TEST(test_dynamic_container_shorter_than_fixed_part_is_rejected);
+  RUN_TEST(test_dynamic_field_error_names_the_failing_field);
   return UNITY_END();
 }

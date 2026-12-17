@@ -128,4 +128,55 @@ final class ColibriTests: XCTestCase {
         }
         print("✅ Performance test completed")
     }
+
+    // MARK: - decodeProof
+
+    /// Every stored `.ssz` under `test/data` that decodes as a whole proof, with its bytes.
+    private func decodableProofs() -> [(URL, Data)] {
+        let testData = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()           // Tests
+            .deletingLastPathComponent()           // swift
+            .deletingLastPathComponent()           // bindings
+            .deletingLastPathComponent()           // repository root
+            .appendingPathComponent("test/data")
+        guard let walker = FileManager.default.enumerator(at: testData, includingPropertiesForKeys: nil) else { return [] }
+        let files = walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "ssz" }.sorted { $0.path < $1.path }
+        return files.compactMap { url in
+            guard let data = try? Data(contentsOf: url), (try? Colibri.decodeProof(data)) != nil else { return nil }
+            return (url, data) // sub-proofs and other SSZ objects are no whole proof
+        }
+    }
+
+    /// The reason `decodeProof` gives for rejecting `data`.
+    private func rejection(_ data: Data) -> String {
+        do {
+            _ = try Colibri.decodeProof(data)
+            XCTFail("expected a rejected proof")
+        } catch ColibriError.proofError(let reason) {
+            return reason
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        return ""
+    }
+
+    func testStoredProofsDecodeIntoJsonObjects() throws {
+        let proofs = decodableProofs()
+        XCTAssertFalse(proofs.isEmpty, "no stored proof decoded")
+        for (url, data) in proofs {
+            let decoded = try Colibri.decodeProof(data)
+            for field in ["data", "proof"] {
+                XCTAssertNotNil(decoded[field], "\(url.path): no \(field)")
+            }
+        }
+    }
+
+    func testInvalidBytesThrowWithReason() {
+        XCTAssertTrue(rejection(Data()).hasPrefix("Invalid proof: "))
+        XCTAssertTrue(rejection(Data(repeating: 0xff, count: 5)).hasPrefix("Unknown proof format: "))
+        for (url, data) in decodableProofs() {
+            let reason = rejection(data.prefix(data.count / 2))
+            XCTAssertTrue(reason.hasPrefix("Invalid proof: "), "\(url.path): half of it gave \(reason)")
+        }
+    }
 }

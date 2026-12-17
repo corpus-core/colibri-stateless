@@ -27,8 +27,8 @@ package com.corpuscore.colibri
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.json.JSONArray
-import org.junit.Assert.*
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.api.Assumptions
@@ -225,7 +225,7 @@ class ColibriTest {
         // No mocking needed for this one
         val colibri = Colibri()
         val support = colibri.getMethodSupport("eth_getTransactionByHash")
-        assertEquals("eth_getTransactionByHash should be PROOFABLE", MethodType.PROOFABLE, support)
+        assertEquals(MethodType.PROOFABLE, support, "eth_getTransactionByHash should be PROOFABLE")
     }
 
     // --- Dynamic Tests from Test Data ---
@@ -233,7 +233,7 @@ class ColibriTest {
     @Test
     fun `run proof tests from test data`() {
         val testDirs = getTestDataDirectories()
-        assertTrue("Should find test data directories", testDirs.isNotEmpty())
+        assertTrue(testDirs.isNotEmpty(), "Should find test data directories")
         println("Found ${testDirs.size} test directories - individual results will be reported in parameterized tests")
     }
 
@@ -293,7 +293,11 @@ class ColibriTest {
             includeCode = testConf.optBoolean("include_code", false),
             useAccesslist = testConf.optBoolean("use_accesslist", true),
             privacyMode = if (pap) PrivacyMode.BASIC else PrivacyMode.NONE,
-            maxLatestAgeSeconds = 0L
+            maxLatestAgeSeconds = 0L,
+            // Recorded fixtures do not ship a mock for the Beacon-API
+            // fork-schedule endpoint; skip the refresh so the harness only
+            // needs the request/response pairs it already stores.
+            skipForkSchedule = true
         )
 
         if (trusted_blockhash != null) {
@@ -305,7 +309,7 @@ class ColibriTest {
             result = colibri.rpc(method, params)
         } else {
             val proof = colibri.getProof(method, params)
-            assertTrue("Proof should not be empty for ${testDir.name}", proof.isNotEmpty())
+            assertTrue(proof.isNotEmpty(), "Proof should not be empty for ${testDir.name}")
             result = colibri.verifyProof(proof, method, params)
         }
 //        println("Verification result: $result")
@@ -318,7 +322,7 @@ class ColibriTest {
          // Use proper deep comparison for maps/lists if necessary
          // Basic assertEquals might work for simple types
          // Consider a dedicated deep comparison library if results are complex
-        assertEquals("Result mismatch for ${testDir.name}", expectedResult, result)
+        assertEquals(expectedResult, result, "Result mismatch for ${testDir.name}")
         println("--- Test Passed: ${testDir.name} ---")
     }
 
