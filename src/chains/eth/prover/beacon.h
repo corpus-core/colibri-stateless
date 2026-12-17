@@ -141,6 +141,33 @@ static inline bool c4_prover_uses_signature_safe(uint32_t version) {
 }
 
 /**
+ * Oldest client version that pins the `VK_PROGRAM_HASH` of the guest program this
+ * prover serves ZK sync proofs for.
+ *
+ * Bump it in the same release that rotates the guest program (see
+ * `src/chains/eth/zk_proof/HOWTO.md`). A client below it pins an older program hash
+ * and would reject the current Groth16 proof.
+ */
+#define C4_ZK_SYNC_MIN_CLIENT_VERSION c4_version_number(3, 2, 5)
+
+/**
+ * Decides whether a requesting client can verify the ZK sync proofs of this prover.
+ *
+ * A server clears `C4_PROVER_FLAG_ZK_PROOF` for clients below
+ * `C4_ZK_SYNC_MIN_CLIENT_VERSION`. Such a client is then served like a client that
+ * did not ask for a ZK proof: light client updates, a `CheckpointProof` bootstrap
+ * when the weak subjectivity period is exceeded, or no sync data at all for an empty
+ * client, which then bootstraps from its own checkpointz anchor. Version 0 (unknown)
+ * is treated as too old.
+ *
+ * @param version `prover_ctx_t.version` (the requesting client's version)
+ * @return `true` when the client may receive `ZKSyncData`
+ */
+static inline bool c4_prover_client_accepts_zk_sync(uint32_t version) {
+  return version >= C4_ZK_SYNC_MIN_CLIENT_VERSION;
+}
+
+/**
  * Returns the checkpoint branch this prover request must build.
  *
  * `"finalized"` selects `C4_BLOCK_CHECKPOINT_FINALIZED` when `version` is newer

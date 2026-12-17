@@ -195,6 +195,31 @@ static const char* check_hex(json_t val, int len, bool isuint, const char* error
   return NULL;
 }
 
+// `suint64` is `suint` with content validation: the JSON must be a
+// STRING containing a non-empty, decimal, non-negative integer that
+// fits into a uint64. Required for Beacon-API payloads where an epoch
+// is encoded as `"12345"`: the plain `suint` type only checks that it
+// is a JSON string, so `"foo"` or `"-5"` would wrongly pass and later
+// crash `json_as_uint64` or wrap through `strtoull` into a huge
+// positive value. Accepts exactly `[0-9]+` with a max length of 20
+// characters, and for 20-character tokens checks that the value does
+// not exceed `UINT64_MAX = 18446744073709551615`.
+static const char* check_suint64(json_t val, const char* error_prefix) {
+  if (val.type != JSON_TYPE_STRING) ERROR("%sExpected suint64", error_prefix);
+  if (val.len < 3) ERROR("%sExpected non-empty decimal uint64 string", error_prefix); // "" is 2 bytes
+  size_t      content_len = (size_t) val.len - 2;
+  const char* p           = val.start + 1;
+  for (size_t i = 0; i < content_len; i++)
+    if (p[i] < '0' || p[i] > '9') ERROR("%sExpected decimal digits only for suint64", error_prefix);
+  if (content_len > 20) ERROR("%ssuint64 value too long (%d digits)", error_prefix, (uint32_t) content_len);
+  // UINT64_MAX = 18446744073709551615 (20 digits). A 20-digit token can
+  // still overflow uint64; compare lexicographically (equal length, ASCII-ordered).
+  static const char UINT64_MAX_DEC[] = "18446744073709551615";
+  if (content_len == 20 && memcmp(p, UINT64_MAX_DEC, 20) > 0)
+    ERROR("%ssuint64 value exceeds uint64 range", error_prefix);
+  return NULL;
+}
+
 static const char* check_block(json_t val, const char* error_prefix) {
   if (val.type != JSON_TYPE_STRING) ERROR("%sExpected block number", error_prefix);
   if (strncmp("\"latest\"", val.start, 8) == 0 || strncmp("\"safe\"", val.start, 6) == 0 ||
@@ -213,6 +238,9 @@ static const char* json_validate_def(json_t val, const char* def, const char* er
   if (strncmp(def, "hex32", 5) == 0) return check_hex(val, -32, false, error_prefix);
   if (strncmp(def, "bytes", 5) == 0) return check_hex(val, 0, false, error_prefix);
   if (strncmp(def, "uint", 4) == 0) return val.type == JSON_TYPE_NUMBER ? NULL : strdup("Expected uint");
+  // `suint64` MUST be checked before `suint` because `strncmp(def, "suint", 5)`
+  // would otherwise swallow the longer prefix first.
+  if (strncmp(def, "suint64", 7) == 0) return check_suint64(val, error_prefix ? error_prefix : "");
   if (strncmp(def, "suint", 5) == 0) return val.type == JSON_TYPE_STRING ? NULL : strdup("Expected suint");
   if (strncmp(def, "bool", 4) == 0) return val.type == JSON_TYPE_BOOLEAN ? NULL : strdup("Expected boolean");
   if (strncmp(def, "null", 4) == 0) return val.type == JSON_TYPE_NULL ? NULL : strdup("Expected null");
@@ -223,6 +251,9 @@ static const char* json_validate_def(json_t val, const char* def, const char* er
 
 const char* json_validate(json_t val, const char* def, const char* error_prefix) {
   // parse the definition
+  // NULL is a caller error. json_validate_cached() explicitly allows a null def
+  // (it hashes only when def is non-null) and then forwards it here.
+  if (!def) ERROR("%sinvalid json def", error_prefix ? error_prefix : "");
 
   const char* current = def;
   int         level   = 0;
@@ -267,10 +298,20 @@ const char* json_validate(json_t val, const char* def, const char* error_prefix)
 }
 
 // Lightweight cache for json validation results (non-security critical).
-// We use a small ring buffer of the last N hashes, computed over (def || 0x00 || val.bytes).
-#define JSON_VALIDATE_CACHE_COUNT 10
+// Direct-mapped table of hashes computed over (def || 0x00 || val.bytes): the slot is taken from the
+// hash itself, so a lookup is a single compare and a colliding entry simply replaces the older one.
+// Large payloads like block receipts are requested per block, so the table must cover far more than
+// a handful of blocks, otherwise every request for a slightly older block validates again (8kB RAM).
+//
+// Thread safety: concurrent slot updates are tolerated. Two writers on the same
+// slot lose one entry or validate the same payload twice, same as a normal
+// direct-mapped collision. The hash is FNV-1a-64, not collision-resistant; a
+// crafted second preimage could skip validation, but that is a ~2^64 search and
+// this cache must not be treated as a security boundary. Aligned uint64 stores
+// do not tear on the 64-bit HTTP server. A 32-bit target can tear a store; do
+// not rely on this cache there. No mutex and no atomics, by design.
+#define JSON_VALIDATE_CACHE_COUNT 1024 // must be a power of 2
 static uint64_t json_validate_cache[JSON_VALIDATE_CACHE_COUNT] = {0};
-static uint32_t json_validate_cache_idx                        = 0;
 
 static inline uint64_t fnv1a64_update(uint64_t h, const uint8_t* d, size_t n) {
   for (size_t i = 0; i < n; i++) {
@@ -288,14 +329,11 @@ const char* json_validate_cached(json_t val, const char* def, const char* error_
   h           = fnv1a64_update(h, &sep, 1);
   if (val.start && val.len) h = fnv1a64_update(h, (const uint8_t*) val.start, val.len);
 
-  for (uint32_t i = 0; i < JSON_VALIDATE_CACHE_COUNT; i++) {
-    if (json_validate_cache[i] == h) return NULL; // cache hit → already validated
-  }
+  if (h == 0) h = 1; // 0 marks an empty slot
+  uint64_t* slot = json_validate_cache + (h & (JSON_VALIDATE_CACHE_COUNT - 1));
+  if (*slot == h) return NULL; // cache hit → already validated
 
   const char* err = json_validate(val, def, error_prefix);
-  if (!err) {
-    json_validate_cache[json_validate_cache_idx] = h;
-    json_validate_cache_idx                      = (json_validate_cache_idx + 1) % JSON_VALIDATE_CACHE_COUNT;
-  }
+  if (!err) *slot = h;
   return err;
 }

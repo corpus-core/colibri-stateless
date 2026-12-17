@@ -182,8 +182,11 @@ function createRuntime(c4w: C4W): C4Runtime {
             const ptr = copy_to_c(proof, c4w, free_buffers);
             const resultPtr = c4w._c4w_decode_proof(ptr, proof.length);
             free_buffers.forEach(p => c4w._free(p));
-            if (!resultPtr) throw new Error('Unknown proof format');
-            return as_json(resultPtr, c4w, true);
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            const status = as_json(resultPtr, c4w, true);
+            if (!status) throw new Error('Invalid proof: no decoder answer');
+            if (status.error) throw new Error(status.error);
+            return status.result;
         },
 
         registerStorage(storage: Storage) {

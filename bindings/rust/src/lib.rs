@@ -29,7 +29,11 @@
 //! Lower-level building blocks are also exposed:
 //!
 //! - [`Prover`] / [`Verifier`] / [`RpcCtx`] wrap the corresponding C
-//!   contexts and let you drive the state machine yourself.
+//!   contexts and let you drive the state machine yourself: `execute()`
+//!   returns a [`Step`] whose [`PendingRequest`]s are answered without
+//!   `unsafe`. [`Prover`] needs the `prover` feature (on by default);
+//!   without it the C core is built verifier-only and proofs come from a
+//!   remote prover.
 //! - [`get_method_support`] classifies an RPC method (proofable, local,
 //!   ...).
 //! - [`Storage`] plus [`FileStorage`] / [`MemoryStorage`] persist the
@@ -40,6 +44,16 @@
 //!
 //! [repo]: https://github.com/corpus-core/colibri-stateless
 
+//!
+// `Prover` exists only with the `prover` feature; without it the docs link to docs.rs.
+#![cfg_attr(feature = "prover", doc = "[`Prover`]: crate::Prover")]
+#![cfg_attr(
+    not(feature = "prover"),
+    doc = "[`Prover`]: https://docs.rs/colibri-stateless/latest/colibri_stateless/struct.Prover.html"
+)]
+// The docs are published with every feature on (docs.rs). Without `http`
+// the links to the `Colibri` client have no target; that is not an error.
+#![cfg_attr(not(feature = "http"), allow(rustdoc::broken_intra_doc_links))]
 #![warn(missing_docs)]
 #![allow(clippy::needless_doctest_main)]
 
@@ -49,9 +63,12 @@ pub mod storage;
 pub mod testing;
 pub mod types;
 
+#[cfg(feature = "prover")]
+pub use core::Prover;
 pub use core::{
-    get_current_version_number, get_method_support, get_method_type, req_set_error,
-    req_set_response, reset_caches, set_checkpoint, Prover, RpcCtx, Verifier,
+    decode_proof, get_current_version_number, get_method_support, get_method_type, req_set_error,
+    req_set_response, reset_caches, set_checkpoint, PendingRequest, RpcCtx, Step, Verifier,
+    VERIFY_FLAG_NO_LOCAL_FALLBACK,
 };
 #[cfg(feature = "http")]
 pub use core::{Colibri, ColibriBuilder, ColibriConfig, RequestHandler};

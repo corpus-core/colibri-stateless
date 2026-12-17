@@ -188,7 +188,10 @@ export async function setup_fixture(Colibri, name) {
     // blocks are inevitably stale, so disable the freshness check here
     // (otherwise `eth_call`/simulate proofs fail with "proof for latest
     // too old"). The check itself is covered by test_verify_call_freshness.
-    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0 }
+    // Recorded fixtures also lack a mock for the Beacon-API fork-schedule
+    // endpoint; skip the refresh so the test harness only needs the
+    // request/response pairs it already stores.
+    const conf = { chainId: test_conf.chain_id, cache: create_cache(dir), max_latest_age_seconds: 0, skip_fork_schedule: true }
     if (test_conf.trusted_blockhash)
         conf.trusted_checkpoint = test_conf.trusted_blockhash
     if (test_conf.include_code)
@@ -227,6 +230,13 @@ export async function run_rpc_suite(t, Colibri, decode_proof) {
             await assert.rejects(() => decode_proof(new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff])), /Unknown proof format/);
         });
 
+    if (decode_proof)
+        await t.test('decode_proof rejects bytes that are no valid proof', async () => {
+            // short input selects the Ethereum request container; it must be checked, not walked
+            await assert.rejects(() => decode_proof(new Uint8Array([])), /Invalid proof: /);
+            await assert.rejects(() => decode_proof(new Uint8Array([0, 0, 1, 0, 0xff, 0xff, 0xff, 0xff])), /Invalid proof: /);
+        });
+
     const tests = fs.readdirSync(testdir).filter(f => fs.existsSync(`${testdir}/${f}/test.json`));
     for (const test of tests) {
         await t.test(`run ${test}`, async () => {
@@ -254,6 +264,7 @@ export async function run_rpc_suite(t, Colibri, decode_proof) {
             if (decode_proof) {
                 const decoded = await decode_proof(proof);
                 assert.ok(decoded && typeof decoded === 'object', 'decoded proof should be an object');
+                await assert.rejects(() => decode_proof(proof.subarray(0, proof.length >> 1)), /Invalid proof: /, 'half a proof should not decode');
             }
 
             // benchmark verifyProof

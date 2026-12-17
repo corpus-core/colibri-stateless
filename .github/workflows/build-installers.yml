@@ -8,6 +8,12 @@ on:
         required: true
         default: '1.0.0'
   workflow_call:  # Called by main-ci.yml workflow
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       PAT_TOKEN:
         required: false
@@ -113,6 +119,7 @@ jobs:
     name: Build macOS Package
     runs-on: macos-latest
     needs: determine-version
+    if: ${{ !inputs.reduce_macos }}
     
     steps:
     - name: Checkout code

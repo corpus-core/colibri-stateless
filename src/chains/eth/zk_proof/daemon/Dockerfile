@@ -25,7 +25,10 @@ ENV PATH="/root/.sp1/bin:${PATH}"
 # Note: run_zk_proof.sh logic will try to use "PkFc33VNGO" or fallback to latest.
 # Ideally, we should install the specific pinned version if sp1up supports it, or rely on the script to install it.
 # But running sp1up installs the latest, which is a good baseline.
-RUN sp1up
+# Update: the pin is now SP1 v6.10.0 (rustc 1.96.0-dev). run_zk_proof.sh selects the toolchain
+# by that rustc version, not by directory name. The committed guest ELF itself comes from
+# `cargo prove build --docker --tag v6.10.0`, so its VK does not depend on this toolchain.
+RUN sp1up -v v6.10.0
 
 # Set working directory
 WORKDIR /app

@@ -615,7 +615,11 @@ async def run_test_case(test_case):
         privacy_mode=PrivacyMode.BASIC if pap else PrivacyMode.NONE,
         storage=mock_storage,
         request_handler=mock_request_handler,
-        max_latest_age_seconds=0
+        max_latest_age_seconds=0,
+        # Recorded fixtures do not ship a mock for the Beacon-API
+        # fork-schedule endpoint; skip the refresh so the harness only needs
+        # the request/response pairs it already stores.
+        skip_fork_schedule=True,
     )
     
     try:

@@ -135,7 +135,6 @@ dependencies {
     implementation("io.ktor:ktor-client-serialization:2.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.0")
     implementation("org.json:json:20210307")
-    testImplementation("junit:junit:4.13.2")
     testImplementation("org.junit.jupiter:junit-jupiter-api:5.9.2")
     testImplementation("org.junit.jupiter:junit-jupiter-engine:5.9.2")
     testImplementation("org.junit.jupiter:junit-jupiter-params:5.9.2") // For @ParameterizedTest
@@ -296,7 +295,9 @@ tasks.withType<Test> {
    // Make tests depend on the host native library build
    dependsOn(buildNativeTestLib)
 
-   // Use JUnit 5 platform for parameterized tests alongside JUnit 4
+   // All tests use JUnit 5 (Jupiter). There is no vintage engine, so JUnit 4
+   // (org.junit.Test) tests would be silently skipped; JUnit 4 is therefore not
+   // a test dependency.
    useJUnitPlatform()
 
    // Increase max heap size for the test JVM

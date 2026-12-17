@@ -614,6 +614,10 @@ cat >> "$GENERATED_TESTS_FILE" << 'EOF'
         colibri.provers = remoteProver ? ["http://mock-prover"] : []
         // Recorded fixtures are older than the default 60s freshness window.
         colibri.maxLatestAgeSeconds = 0
+        // Recorded fixtures do not ship a mock for the Beacon-API
+        // fork-schedule endpoint; skip the refresh so the harness only needs
+        // the request/response pairs it already stores.
+        colibri.skipForkSchedule = true
         
         // 🗄️ Register mock storage for this test (reads state/sync files from test directory)
         let mockStorage = MockFileStorage(testDirectory: testDirectory)
