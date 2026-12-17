@@ -24,7 +24,7 @@ an ultra-light prover / verifier for Ethereum and OP-Stack chains.
 
 ```toml
 [dependencies]
-colibri-stateless = "0.1"
+colibri-stateless = "3.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -119,10 +119,11 @@ static archive. Where that archive comes from depends on your build:
 - `op` (default) -- enables the OP-Stack verifier and prover
   (`CHAIN_OP=ON`) in the CMake build. Required to verify Base,
   OP Mainnet and other OP-Stack rollups. Disable with
-  `--no-default-features` for Ethereum-only consumers:
+  `--no-default-features` for Ethereum-only consumers; that turns every
+  default feature off, so name the ones to keep:
 
   ```toml
-  colibri-stateless = { version = "0.1", default-features = false }
+  colibri-stateless = { version = "3.2", default-features = false, features = ["prover", "prebuilt"] }
   ```
 
   The flag only affects the CMake path (monorepo checkout). The
@@ -134,6 +135,20 @@ static archive. Where that archive comes from depends on your build:
   When the feature is disabled, the generated dispatcher reports
   `Unsupported chain` for any OP-Stack chain ID (10 / 8453 / 480 /
   …); Ethereum-family chain IDs (1, 11155111, 100, …) are unaffected.
+
+- `prover` (default) -- the prover: `Prover`, `Colibri::create_proof`
+  and, in the CMake build, the prover libraries. Without it the C core
+  is built with `PROVER=OFF`: no prover code is compiled, contexts run
+  in remote or proxy mode only (local and hybrid mode end with an
+  error), and a failed remote proof ends the request with an error
+  instead of a local proof:
+
+  ```toml
+  colibri-stateless = { version = "3.2", default-features = false, features = ["op"] }
+  ```
+
+  Like `op`, it only affects the CMake path; prebuilt and
+  `COLIBRI_LIB_DIR` archives are linked as they are.
 
 - `prebuilt` (default) -- lets `build.rs` download the release
   archive matching the crate version when neither C sources nor

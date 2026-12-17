@@ -3,8 +3,8 @@ members = ["program", "script", "common", "export_vk"]
 resolver = "2"
 
 [workspace.dependencies]
-sp1-zkvm = { version = "6.3.0" }
-sp1-sdk = { version = "6.3.0", features = ["network"] }
+sp1-zkvm = { version = "6.10.0" }
+sp1-sdk = { version = "6.10.0", features = ["network"] }
 # `bits` (ff/bits / PrimeFieldBits) is disabled: it is unused by our code and its
 # bitvec-based code path does not compile under the SP1 v6 patch. The zkVM precompile
 # replaces scalar arithmetic, so `bits` is not needed. `program` adds `experimental`

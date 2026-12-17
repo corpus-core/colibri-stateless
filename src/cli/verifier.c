@@ -213,7 +213,7 @@ int main(int argc, char* argv[]) {
     fprintf(stderr, "  -t <test_dir>  test directory\n");
 #endif
 #ifdef ETH_ZKPROOF
-    fprintf(stderr, "  -z use zk_proof\n");
+    fprintf(stderr, "  -z use zk_proof (sets C4_PROVER_FLAG_ZK_PROOF and VERIFY_FLAG_ACCEPT_ZK_PROOF)\n");
 #endif
     fprintf(stderr, "  -i <proof_file> proof file to read\n");
     fprintf(stderr, "  -s <cache_dir> cache directory\n");
@@ -507,7 +507,10 @@ int main(int argc, char* argv[]) {
   }
 
   prover_flags_t prover_flags = 0; // eth_createAccessList is the prover default
-  if (use_zk_proof) prover_flags |= C4_PROVER_FLAG_ZK_PROOF;
+  if (use_zk_proof) {
+    prover_flags |= C4_PROVER_FLAG_ZK_PROOF;
+    verify_flags |= VERIFY_FLAG_ACCEPT_ZK_PROOF;
+  }
   if (logs_completeness) {
     prover_flags |= C4_PROVER_FLAG_LOGS_COMPLETENESS;
     verify_flags |= VERIFY_FLAG_LOGS_COMPLETENESS;

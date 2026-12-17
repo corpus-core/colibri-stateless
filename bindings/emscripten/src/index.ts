@@ -52,6 +52,10 @@ export { getRuntime, type C4Runtime, type RuntimeStatus } from './runtime.js';
 
 /**
  * Decodes a serialized proof into its JSON representation using the active runtime.
+ * The proof is checked as an SSZ object of the type its header names before it is
+ * decoded. A rejected proof throws an `Error` whose message says why: `Unknown proof
+ * format: ...` for an unknown proof type, `Invalid proof: ...` for bytes that are not a
+ * valid object of that type.
  * @param proof The proof bytes
  * @return The decoded proof as JSON
  */
@@ -161,6 +165,7 @@ export default class C4Client {
     if (this.config.skip_wsp_check) this.verify_flags |= (1 << 7);
     if (this.config.logs_completeness) { this.flags |= (1 << 12); this.verify_flags |= (1 << 9); }
     if (this.config.persist_header_cache) this.verify_flags |= (1 << 10);
+    if (this.config.skip_fork_schedule) this.verify_flags |= (1 << 13);
 
     if (!this.config.warningHandler)
       this.config.warningHandler = async (req: RequestArguments, message: string) => console.warn(message)
@@ -182,6 +187,14 @@ export default class C4Client {
         pollingInterval: this.config.pollingInterval || chain_conf(this.config, this.config.chainId)?.pollingInterval || 12000
       }
     )
+  }
+
+  /**
+   * Verify flags for the current call. `VERIFY_FLAG_ACCEPT_ZK_PROOF` (bit `1 << 12`)
+   * follows `config.zk_proof` so a later retry that turns ZK off also stops accepting it.
+   */
+  private effective_verify_flags(): number {
+    return this.config.zk_proof ? (this.verify_flags | (1 << 12)) : this.verify_flags;
   }
 
   /**
@@ -237,7 +250,7 @@ export default class C4Client {
     await this.ensure_chain_configured();
     const runtime = await getRuntime();
     const paramsStr = args ? JSON.stringify(args) : null;
-    return runtime.getMethodType(BigInt(this.config.chainId), method, paramsStr, this.verify_flags) as C4MethodType;
+    return runtime.getMethodType(BigInt(this.config.chainId), method, paramsStr, this.effective_verify_flags()) as C4MethodType;
   }
 
   /**
@@ -293,7 +306,7 @@ export default class C4Client {
         BigInt(this.config.chainId),
         this.config.trusted_checkpoint || null,
         this.config.checkpoint_witness_keys || null,
-        this.verify_flags,
+        this.effective_verify_flags(),
         this.get_min_latest_block_ts());
 
       while (true) {
@@ -360,7 +373,7 @@ export default class C4Client {
         JSON.stringify(args || []),
         BigInt(this.config.chainId),
         prover_flags,
-        this.verify_flags,
+        this.effective_verify_flags(),
         native_mode
       );
 

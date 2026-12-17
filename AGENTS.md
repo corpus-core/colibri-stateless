@@ -279,6 +279,8 @@ ctest --test-dir build/default  # Run tests
 | `SHAREDLIB` | OFF | Build shared library |
 | `COVERAGE` | OFF | Enable coverage tracking |
 
+`PROVER=OFF` gives a verifier-only build: the libraries, the host API (`src/api`, `api_ffi`; remote and proxy mode only, no local proving) and `colibri-ssz`. `colibri-prover` and `colibri-verifier` are not built, and `HTTP_SERVER`, `INSTALLER` and the language-binding options (`WASM`, `NODE_ADDON`, `KOTLIN`, `SWIFT`, `C4_PYTHON`, `DART`) are refused at configure time, since they link the prover. `TEST` builds only the tests that need no prover (listed in `test/unittests/CMakeLists.txt`). In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` gives a remote or proxy RPC context the same "no local proving after a failed remote proof" behaviour.
+
 <!-- AUTO:CMAKE_OPTIONS:START -->
 
 ### All CMake Options (auto-generated)
@@ -423,7 +425,7 @@ ctest --test-dir build/default  # Run tests
 - **Pattern**: `setUp()`, `tearDown()`, `test_*()` functions, `UNITY_BEGIN()`/`UNITY_END()` in `main()`.
 - **Test data**: `test/data/<testname>/` directories with `test.json` and state files.
 - **Create new tests**: `./scripts/create_test.sh <testname> <rpc_method> <args...>` generates test data.
-- **Run**: `ctest --test-dir build/default` or `./build/default/test/unittests/test_<name>`.
+- **Run**: `ctest --test-dir build/default` or `./build/default/test/unittests/test_<name>`. `ctest -j N` is safe: the server tests share one port and a CTest `RESOURCE_LOCK`, so they never run at the same time.
 
 ## Documentation Generation
 

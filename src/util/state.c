@@ -116,6 +116,30 @@ void c4_request_free(data_request_t* req) {
   safe_free(req);
 }
 
+void c4_data_request_reject(data_request_t* req, const char* error) {
+  if (!req) return;
+  // Drop the (invalid) response first so a validator failure cannot leak the
+  // raw bytes further up the pipeline. `response.data == NULL` makes
+  // `c4_state_is_pending` report `false` as long as `error` is set too, so the
+  // request stays in the "failed" terminal state instead of flipping back to
+  // pending.
+  if (req->response.data) {
+    safe_free(req->response.data);
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
+  }
+  if (req->error) safe_free(req->error);
+  // `safe_malloc` aborts on OOM. A failing `strdup` would leave `error == NULL`
+  // after the response was already freed, and `c4_state_is_pending` would treat
+  // the rejected request as pending again.
+  if (!error) error = "Response validation failed";
+  size_t n   = strlen(error) + 1;
+  char*  dup = safe_malloc(n);
+  memcpy(dup, error, n);
+  req->error     = dup;
+  req->validated = false;
+}
+
 void c4_state_free(c4_state_t* state) {
   data_request_t* data_request = state->requests;
   while (data_request) {
@@ -166,7 +190,8 @@ bool c4_state_retry_after(data_request_t* req, uint32_t delay_ms, uint16_t max_r
   if (!req || req->retry_count >= max_retries) return false;
   if (req->response.data) {
     safe_free(req->response.data);
-    req->response = NULL_BYTES;
+    req->response   = NULL_BYTES;
+    req->result_len = 0; // the cached result position belongs to the freed response
   }
   if (req->error) {
     safe_free(req->error);
@@ -199,7 +224,7 @@ void c4_chain_request_id(bytes32_t out, chain_id_t chain_id, bytes_t material) {
 }
 
 void c4_state_add_request(c4_state_t* state, data_request_t* data_request) {
-  log_debug("adding request type %d : %s %r", data_request->type, data_request->url ? "url" : "rpc", data_request->url ? bytes(data_request->url, strlen(data_request->url)) : data_request->payload);
+  log_debug_full("adding request type %d : %s %r", data_request->type, data_request->url ? "url" : "rpc", data_request->url ? bytes(data_request->url, strlen(data_request->url)) : data_request->payload);
   if (bytes_all_zero(bytes(data_request->id, C4_BYTES32_SIZE))) {
     if (data_request->chain_id) {
       bytes_t material = data_request->payload.len ? data_request->payload : bytes((uint8_t*) (data_request->url ? data_request->url : ""), data_request->url ? (uint32_t) strlen(data_request->url) : 0);

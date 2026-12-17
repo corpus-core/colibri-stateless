@@ -63,39 +63,9 @@ extern "C" {
 // c4_prover_free(ctx);
 // ```
 
-/**
- * Prover options and runtime flags stored in `prover_ctx_t.flags`.
- *
- * Combine with bitwise OR when calling `c4_prover_create`. Some flags are set
- * internally during execution (e.g. `C4_PROVER_FLAG_UV_WORKER_REQUIRED`,
- * `C4_PROVER_FLAG_INPUT_VALIDATED`); those must not be treated as public request options.
- *
- * Per-flag semantics are documented on each enumerator below.
- */
-typedef enum {
-  C4_PROVER_FLAG_INCLUDE_CODE       = 1 << 0,  // includes the code of the contracts when creating the proof for eth_call, otherwise the verifier will need to fetch and cache the code as needed
-  C4_PROVER_FLAG_UV_SERVER_CTX      = 1 << 1,  // the proofser is running in a UV-server and if the we expect cpu-intensice operations, we should return pending after setting the C4_PROVER_FLAG_UV_WORKER_REQUIRED flag.
-  C4_PROVER_FLAG_UV_WORKER_REQUIRED = 1 << 2,  // requests the proof execution to run in a worker thread instead of the main eventloop.
-  C4_PROVER_FLAG_CHAIN_STORE        = 1 << 3,  // allows the prover to use internal request with data from the chain stroe
-  C4_PROVER_FLAG_UNSTABLE_LATEST    = 1 << 4,  // usually we use latest-1, but if this is set we return the real "latest"
-  C4_PROVER_FLAG_INCLUDE_SYNC       = 1 << 5,  // if true, the sync data will be included in the proof (requires the client_state to be set)
-  C4_PROVER_FLAG_USE_DEBUG_TRACE    = 1 << 6,  // if true, eth_call uses legacy debug_traceCall (prestateTracer) instead of the default eth_createAccessList
-  C4_PROVER_FLAG_ZK_PROOF           = 1 << 7,  // if true, the the prover will try to store the zk_proof within the sync_section
-  C4_PROVER_FLAG_CALL_BLOCK_CONTEXT = 1 << 8,  // unused: eth_call now reads EVM block context from the verified RLP EL header
-  C4_PROVER_FLAG_HYBRID             = 1 << 9,  // hybrid mode: header proof from remote server, execution data from RPC provider
-  C4_PROVER_FLAG_PROXY              = 1 << 10, // server: request used client-supplied RPC/Beacon URLs (proxy mode)
-  C4_PROVER_FLAG_LIGHT_CLIENT       = 1 << 11, // light client mode: extended header cache TTL for "latest" (full block_time instead of half)
-  C4_PROVER_FLAG_LOGS_COMPLETENESS  = 1 << 12, // if true, eth_getLogs generates a completeness proof over the requested block range (proves no matching log was omitted)
-  C4_PROVER_FLAG_INPUT_VALIDATED    = 1 << 13, // internal/transient: set once the request input params have been validated (see CHECK_JSON_INPUT). Prevents re-validation on async re-entries and nested dispatch. Not a request option and never serialized.
-  C4_PROVER_FLAG_NIMBUS             = 1 << 14, // Nimbus CL compatibility: find child headers via slot scan instead of `headers?parent_root=` (status-im/nimbus-eth2#7305) and use the Nimbus historical_summaries URL.
-  C4_PROVER_FLAG_LODESTAR           = 1 << 15, // Lodestar CL compatibility: enables the unofficial `/eth/v0/beacon/proof/state/{state_id}` (CompactMultiProof) endpoint used as a self-build fallback for LightClientBootstrap and Gloas LightClientUpdate when the standard endpoints do not return data. Must be OFF for non-Lodestar beacon clients so the fallback is never attempted.
-  C4_PROVER_FLAG_ARB_BATCH_POSTER   = 1 << 16, // server precheck: prove `batch_poster` on L1 and embed it in sync_data. Not a client request option.
-} prover_flag_types_t;
-
-/**
- * Bitmask of `prover_flag_types_t` values stored in `prover_ctx_t.flags`.
- */
-typedef uint32_t prover_flags_t;
+// `prover_flag_types_t` and `prover_flags_t` live in `prover_flags.h`, so a build without the
+// prover (`PROVER=OFF`) reads the same bits for its remote proof requests.
+#include "prover_flags.h"
 
 /**
  * **CHECK_JSON_INPUT(val, def, error_prefix)** - Validate request input params once per context.
@@ -135,6 +105,7 @@ typedef struct cache_entry {
   uint64_t            timestamp;         ///< TTL: relative ms until global promotion, or absolute expiry in global cache; `0` = local-only or invalidated
   cache_free_cb       free;              ///< Frees `value` when the entry is evicted
   uint32_t            use_counter;       ///< References from local copies of a global entry
+  uint64_t            last_used;         ///< Global cache only: value of the cache access counter when the entry was added or last hit (higher = more recent); drives least-recently-used eviction
   struct cache_entry* next;              ///< Next entry in the per-context linked list
   bool                from_global_cache; ///< True if this local entry mirrors a global cache hit
 } cache_entry_t;
@@ -189,7 +160,10 @@ typedef struct {
  * @param flags bitmask of `prover_flag_types_t`
  * @return newly allocated context; release with `c4_prover_free`
  */
-prover_ctx_t* c4_prover_create(char* method, char* params, chain_id_t chain_id, prover_flags_t flags) M_RET;
+// The context is zero-filled with safe_calloc(). Do not mark this M_RET:
+// ownership_returns(malloc) tells scan-build the block is uninitialized, so
+// reads of state.error are reported as garbage. That report is not a real bug.
+prover_ctx_t* c4_prover_create(char* method, char* params, chain_id_t chain_id, prover_flags_t flags);
 
 /**
  * Releases all resources owned by `ctx`, including the context struct.
@@ -256,10 +230,25 @@ void c4_prover_cache_set(prover_ctx_t* ctx, bytes32_t key, void* value, uint32_t
 /**
  * Evicts expired or oversized entries from the global cache.
  *
+ * Expired and invalidated entries are removed first. If the remaining entries still
+ * exceed the size cap, the least recently used entries are evicted until the cache
+ * is 10% below the cap, so a full cache does not run a cleanup on every insert.
+ * Entries referenced by a running request (`use_counter > 0`) are never removed.
+ *
  * @param now current time in milliseconds (same clock as `current_ms`)
  * @param extra_size reserve this many bytes before enforcing the size cap
  */
 void c4_prover_cache_cleanup(uint64_t now, uint64_t extra_size);
+
+/**
+ * Sets the maximum total payload size of the global prover cache (default: 100 MB).
+ *
+ * A smaller value takes effect with the next insert or cleanup; nothing is evicted here.
+ * Must be called from the event-loop thread, like all global cache functions.
+ *
+ * @param max_size size cap in bytes
+ */
+void c4_prover_cache_set_max_size(uint64_t max_size);
 
 /**
  * Marks a global cache entry as invalid (immediate expiry).

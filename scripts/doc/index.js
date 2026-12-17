@@ -22,6 +22,7 @@ const doc_files = [
     "chains/eth/pap.md",
     "chains/eth/tsa.md",
     "chains/eth/benchmark.md",
+    "limits.md",
     "chains/eth/server/PERIOD_STORE.md",
 
     // adding a new chain (CMake helpers, runtime hooks, EXTRA_CHAIN)
@@ -55,13 +56,14 @@ const doc_files = [
     // api
     "verifier/verify.h",
     "prover/prover.h",
+    "prover/prover_flags.h", // the prover flags, documented on the prover.h page
     "util/bytes.h",
     "util/ssz.h",
     "util/crypto.h",
     "util/state.h",
     "api/colibri.h",
     "server/API.md",
-
+    "server/benchmarks.md",
 ]
 
 // the folders where to replace the links

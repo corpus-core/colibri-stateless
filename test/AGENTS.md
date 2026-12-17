@@ -126,6 +126,9 @@ This generates test data in `test/data/<testname>/` and verifies the proof.
 # All tests
 ctest --test-dir build/default
 
+# All tests in parallel
+ctest --test-dir build/default -j 8
+
 # Specific test
 ./build/default/test/unittests/test_core
 
@@ -137,6 +140,8 @@ cmake --build build/testing
 # With Valgrind
 ./scripts/run_valgrind.sh
 ```
+
+Parallel runs are safe: the server tests all listen on the same port (`TEST_PORT` 28545 in `test_server_helper.h`) and share the CTest `RESOURCE_LOCK` `c4_test_server_port`, so `ctest -j N` runs them one after another and everything else in parallel. A new test that includes `test_server_helper.h` gets the lock automatically (`test/unittests/CMakeLists.txt`). Starting two of these test binaries by hand at the same time still fails with "Port 28545 is already in use".
 
 ## Embedded Tests
 
