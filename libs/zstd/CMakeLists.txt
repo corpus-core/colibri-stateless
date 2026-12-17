@@ -40,13 +40,13 @@ else()
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
         # CMake 3.24+: Use DOWNLOAD_EXTRACT_TIMESTAMP
         FetchContent_Declare(zstd
-            URL "https://github.com/facebook/zstd/archive/794ea1b0afca0f020f4e57b6732332231fb23c70.tar.gz"
+            URL "https://github.com/facebook/zstd/archive/794ea1b0afca0f020f4e57b6732332231fb23c70.tar.gz" # v1.5.6
             URL_HASH SHA256=33eaa5611d330dbc037e32554521d4e4a8edf2358df7d9b74d586c510a4bcec6
             DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     else()
         # CMake < 3.24: Don't use DOWNLOAD_EXTRACT_TIMESTAMP
         FetchContent_Declare(zstd
-            URL "https://github.com/facebook/zstd/archive/794ea1b0afca0f020f4e57b6732332231fb23c70.tar.gz"
+            URL "https://github.com/facebook/zstd/archive/794ea1b0afca0f020f4e57b6732332231fb23c70.tar.gz" # v1.5.6
             URL_HASH SHA256=33eaa5611d330dbc037e32554521d4e4a8edf2358df7d9b74d586c510a4bcec6)
     endif()
 endif()

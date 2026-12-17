@@ -33,13 +33,13 @@ endif()
 # used instead with -DFETCHCONTENT_SOURCE_DIR_LIBUV=<dir>.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
   FetchContent_Declare(libuv
-      URL "https://github.com/libuv/libuv/archive/8fb9cb919489a48880680a56efecff6a7dfb4504.tar.gz"
+      URL "https://github.com/libuv/libuv/archive/8fb9cb919489a48880680a56efecff6a7dfb4504.tar.gz" # v1.50.0
       URL_HASH SHA256=9e7949925f1bc0ce0b65e32c8171923edd73c8ffca81a2fbb758841826ff22e2
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
       EXCLUDE_FROM_ALL)
 else()
   FetchContent_Declare(libuv
-      URL "https://github.com/libuv/libuv/archive/8fb9cb919489a48880680a56efecff6a7dfb4504.tar.gz"
+      URL "https://github.com/libuv/libuv/archive/8fb9cb919489a48880680a56efecff6a7dfb4504.tar.gz" # v1.50.0
       URL_HASH SHA256=9e7949925f1bc0ce0b65e32c8171923edd73c8ffca81a2fbb758841826ff22e2
       EXCLUDE_FROM_ALL)
 endif()

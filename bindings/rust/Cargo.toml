@@ -2,7 +2,7 @@
 name = "colibri-stateless"
 # Kept equal to the release tag: `build.rs` builds the C core with this
 # version (`C4_VERSION`), which it reports to remote provers.
-version = "3.2.1"
+version = "3.2.4"
 edition = "2021"
 rust-version = "1.75"
 authors = ["corpus.core <office@corpus.core>", "Colibri Contributors"]

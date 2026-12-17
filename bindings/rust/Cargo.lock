@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "colibri-stateless"
-version = "3.2.1"
+version = "3.2.4"
 dependencies = [
  "async-trait",
  "cmake",
