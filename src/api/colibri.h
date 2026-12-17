@@ -930,6 +930,10 @@ void c4_free_prover_ctx(prover_t* ctx);
  * **Memory Management**: The data is **copied** by this function. The caller retains ownership
  * of the input data and is responsible for freeing it if needed.
  *
+ * The copy is always NUL-terminated: one extra byte after `data.len` is set to `0` (not counted
+ * in the length). The host does not need to terminate the data itself, and the JSON parser
+ * cannot read past the end of the response, even if the response is invalid or truncated JSON.
+ *
  * @param req_ptr Opaque request pointer from the "req_ptr" field in the JSON status
  * @param data The response data as bytes_t (will be copied)
  * @param node_index Index of the node that provided this response (0-15, used for exclude_mask)

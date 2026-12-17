@@ -476,13 +476,16 @@ static inline void buffer_add_hex_chars(buffer_t* buffer, bytes_t data) {
 }
 
 bytes_t bytes_dup(bytes_t data) {
-  bytes_t result = {.data = safe_malloc(data.len), .len = data.len};
-  if (!result.data && data.len > 0) {
+  // One extra byte holds a NUL terminator, so text copies (e.g. JSON responses) can be read as
+  // C strings without reading past the end. It is not counted in `len`.
+  bytes_t result = {.data = safe_malloc((size_t) data.len + 1), .len = data.len};
+  if (!result.data) {
     // This case should not be reached since safe_malloc exits on failure,
     // but kept for completeness in case safe_malloc behavior changes.
     return NULL_BYTES; // Indicate failure if malloc fails
   }
-  memcpy(result.data, data.data, data.len);
+  if (data.len) memcpy(result.data, data.data, data.len);
+  result.data[data.len] = 0;
   return result;
 }
 
