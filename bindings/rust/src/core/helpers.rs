@@ -86,6 +86,7 @@ pub fn decode_proof(proof: &[u8]) -> Result<serde_json::Value, ColibriError> {
 // ---------------------------------------------------------------------
 
 /// Copy the memory referenced by `bytes` into an owned [`Vec<u8>`].
+#[cfg(feature = "prover")]
 pub(crate) fn bytes_to_vec(bytes: ffi::bytes_t) -> Vec<u8> {
     if bytes.data.is_null() || bytes.len == 0 {
         Vec::new()
