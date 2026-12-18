@@ -91,7 +91,7 @@ add_prover(
 
 
 # Determine dependencies based on available bridges
-set(OP_SERVER_DEPENDS op_prover)
+set(OP_SERVER_DEPENDS op_prover eth_server_handler)
 
 # Create server handler with correct dependencies
 add_server_handler(

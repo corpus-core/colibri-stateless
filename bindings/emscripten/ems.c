@@ -54,7 +54,17 @@ char* EMSCRIPTEN_KEEPALIVE c4w_execute_proof_ctx(prover_ctx_t* ctx) {
 
 /* ── Request handling ── */
 
+// Takes ownership of `data`, which must be allocated with `len + 1` bytes and NUL-terminated
+// at `data[len]` (as `copy_to_c` in wasm_shared.ts does). The JSON parser relies on that
+// terminator to stop at the end of invalid or truncated responses.
 void EMSCRIPTEN_KEEPALIVE c4w_req_set_response(data_request_t* ctx, void* data, size_t len, uint16_t node_index) {
+  if (!ctx) return;
+  // Same rules as c4_req_set_response(): replace (not leak) an earlier response and
+  // drop its validation state, since the new data has not been validated yet.
+  if (ctx->response.data) free(ctx->response.data);
+  ctx->validated           = false;
+  ctx->result_len          = 0;
+  ctx->result_src          = NULL;
   ctx->response            = bytes(data, len);
   ctx->response_node_index = node_index;
 }

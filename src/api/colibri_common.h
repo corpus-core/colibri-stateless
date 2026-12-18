@@ -28,9 +28,21 @@
 extern "C" {
 #endif
 
+#ifdef PROVER
 #include "prover.h"
+#endif
 #include "verify.h"
 #include <stdbool.h>
+#include <stdint.h>
+
+#ifndef PROVER
+// Built without the prover (`PROVER=OFF`): the RPC context only verifies
+// proofs fetched from a remote prover and never creates a prover context.
+// The types keep the layout of `c4_rpc_ctx_t` the same in both builds.
+// The flags sent to a remote prover are the prover's own (`prover_flags.h` has no dependencies).
+#include "../prover/prover_flags.h"
+typedef struct c4_prover_ctx_s prover_ctx_t; ///< opaque; always NULL without the prover
+#endif
 
 /* ── Standalone checkpoint setter (chain-global, not per-context) ── */
 
@@ -171,6 +183,15 @@ typedef struct {
 
 /**
  * Creates a new unified RPC context.
+ *
+ * In a build without the prover (`PROVER=OFF`) only `C4_PROVER_MODE_REMOTE` and
+ * `C4_PROVER_MODE_PROXY` are accepted: a context in another mode ends with an error on
+ * its first step, and a failed remote proof ends the context with an error instead of
+ * falling back to a local proof.
+ *
+ * In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` in `verify_flags` gives a
+ * remote or proxy context the same behaviour: a failed remote proof ends it with
+ * `remote proof failed (no local proving): <error>`.
  *
  * @param method RPC method name (e.g. "eth_getBalance"). Copied internally.
  * @param params JSON array string of params. Copied internally.

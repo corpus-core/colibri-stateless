@@ -679,8 +679,26 @@ static c4_sync_validators_t get_validators_from_cache(verify_ctx_t* ctx, uint32_
 
   if (validators.data.len == 0) validators.data.data = NULL; // just to make sure we mark it as not found, even if we are using static memory
 
+  // Storage content may be truncated or corrupted. blst_verify() reads exactly 512 keys,
+  // so only the two exact sizes are accepted: 512 compressed keys (48 bytes each) or,
+  // with BLS_DESERIALIZE, 512 deserialized affine points (96 bytes each).
+  bool deserialized = false;
+  if (validators.data.data) {
+#ifdef BLS_DESERIALIZE
+    deserialized = validators.data.len == 512 * 48 * 2;
+#endif
+    if (!deserialized && validators.data.len != 512 * 48) {
+      log_warn("sync cache corrupted. %s has %d bytes, so we re init the sync state", name, validators.data.len);
+#ifndef C4_STATIC_MEMORY
+      buffer_free(&validators);
+#endif
+      clear_sync_state(ctx->chain_id);
+      return (c4_sync_validators_t) {.current_period = period};
+    }
+  }
+
   c4_sync_validators_t result = {
-      .deserialized   = validators.data.data && validators.data.len > 512 * 48,
+      .deserialized   = deserialized,
       .current_period = period,
       .lowest_period  = lowest_period,
       .highest_period = highest_period,

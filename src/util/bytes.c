@@ -327,20 +327,23 @@ static inline int hexchar_to_int(char c) {
 }
 
 int hex_to_bytes(const char* hexstring, int len, bytes_t buffer) {
+  if (!hexstring || !buffer.data || len < -1) return -1;
   size_t hex_len = len == -1 ? strlen(hexstring) : (size_t) len;
-  if (!hexstring || !buffer.data) return -1;
 
-  // Handle odd-length hex strings by padding with leading zero
-  int dst_offset = hex_len % 2;
   // Skip optional "0x" prefix
-  int src_offset = (hexstring[0] == '0' && hexstring[1] == 'x') ? 2 : 0;
+  size_t src_offset = (hex_len >= 2 && hexstring[0] == '0' && hexstring[1] == 'x') ? 2 : 0;
+  // Handle odd-length hex strings by padding with leading zero
+  size_t dst_offset = (hex_len - src_offset) % 2;
+
+  // Validate buffer has enough space for the conversion before anything is written.
+  if ((size_t) buffer.len < (hex_len - src_offset + 1) / 2) return -1;
 
   // Handle leading nibble for odd-length strings
-  if (dst_offset) buffer.data[0] = hexchar_to_int(hexstring[src_offset++]);
-
-  // Validate buffer has enough space for the conversion
-  if ((hex_len - src_offset) % 2 || (buffer.len - dst_offset) < (hex_len - src_offset) / 2)
-    return -1;
+  if (dst_offset) {
+    int nibble = hexchar_to_int(hexstring[src_offset++]);
+    if (nibble == -1) return -1;
+    buffer.data[0] = (uint8_t) nibble;
+  }
 
   // Convert pairs of hex characters to bytes
   for (size_t i = src_offset; i < hex_len; i += 2) {
@@ -476,13 +479,16 @@ static inline void buffer_add_hex_chars(buffer_t* buffer, bytes_t data) {
 }
 
 bytes_t bytes_dup(bytes_t data) {
-  bytes_t result = {.data = safe_malloc(data.len), .len = data.len};
-  if (!result.data && data.len > 0) {
+  // One extra byte holds a NUL terminator, so text copies (e.g. JSON responses) can be read as
+  // C strings without reading past the end. It is not counted in `len`.
+  bytes_t result = {.data = safe_malloc((size_t) data.len + 1), .len = data.len};
+  if (!result.data) {
     // This case should not be reached since safe_malloc exits on failure,
     // but kept for completeness in case safe_malloc behavior changes.
     return NULL_BYTES; // Indicate failure if malloc fails
   }
-  memcpy(result.data, data.data, data.len);
+  if (data.len) memcpy(result.data, data.data, data.len);
+  result.data[data.len] = 0;
   return result;
 }
 

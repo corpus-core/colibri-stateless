@@ -930,6 +930,10 @@ void c4_free_prover_ctx(prover_t* ctx);
  * **Memory Management**: The data is **copied** by this function. The caller retains ownership
  * of the input data and is responsible for freeing it if needed.
  *
+ * The copy is always NUL-terminated: one extra byte after `data.len` is set to `0` (not counted
+ * in the length). The host does not need to terminate the data itself, and the JSON parser
+ * cannot read past the end of the response, even if the response is invalid or truncated JSON.
+ *
  * @param req_ptr Opaque request pointer from the "req_ptr" field in the JSON status
  * @param data The response data as bytes_t (will be copied)
  * @param node_index Index of the node that provided this response (0-15, used for exclude_mask)
@@ -1324,7 +1328,10 @@ chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
  *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
  *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
  *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
- *                     recorded-fixture tests only).
+ *                     recorded-fixture tests only),
+ *                     `16384` = `VERIFY_FLAG_NO_LOCAL_FALLBACK` (a failed remote proof ends the context
+ *                     with an error instead of being replaced by a local proof from the configured RPC
+ *                     and Beacon endpoints; always so in a build without the prover).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *

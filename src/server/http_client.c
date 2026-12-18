@@ -1156,7 +1156,7 @@ static bool arm_request_delay(single_request_t* request) {
     log_error("delay timer start failed");
     return false;
   }
-  log_info(GRAY("   [delay]") " %u ms %s", (unsigned) wait_ms, c4_req_info(request->req->type, request->req->url, request->req->payload));
+  log_info(GRAY("   [delay]") " %l ms %s", (uint64_t) wait_ms, c4_req_info(request->req->type, request->req->url, request->req->payload));
   return true;
 }
 

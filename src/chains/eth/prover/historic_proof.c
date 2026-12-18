@@ -266,6 +266,9 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   gindex_t  period_gidx = ssz_gindex(&SUMMARIES, 2, summary_idx, "block_summary_root"); // gindex of the single summary-object we need to proof
   gindex_t  block_gidx  = ssz_gindex(&BLOCKS, 1, block_idx);
   ssz_ob_t  blocks_ob   = {.bytes = blocks, .def = &BLOCKS};
+  // The blocks file is a response like any other: it must hold exactly 8192 roots before
+  // ssz_create_proof() hashes it as a fixed-size vector.
+  if (!ssz_is_valid(blocks_ob, true, &ctx->state)) return C4_ERROR;
   buffer_t  full_proof  = {0};
   buffer_t  list_data   = {0};
   bytes32_t root        = {0};
@@ -287,7 +290,8 @@ static c4_status_t check_historic_proof_direct(prover_ctx_t* ctx, blockroot_proo
   ssz_ob_t summary_ob             = ssz_at(summaries_ob, summary_idx);
   bytes_t  blocks_root_in_summary = ssz_get(&summary_ob, "block_summary_root").bytes;
 
-  if (memcmp(blocks_root, blocks_root_in_summary.data, 32) != 0) {
+  // The Beacon node decides how many summaries it returns; too few leave summary_ob empty.
+  if (blocks_root_in_summary.len != 32 || block_root_expected.len != 32 || memcmp(blocks_root, blocks_root_in_summary.data, 32) != 0) {
     log_info("block_root_expected: 0x%b", block_root_expected);
     log_info("blocks_root1: 0x%b", bytes(blocks_root, 32));
     log_info("blocks_root_in_summary: 0x%b", blocks_root_in_summary);
