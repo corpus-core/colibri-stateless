@@ -161,6 +161,9 @@ typedef _RpcSetProxyUrls = void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.
 typedef _SetMinLatestBlockTsNative = ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Uint64);
 typedef _SetMinLatestBlockTs = void Function(ffi.Pointer<ffi.Void>, int);
 
+typedef _SetFixedTimeNative = ffi.Void Function(ffi.Uint64);
+typedef _SetFixedTime = void Function(int);
+
 // Global storage bridge used by native callbacks.
 ColibriStorage? _storageHandler;
 late _BufferAppend _bufferAppend;
@@ -275,6 +278,11 @@ class ColibriNative {
         .lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_rpc_set_min_latest_block_ts');
     _verifySetMinLatestBlockTs = _lib
         .lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_verify_set_min_latest_block_ts');
+    _rpcSetMaxLatestAge =
+        _lib.lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_rpc_set_max_latest_age');
+    _verifySetMaxLatestAge =
+        _lib.lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_verify_set_max_latest_age');
+    _setFixedTime = _lib.lookupFunction<_SetFixedTimeNative, _SetFixedTime>('c4_set_fixed_time');
   }
 
   final ffi.DynamicLibrary _lib;
@@ -303,6 +311,9 @@ class ColibriNative {
   late final _RpcSetProxyUrls _rpcSetProxyUrls;
   late final _SetMinLatestBlockTs _rpcSetMinLatestBlockTs;
   late final _SetMinLatestBlockTs _verifySetMinLatestBlockTs;
+  late final _SetMinLatestBlockTs _rpcSetMaxLatestAge;
+  late final _SetMinLatestBlockTs _verifySetMaxLatestAge;
+  late final _SetFixedTime _setFixedTime;
 
   /// Load the native shared library from [libraryPath] or platform defaults.
   static ColibriNative load({String? libraryPath}) {
@@ -594,8 +605,9 @@ class ColibriNative {
   /// Sets the lower bound for `block.timestamp` accepted on `"latest"` proofs.
   ///
   /// Pass `0` to disable the freshness check. Bindings typically compute
-  /// `ts = now - maxLatestAgeSeconds` from the platform wallclock; the C
-  /// library never reads the wallclock itself.
+  /// `ts = now - maxLatestAgeSeconds` from the platform wallclock; this
+  /// function itself reads no clock. [rpcSetMaxLatestAge] computes `ts` from
+  /// the verifier's clock instead.
   void rpcSetMinLatestBlockTs(ffi.Pointer<ffi.Void> ctx, int ts) {
     _rpcSetMinLatestBlockTs(ctx, ts);
   }
@@ -607,6 +619,24 @@ class ColibriNative {
   void verifySetMinLatestBlockTs(ffi.Pointer<ffi.Void> ctx, int ts) {
     _verifySetMinLatestBlockTs(ctx, ts);
   }
+
+  /// Sets the lower bound for `block.timestamp` accepted on `"latest"` proofs
+  /// to `now - maxAgeSeconds`, with `now` read once, here, by the C core from
+  /// the verifier's clock ([setFixedTime], or the system clock). Pass `0` to
+  /// disable the freshness check.
+  void rpcSetMaxLatestAge(ffi.Pointer<ffi.Void> ctx, int maxAgeSeconds) {
+    _rpcSetMaxLatestAge(ctx, maxAgeSeconds);
+  }
+
+  /// Same semantics as [rpcSetMaxLatestAge] but for the standalone verifier
+  /// context returned by [verifyCreateCtx].
+  void verifySetMaxLatestAge(ffi.Pointer<ffi.Void> ctx, int maxAgeSeconds) {
+    _verifySetMaxLatestAge(ctx, maxAgeSeconds);
+  }
+
+  /// Fixes the clock the verifier reads, in Unix seconds; `0` goes back to the
+  /// system clock (`c4_set_fixed_time`). Process-wide.
+  void setFixedTime(int unixSeconds) => _setFixedTime(unixSeconds);
 
   /// Resolve the platform-specific library path.
   static String _resolveDefaultLibraryPath() {

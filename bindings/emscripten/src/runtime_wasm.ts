@@ -76,7 +76,7 @@ function createRuntime(c4w: C4W): C4Runtime {
             c4w._c4w_free_proof_ctx(ctx as number);
         },
 
-        createVerifyCtx(proof, method, argsJson, chainId, trustedCheckpoint, witnessKeys, flags, minLatestBlockTs) {
+        createVerifyCtx(proof, method, argsJson, chainId, trustedCheckpoint, witnessKeys, flags, maxLatestAgeSeconds) {
             const free_buffers: number[] = [];
             const ctx = c4w._c4w_create_verify_ctx(
                 copy_to_c(proof, c4w, free_buffers),
@@ -87,7 +87,7 @@ function createRuntime(c4w: C4W): C4Runtime {
                 trustedCheckpoint ? as_char_ptr(trustedCheckpoint, c4w, free_buffers) : 0,
                 witnessKeys ? as_char_ptr(witnessKeys, c4w, free_buffers) : 0,
                 flags,
-                minLatestBlockTs
+                maxLatestAgeSeconds
             );
             free_buffers.forEach(ptr => c4w._free(ptr));
             return ctx;
@@ -139,8 +139,8 @@ function createRuntime(c4w: C4W): C4Runtime {
             free_buffers.forEach(ptr => c4w._free(ptr));
         },
 
-        rpcCtxSetMinLatestBlockTs(ctx: CtxHandle, ts: bigint) {
-            c4w._c4w_rpc_ctx_set_min_latest_block_ts(ctx as number, ts);
+        rpcCtxSetMaxLatestAge(ctx: CtxHandle, maxLatestAgeSeconds: bigint) {
+            c4w._c4w_rpc_ctx_set_max_latest_age(ctx as number, maxLatestAgeSeconds);
         },
 
         setCheckpoint(chainId: bigint, checkpoint: string) {
@@ -151,6 +151,10 @@ function createRuntime(c4w: C4W): C4Runtime {
 
         resetCaches() {
             c4w._c4w_reset_caches();
+        },
+
+        setFixedTime(unixSeconds: bigint) {
+            c4w._c4w_set_fixed_time(unixSeconds);
         },
 
         configureChain(confJson: string): string | null {

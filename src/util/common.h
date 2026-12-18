@@ -96,6 +96,10 @@ extern "C" {
  *
  * Defined in `time.c`. Every package links util, so prover and verifier share this clock.
  *
+ * The raw system clock: the verifier and the host API read the wall clock only through
+ * `c4_now_ms` (`plugin.h`), which a host or a test can fix or replace; durations and
+ * in-memory caches of the prover and the server use `current_ms` (`prover.h`).
+ *
  * @return Unix time in milliseconds
  */
 uint64_t current_unix_ms();

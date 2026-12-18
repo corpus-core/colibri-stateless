@@ -529,13 +529,10 @@ int main(int argc, char* argv[]) {
   c4_rpc_ctx_t* ctx = c4_rpc_ctx_create(method, (char*) args.data.data, chain_id,
                                         prover_flags, verify_flags, prover_mode);
 
-  if (max_latest_age_seconds > 0) {
-    // Compute the lower bound on the host wallclock and forward to the verifier.
-    // The C core never reads the clock so it stays portable for WASM/embedded.
-    time_t  now   = time(NULL);
-    int64_t lower = (int64_t) now - (int64_t) max_latest_age_seconds;
-    c4_rpc_ctx_set_min_latest_block_ts(ctx, lower > 0 ? (uint64_t) lower : 0);
-  }
+  if (max_latest_age_seconds > 0)
+    // The lower bound is computed once from the verifier's clock (`c4_now_ms`) and forwarded
+    // to the verifier, so a fixed or host clock applies here too.
+    c4_rpc_ctx_set_min_latest_block_ts(ctx, c4_min_latest_block_ts_for_age((uint64_t) max_latest_age_seconds));
 
   if (input) {
     ctx->proof       = bytes_read(input);

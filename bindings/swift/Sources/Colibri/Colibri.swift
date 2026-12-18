@@ -284,7 +284,9 @@ public class Colibri {
 
     /// Maximum age (in seconds) accepted for a proof whose request uses the
     /// `"latest"` block tag. The verifier compares `block.timestamp` from the
-    /// proof against `now - maxLatestAgeSeconds`; older proofs are rejected
+    /// proof against `now - maxLatestAgeSeconds` (`now` is the verifier's
+    /// clock, `Colibri.setFixedTime` or the system clock, read once by the C
+    /// core when the request starts); older proofs are rejected
     /// with `"proof for latest too old"`. Set to `0` to disable the check
     /// (e.g. when working with older proof formats that lack a block context).
     /// Currently active for `eth_call`, `eth_estimateGas`, and
@@ -328,6 +330,20 @@ public class Colibri {
         c4_reset_caches()
     }
 
+    /// Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+    /// goes back to the system clock. Every clock read of the verifier follows
+    /// it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+    /// batch poster's age and the `"latest"` freshness bound
+    /// (`maxLatestAgeSeconds`). A host that replays recorded traffic, or a
+    /// test, sets it to the time the traffic was recorded, so the same input
+    /// gives the same requests and results. It is process-wide: set it before
+    /// requests run.
+    ///
+    /// - Parameter unixSeconds: the fixed time, or `0` for the system clock
+    public static func setFixedTime(_ unixSeconds: UInt64) {
+        c4_set_fixed_time(unixSeconds)
+    }
+
     /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
     /// The bytes are checked as an SSZ object of the type the proof's header
     /// names before they are decoded.
@@ -359,15 +375,6 @@ public class Colibri {
 
     // MARK: - Verify Flags
 
-    /// Computes the lower bound for `block.timestamp` accepted on `"latest"`
-    /// proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-    /// disables the check (`maxLatestAgeSeconds == 0`). The platform clock is
-    /// read here in the binding so the C/WASM core stays clock-free.
-    private func getMinLatestBlockTs() -> UInt64 {
-        guard maxLatestAgeSeconds > 0 else { return 0 }
-        let now = UInt64(Date().timeIntervalSince1970)
-        return now > maxLatestAgeSeconds ? (now - maxLatestAgeSeconds) : 0
-    }
 
     /// Returns verify flags (VERIFY_FLAG_PAP, VERIFY_FLAG_OBLIVIOUS, VERIFY_FLAG_SKIP_WSP_CHECK)
     /// derived from privacyMode, obliviousNodes and skipWspCheck. Centralized so future flags
@@ -528,7 +535,8 @@ public class Colibri {
         }
         defer { c4_verify_free_ctx(ctx) }
 
-        c4_verify_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+        // `now - maxLatestAgeSeconds` on the verifier's clock, fixed for the request.
+        c4_verify_set_max_latest_age(ctx, maxLatestAgeSeconds)
 
         var iteration = 0
         let _ = 10 // maxIterations defined but not used in while true loop
@@ -618,7 +626,8 @@ public class Colibri {
             keys.withCString { c4_rpc_set_witness_keys(ctx, $0) }
         }
 
-        c4_rpc_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+        // `now - maxLatestAgeSeconds` on the verifier's clock, fixed for the request.
+        c4_rpc_set_max_latest_age(ctx, maxLatestAgeSeconds)
 
         while true {
             guard let statusPtr = c4_rpc_execute_json_status(ctx) else {

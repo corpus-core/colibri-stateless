@@ -34,6 +34,9 @@ extern void               c4_rpc_set_witness_keys(void);
 extern void               c4_rpc_set_proxy_urls(void);
 extern void               c4_rpc_set_min_latest_block_ts(void);
 extern void               c4_verify_set_min_latest_block_ts(void);
+extern void               c4_rpc_set_max_latest_age(void);
+extern void               c4_verify_set_max_latest_age(void);
+extern void               c4_set_fixed_time(void);
 
 #define COLIBRI_KEEP(sym) \
   __attribute__((used)) static void* const _colibri_keep_##sym = (void*) (uintptr_t) &sym
@@ -65,6 +68,9 @@ COLIBRI_KEEP(c4_rpc_set_witness_keys);
 COLIBRI_KEEP(c4_rpc_set_proxy_urls);
 COLIBRI_KEEP(c4_rpc_set_min_latest_block_ts);
 COLIBRI_KEEP(c4_verify_set_min_latest_block_ts);
+COLIBRI_KEEP(c4_rpc_set_max_latest_age);
+COLIBRI_KEEP(c4_verify_set_max_latest_age);
+COLIBRI_KEEP(c4_set_fixed_time);
 
 __attribute__((used, visibility("default"))) void colibri_dart_force_link(void) {
   COLIBRI_USE(c4_create_prover_ctx);
@@ -90,4 +96,7 @@ __attribute__((used, visibility("default"))) void colibri_dart_force_link(void) 
   COLIBRI_USE(c4_rpc_set_proxy_urls);
   COLIBRI_USE(c4_rpc_set_min_latest_block_ts);
   COLIBRI_USE(c4_verify_set_min_latest_block_ts);
+  COLIBRI_USE(c4_rpc_set_max_latest_age);
+  COLIBRI_USE(c4_verify_set_max_latest_age);
+  COLIBRI_USE(c4_set_fixed_time);
 }

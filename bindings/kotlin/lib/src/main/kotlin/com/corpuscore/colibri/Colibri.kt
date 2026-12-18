@@ -164,8 +164,9 @@ class Colibri(
     /**
      * Maximum age (in seconds) accepted for a proof whose request uses the
      * `"latest"` block tag. The verifier compares `block.timestamp` from the
-     * proof against `System.currentTimeMillis() / 1000 - maxLatestAgeSeconds`;
-     * older proofs are rejected with `"proof for latest too old"`. Set to `0`
+     * proof against `System.currentTimeMillis() / 1000 - maxLatestAgeSeconds`
+     * (`now` is the verifier's clock, [Colibri.setFixedTime] or the system
+     * clock, read once when the request starts); older proofs are rejected with `"proof for latest too old"`. Set to `0`
      * to disable the check (e.g. when working with proof formats that lack a
      * block context). Currently active for `eth_call`, `eth_estimateGas`, and
      * `colibri_simulateTransaction`. Default: 60 (~5 Ethereum slots).
@@ -202,6 +203,23 @@ class Colibri(
          */
         fun resetCaches() {
             com.corpuscore.colibri.c4.c4_reset_caches()
+        }
+
+        /**
+         * Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+         * goes back to the system clock. Every clock read of the verifier follows
+         * it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+         * batch poster's age and the `"latest"` freshness bound
+         * (`maxLatestAgeSeconds`). A host that replays recorded traffic, or a
+         * test, sets it to the time the traffic was recorded, so the same input
+         * gives the same requests and results. It is process-wide: set it
+         * before requests run.
+         *
+         * @param unixSeconds the fixed time, or `0` for the system clock
+         */
+        fun setFixedTime(unixSeconds: Long) {
+            require(unixSeconds >= 0L) { "unixSeconds must not be negative" }
+            com.corpuscore.colibri.c4.c4_set_fixed_time(java.math.BigInteger.valueOf(unixSeconds))
         }
 
         /**
@@ -259,17 +277,15 @@ class Colibri(
     }
 
     /**
-     * Computes the lower bound for `block.timestamp` accepted on `"latest"`
-     * proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-     * disables the check (`maxLatestAgeSeconds <= 0`). The wallclock is
-     * read here in the binding so the C/JNI core stays clock-free.
+     * The maximum age of the block of a `"latest"` proof, in seconds. The
+     * lower bound for `block.timestamp` (`now - maxLatestAgeSeconds`) is
+     * computed by the C core from the verifier's clock (the time fixed with
+     * [Colibri.setFixedTime], or the system clock), once per request, so a
+     * slow answer is still checked against the time the request started.
+     * Returns `0` when the host disables the check (`maxLatestAgeSeconds <= 0`).
      */
-    private fun getMinLatestBlockTs(): java.math.BigInteger {
-        if (maxLatestAgeSeconds <= 0L) return java.math.BigInteger.ZERO
-        val now = System.currentTimeMillis() / 1000L
-        val lower = now - maxLatestAgeSeconds
-        return java.math.BigInteger.valueOf(if (lower > 0L) lower else 0L)
-    }
+    private fun getMaxLatestAge(): java.math.BigInteger =
+        java.math.BigInteger.valueOf(if (maxLatestAgeSeconds > 0L) maxLatestAgeSeconds else 0L)
 
     private fun effectiveProvers(): Array<String> = if (provers.isEmpty()) defaultProvers(chainId) else provers
     private fun effectiveEthRpcs(): Array<String> = if (ethRpcs.isEmpty()) defaultEthRpcs(chainId) else ethRpcs
@@ -628,7 +644,7 @@ class Colibri(
             val ctx = com.corpuscore.colibri.c4.c4_verify_create_ctx(proof, method, jsonArgs, chainId, trustedCheckpointStr, getVerifyFlags())
                  ?: throw ColibriException("Failed to create verifier context for method $method")
 
-            com.corpuscore.colibri.c4.c4_verify_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+            com.corpuscore.colibri.c4.c4_verify_set_max_latest_age(ctx, getMaxLatestAge())
 
             // Add iteration limit to prevent infinite loops
             val maxIterations = 50
@@ -740,7 +756,7 @@ class Colibri(
             if (!witnessKeys.isNullOrEmpty()) {
                 com.corpuscore.colibri.c4.c4_rpc_set_witness_keys(ctx, witnessKeys)
             }
-            com.corpuscore.colibri.c4.c4_rpc_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+            com.corpuscore.colibri.c4.c4_rpc_set_max_latest_age(ctx, getMaxLatestAge())
 
             val maxIterations = 50
             var iteration = 0

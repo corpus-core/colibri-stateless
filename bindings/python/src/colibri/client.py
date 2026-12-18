@@ -344,7 +344,9 @@ class Colibri:
             max_latest_age_seconds: Maximum age (in seconds) accepted for a proof whose
                 request uses the ``"latest"`` block tag. The verifier rejects proofs whose
                 ``block.timestamp`` is older than ``time.time() - max_latest_age_seconds``
-                with ``"proof for latest too old"``. Set to ``0`` to disable the check
+                with ``"proof for latest too old"``. ``now`` is the verifier's clock
+                (``colibri.set_fixed_time``, else ``time.time()``), read once when the
+                request starts. Set to ``0`` to disable the check
                 (e.g. when working with proof formats that lack a block context). Currently
                 active for ``eth_call``, ``eth_estimateGas``, and
                 ``colibri_simulateTransaction``. Default: 60 (~5 Ethereum slots).
@@ -476,6 +478,22 @@ class Colibri:
         if self.skip_fork_schedule:
             flags |= 1 << 13
         return flags
+
+    def _set_latest_bound(self, native, ctx, rpc: bool) -> None:
+        """Set the lower bound for block.timestamp accepted on "latest" proofs.
+
+        The bound (``now - max_latest_age_seconds``) is computed by the C core
+        from the verifier's clock (``colibri.set_fixed_time``, or the system
+        clock) once, when the request starts, so a slow answer is still checked
+        against it. A native module without the ``*_set_max_latest_age``
+        functions gets the bound from ``_get_min_latest_block_ts``.
+        """
+        prefix = "rpc" if rpc else "verify"
+        max_age = max(0, int(self.max_latest_age_seconds))
+        if hasattr(native, f"{prefix}_set_max_latest_age"):
+            getattr(native, f"{prefix}_set_max_latest_age")(ctx, max_age)
+        elif hasattr(native, f"{prefix}_set_min_latest_block_ts"):
+            getattr(native, f"{prefix}_set_min_latest_block_ts")(ctx, self._get_min_latest_block_ts())
 
     def _get_min_latest_block_ts(self) -> int:
         """Compute the lower bound for block.timestamp accepted on "latest" proofs.
@@ -631,8 +649,7 @@ class Colibri:
             if not ctx:
                 raise VerificationError(f"Failed to create verification context for {method}")
 
-            if hasattr(native, 'verify_set_min_latest_block_ts'):
-                native.verify_set_min_latest_block_ts(ctx, self._get_min_latest_block_ts())
+            self._set_latest_bound(native, ctx, rpc=False)
 
             try:
                 # Execute verification with request handling
@@ -708,8 +725,7 @@ class Colibri:
             native.set_checkpoint(self.chain_id, self.trusted_checkpoint)
         if self.checkpoint_witness_keys:
             native.rpc_set_witness_keys(ctx, self.checkpoint_witness_keys)
-        if hasattr(native, 'rpc_set_min_latest_block_ts'):
-            native.rpc_set_min_latest_block_ts(ctx, self._get_min_latest_block_ts())
+        self._set_latest_bound(native, ctx, rpc=True)
 
         try:
             while True:

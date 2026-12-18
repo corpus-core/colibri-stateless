@@ -123,7 +123,9 @@ class Colibri {
   final bool logsCompleteness;
   /// Maximum age (in seconds) accepted for a proof whose request uses the
   /// `"latest"` block tag. The verifier compares `block.timestamp` from the
-  /// proof against `DateTime.now().millisecondsSinceEpoch ~/ 1000 - maxLatestAgeSeconds`;
+  /// proof against `DateTime.now().millisecondsSinceEpoch ~/ 1000 - maxLatestAgeSeconds`
+  /// (`now` is the verifier's clock, [setFixedTime] or the system clock, read
+  /// once by the C core when the request starts);
   /// older proofs are rejected with `"proof for latest too old"`. Set to `0`
   /// to disable the check (e.g. when working with proof formats that lack a
   /// block context). Currently active for `eth_call`, `eth_estimateGas`, and
@@ -152,6 +154,19 @@ class Colibri {
   /// Clears in-process caches without constructing a full client.
   static void resetNativeCaches({String? libraryPath}) {
     ColibriNative.load(libraryPath: libraryPath).resetCaches();
+  }
+
+  /// Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+  /// goes back to the system clock. Every clock read of the verifier follows
+  /// it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+  /// batch poster's age and the `"latest"` freshness bound
+  /// ([maxLatestAgeSeconds]). A host that replays recorded traffic, or a test,
+  /// sets it to the time the traffic was recorded, so the same input gives the
+  /// same requests and results. It is process-wide: set it before requests
+  /// run.
+  static void setFixedTime(int unixSeconds, {String? libraryPath}) {
+    if (unixSeconds < 0) throw ArgumentError.value(unixSeconds, 'unixSeconds', 'must not be negative');
+    ColibriNative.load(libraryPath: libraryPath).setFixedTime(unixSeconds);
   }
 
   /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
@@ -226,16 +241,13 @@ class Colibri {
         | (skipForkSchedule ? (1 << 13) : 0);
   }
 
-  /// Computes the lower bound for `block.timestamp` accepted on `"latest"`
-  /// proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-  /// disables the check (`maxLatestAgeSeconds <= 0`). The wallclock is
-  /// read here in the binding so the C/FFI core stays clock-free.
-  int _getMinLatestBlockTs() {
-    if (maxLatestAgeSeconds <= 0) return 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final lower = now - maxLatestAgeSeconds;
-    return lower > 0 ? lower : 0;
-  }
+  /// The maximum age of the block of a `"latest"` proof, in seconds. The
+  /// lower bound for `block.timestamp` (`now - maxLatestAgeSeconds`) is
+  /// computed by the C core from the verifier's clock ([Colibri.setFixedTime],
+  /// or the system clock), once per request, so a slow answer is still checked
+  /// against the time the request started. Returns `0` when the host disables
+  /// the check (`maxLatestAgeSeconds <= 0`).
+  int _getMaxLatestAge() => maxLatestAgeSeconds > 0 ? maxLatestAgeSeconds : 0;
 
   /// Returns how [method] is supported (proofable, local, unproofable, etc.).
   ///
@@ -324,7 +336,7 @@ class Colibri {
       throw VerificationError('Failed to create verification context for $method');
     }
 
-    _native.verifySetMinLatestBlockTs(ctx, _getMinLatestBlockTs());
+    _native.verifySetMaxLatestAge(ctx, _getMaxLatestAge());
 
     try {
       while (true) {
@@ -383,7 +395,7 @@ class Colibri {
     if (checkpointWitnessKeys != null && checkpointWitnessKeys!.isNotEmpty) {
       _native.rpcSetWitnessKeys(ctx, checkpointWitnessKeys!);
     }
-    _native.rpcSetMinLatestBlockTs(ctx, _getMinLatestBlockTs());
+    _native.rpcSetMaxLatestAge(ctx, _getMaxLatestAge());
 
     try {
       while (true) {

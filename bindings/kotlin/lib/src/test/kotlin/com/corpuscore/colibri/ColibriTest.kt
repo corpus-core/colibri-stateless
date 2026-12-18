@@ -237,6 +237,38 @@ class ColibriTest {
         println("Found ${testDirs.size} test directories - individual results will be reported in parameterized tests")
     }
 
+    // The "latest" freshness bound is computed from the verifier's clock, so a fixed clock
+    // decides it: long before the recorded block the proof is fresh, long after it too old.
+    @Test
+    fun `latest freshness follows the fixed time`() = runBlocking {
+        val testDir = File(testDataBaseDir, "eth_call1")
+        val testConf = JSONObject(File(testDir, "test.json").readText())
+        val method = testConf.getString("method")
+        val paramsJson = testConf.getJSONArray("params")
+        val params = Array<Any?>(paramsJson.length()) { i -> convertJsonToJava(paramsJson.get(i)) }
+
+        Colibri.resetCaches()
+        Colibri.registerStorage(InMemoryStorage(testDir))
+        val colibri = Colibri(
+            chainId = testConf.optBigInteger("chain_id", BigInteger.ONE),
+            requestHandler = createMockRequestHandler(testDir),
+            provers = emptyArray(),
+            useAccesslist = testConf.optBoolean("use_accesslist", true),
+            maxLatestAgeSeconds = 60L,
+            skipForkSchedule = true
+        )
+        val proof = colibri.getProof(method, params)
+        try {
+            Colibri.setFixedTime(1_000_000_000L)
+            assertEquals(convertJsonToJava(testConf.get("expected_result")), colibri.verifyProof(proof, method, params))
+            Colibri.setFixedTime(4_000_000_000L)
+            val error = assertThrows(Exception::class.java) { runBlocking { colibri.verifyProof(proof, method, params) } }
+            assertTrue(error.message?.contains("too old") == true, "unexpected error: ${error.message}")
+        } finally {
+            Colibri.setFixedTime(0L)
+        }
+    }
+
     @ParameterizedTest(name = "proof test: {0}")
     @MethodSource("getTestDataDirectoriesAsStream")
     fun `proof test for test data directory`(testDir: File) = runBlocking {

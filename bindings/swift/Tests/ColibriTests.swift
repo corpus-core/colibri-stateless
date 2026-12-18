@@ -171,6 +171,13 @@ final class ColibriTests: XCTestCase {
         }
     }
 
+    // `setFixedTime` reaches the C core (the symbol is linked); the clock's effect on the
+    // "latest" freshness bound is covered by the C tests and the bindings with a fixture harness.
+    func testFixedTimeCanBeSetAndCleared() {
+        Colibri.setFixedTime(1_800_000_000)
+        Colibri.setFixedTime(0)
+    }
+
     func testInvalidBytesThrowWithReason() {
         XCTAssertTrue(rejection(Data()).hasPrefix("Invalid proof: "))
         XCTAssertTrue(rejection(Data(repeating: 0xff, count: 5)).hasPrefix("Unknown proof format: "))

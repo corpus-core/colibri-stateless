@@ -230,7 +230,7 @@ static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
   if (!fork_schedule_chain_eligible(ctx->chain_id)) return C4_SUCCESS;
 
   chain_id_t consensus = c4_get_l1_chain_id_for_l2(ctx->chain_id);
-  uint64_t   now_ms    = current_unix_ms();
+  uint64_t   now_ms    = c4_now_ms();
 
   // Fast path: RAM already has a fresh overlay.
   if (c4_fork_schedule_cache_is_fresh(consensus, now_ms)) return C4_SUCCESS;
@@ -657,6 +657,12 @@ void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const ch
   }
   if (rpc_urls && *rpc_urls) ctx->proxy_rpc_urls = strdup(rpc_urls);
   if (beacon_urls && *beacon_urls) ctx->proxy_beacon_urls = strdup(beacon_urls);
+}
+
+uint64_t c4_min_latest_block_ts_for_age(uint64_t max_age_seconds) {
+  if (!max_age_seconds) return 0;
+  uint64_t now = c4_now_unix_s();
+  return now > max_age_seconds ? now - max_age_seconds : 1;
 }
 
 void c4_rpc_ctx_set_min_latest_block_ts(c4_rpc_ctx_t* ctx, uint64_t ts) {

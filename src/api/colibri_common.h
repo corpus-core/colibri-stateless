@@ -251,13 +251,24 @@ void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const ch
  * for `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction`
  * when the request uses the `"latest"` block tag. `ts == 0` disables
  * the check. Bindings typically compute `ts = now - max_age_seconds`
- * from the platform wallclock; `colibri_common` itself never reads the
+ * from the platform wallclock; this function itself never reads the
  * clock so the same code path works on WASM and embedded targets.
+ * `c4_min_latest_block_ts_for_age` computes `ts` from the verifier's clock.
  *
  * @param ctx the RPC context
  * @param ts lower bound as Unix timestamp (seconds), or `0` to disable
  */
 void c4_rpc_ctx_set_min_latest_block_ts(c4_rpc_ctx_t* ctx, uint64_t ts);
+
+/**
+ * Computes the `"latest"` freshness bound for a maximum age: `now - max_age_seconds`, with `now`
+ * from the verifier's clock (`c4_now_ms`). `0` stays `0` (check disabled); an age longer than
+ * the time since 1970 gives `1`, so the check stays on and accepts every block.
+ *
+ * @param max_age_seconds the maximum age in seconds, or `0` to disable the check
+ * @return the lower bound as Unix timestamp (seconds), or `0`
+ */
+uint64_t c4_min_latest_block_ts_for_age(uint64_t max_age_seconds);
 
 /**
  * Frees the RPC context and all owned resources.

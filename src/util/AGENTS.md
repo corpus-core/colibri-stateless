@@ -31,7 +31,7 @@ Core utility library used by all other modules. Contains SSZ encoding, byte hand
 
 | File | Purpose |
 |------|---------|
-| `plugin.h` / `plugin.c` | Plugin system: `storage_plugin_t` interface for sync state persistence (file-based default if `FILE_STORAGE`). Parallel-for hooks. |
+| `plugin.h` / `plugin.c` | Plugin system: `storage_plugin_t` interface for sync state persistence (file-based default if `FILE_STORAGE`). Parallel-for hooks. The verifier's clock: `c4_now_ms`, `c4_set_fixed_time`, `c4_set_clock`. |
 | `logger.h` / `logger.c` | Logging with color support. Log levels, request info formatting. |
 | `chains.h` / `chains.c` | Chain ID constants (Mainnet=1, Sepolia=11155111, OP=10, Base=8453, ...) and chain type enum (`C4_CHAIN_TYPE_ETHEREUM`, `C4_CHAIN_TYPE_OPTIMISM`). |
 | `version.h` / `version.c` | Version constants and `c4_print_version()`. |
@@ -39,6 +39,17 @@ Core utility library used by all other modules. Contains SSZ encoding, byte hand
 | `compat.h` | Platform compatibility (inttypes.h for embedded). |
 
 ## Key Patterns
+
+### Clocks
+
+Two clocks with different jobs; do not merge them:
+
+| Clock | Use for | Never for |
+|-------|---------|-----------|
+| `c4_now_ms()` / `c4_now_unix_s()` (`plugin.h`) | Every time compared with a timestamp from the chain or from storage: cache ages, TTLs of stored data, the `"latest"` freshness bound. Follows `c4_set_fixed_time` and `c4_set_clock`, so replays and tests are deterministic. | Durations, in-memory prover/server caches (a fixed time would freeze them). |
+| `current_ms()` (`prover.h`) | Durations and in-memory caches within one process: prover cache TTLs, request timing, metrics, traces, node selection. Cheap (`uv_now` with `C4_PROVER_USE_UV_TIME`). | Anything compared with chain or stored timestamps: with libuv its epoch is arbitrary. |
+
+`current_unix_ms()` (`common.h`) is the raw system clock behind both; verifier code does not call it, `time(NULL)` or `current_ms()` directly. `test_pap_pending_clock` checks the verifier sources for that.
 
 ### bytes_t Usage
 

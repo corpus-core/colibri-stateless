@@ -23,6 +23,7 @@
 
 #include "plugin.h"
 #include "bytes.h"
+#include "common.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,6 +196,50 @@ void c4_set_parallel_for(c4_parallel_for_fn fn) {
 
 c4_parallel_for_fn c4_get_parallel_for(void) {
   return g_parallel_for;
+}
+
+// The host may set the fixed time while contexts run on other threads, so it is
+// accessed atomically: with MSVC's interlocked intrinsics, or with the compiler's
+// atomics where 64-bit ones are lock-free (every target the bindings build for).
+// The project doesn't depend on stdatomic.h (older MSVC). Targets without
+// lock-free 64-bit atomics (bare-metal Cortex-M) run single-threaded.
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+static volatile __int64 g_fixed_time = 0;
+#define FIXED_TIME_STORE(v) _InterlockedExchange64(&g_fixed_time, (__int64) (v))
+#define FIXED_TIME_LOAD()   ((uint64_t) _InterlockedCompareExchange64(&g_fixed_time, 0, 0))
+#elif defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+static uint64_t g_fixed_time = 0;
+#define FIXED_TIME_STORE(v) __atomic_store_n(&g_fixed_time, (uint64_t) (v), __ATOMIC_RELAXED)
+#define FIXED_TIME_LOAD()   __atomic_load_n(&g_fixed_time, __ATOMIC_RELAXED)
+#else
+static volatile uint64_t g_fixed_time = 0;
+#define FIXED_TIME_STORE(v) (g_fixed_time = (uint64_t) (v))
+#define FIXED_TIME_LOAD()   ((uint64_t) g_fixed_time)
+#endif
+
+void c4_set_fixed_time(uint64_t unix_seconds) {
+  FIXED_TIME_STORE(unix_seconds);
+}
+
+// The host's clock (`c4_set_clock`). Set once before contexts run, so it is not atomic.
+static c4_clock_fn g_clock           = NULL;
+static void*       g_clock_user_data = NULL;
+
+void c4_set_clock(c4_clock_fn clock, void* user_data) {
+  g_clock           = clock;
+  g_clock_user_data = user_data;
+}
+
+uint64_t c4_now_ms(void) {
+  uint64_t fixed = FIXED_TIME_LOAD();
+  if (fixed) return fixed * 1000ull;
+  if (g_clock) return g_clock(g_clock_user_data);
+  return current_unix_ms();
+}
+
+uint64_t c4_now_unix_s(void) {
+  return c4_now_ms() / 1000ull;
 }
 
 static void batch_poster_key(chain_id_t chain_id, char out[100]) {

@@ -342,7 +342,7 @@ bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id) {
   // Validate the on-disk payload with the same rules we apply to a fresh
   // Beacon response. A corrupted / tampered blob (filesystem attacker,
   // flaky disk) must not be able to poison the overlay.
-  uint64_t now = current_unix_ms();
+  uint64_t now = c4_now_ms();
   if (!epochs_look_sane(epochs) || fetched > now + C4_FORK_SCHEDULE_MAX_AGE_MS) {
     safe_free(epochs);
     return false;
@@ -631,7 +631,7 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
     return false;
   }
 
-  uint64_t now_ms = current_unix_ms();
+  uint64_t now_ms = c4_now_ms();
   publish_overlay(slot, epochs, highest_fork, now_ms);
   persist_slot(slot);
   warn_on_future_fork(slot, chain_id, highest_fork, "beacon");

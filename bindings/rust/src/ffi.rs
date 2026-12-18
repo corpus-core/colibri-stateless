@@ -103,6 +103,10 @@ extern "C" {
 
     pub fn c4_verify_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
+    /// `c4_verify_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with
+    /// `now` from the verifier's clock; `0` disables the check.
+    pub fn c4_verify_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
     /// Decode a proof into JSON without verifying it. Returns a JSON status,
     /// `{"result": <proof>}`, or `{"error": "<message>"}` when its header
     /// names no known type or it is not a valid object of that type
@@ -172,12 +176,21 @@ extern "C" {
 
     pub fn c4_rpc_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
+    /// `c4_rpc_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with
+    /// `now` from the verifier's clock; `0` disables the check.
+    pub fn c4_rpc_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
     /// Configure a chain-specific trusted checkpoint (hex string, may be
     /// NULL to keep the default). Global, not per-context.
     pub fn c4_set_checkpoint(chain_id: u64, trusted_checkpoint: *const c_char);
 
     /// Clear in-process prover/verifier caches (test isolation).
     pub fn c4_reset_caches();
+
+    /// Fix the wall clock the verifier reads (Unix seconds); 0 uses the
+    /// system clock. Global, not per-context. Every clock read of the
+    /// verifier follows it, the `"latest"` bound of `*_set_max_latest_age` too.
+    pub fn c4_set_fixed_time(unix_seconds: u64);
 
     // ------------------------------------------------------------------
     // Storage plugin (src/util/plugin.h)
