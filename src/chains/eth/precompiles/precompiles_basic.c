@@ -310,7 +310,9 @@ const precompile_func_t precompile_fn[] = {
     pre_bls12_map_fp_to_g1,  // 0x10
     pre_bls12_map_fp2_to_g2, // 0x11
 };
-_Static_assert(sizeof(precompile_fn) / sizeof(precompile_fn[0]) == 0x11, "precompile_fn must cover exactly 0x01..0x11");
+// Compile-time guard: precompile_fn must cover exactly 0x01..0x11. `_Static_assert` at file
+// scope is rejected by MSVC's C frontend, so this uses the typedef-negative-size trick.
+typedef char precompile_fn_size_check[(sizeof(precompile_fn) / sizeof(precompile_fn[0]) == 0x11) ? 1 : -1];
 
 bool eth_is_precompile_address(const uint8_t* address) {
   if (!bytes_all_zero(bytes(address, 18))) return false;
