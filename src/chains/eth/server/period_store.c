@@ -38,8 +38,7 @@ void c4_period_sync_on_checkpoint(uint64_t slot) {
     uint64_t oldest_period, newest_period;
     if (c4_ps_period_index_get_contiguous_from(0, &oldest_period, &newest_period)) {
       for (uint64_t p = period + 1;; p--) {
-        // A file packed for a previous guest counts as not packed, so it is rebuilt.
-        bool packed  = c4_ps_zk_proof_ssz_is_current(p);
+        bool packed  = c4_ps_file_exists(p, C4_PS_ZK_PROOF_SSZ);
         bool pending = !packed && c4_ps_file_exists(p, C4_PS_ZK_PROOF_G16);
         if (pending)
           c4_build_zk_sync_proof_data(p);
