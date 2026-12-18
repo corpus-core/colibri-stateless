@@ -667,7 +667,13 @@ static napi_value req_set_response(napi_env env, napi_callback_info info) {
   // (mirrors `copy_to_c` in the WASM binding). The request owns the copy.
   uint8_t* copy = safe_malloc(data.len + 1);
   if (data.len) memcpy(copy, data.data, data.len);
-  copy[data.len]           = 0;
+  copy[data.len] = 0;
+  // Same rules as c4_req_set_response(): replace (not leak) an earlier response and
+  // drop its validation state, since the new data has not been validated yet.
+  if (req->response.data) safe_free(req->response.data);
+  req->validated           = false;
+  req->result_len          = 0;
+  req->result_src          = NULL;
   req->response            = bytes(copy, data.len);
   req->response_node_index = (uint16_t) node_index;
   return NULL;

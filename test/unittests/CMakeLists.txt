@@ -79,7 +79,7 @@ foreach(test_source ${TEST_SOURCES})
         target_link_libraries(${test_name} PRIVATE api verifier eth_verifier)
     endif()
     # c4_verify_create_ctx lives in api_ffi (colibri.c), not in api.
-    if("${test_name}" STREQUAL "test_colibri_ffi")
+    if("${test_name}" STREQUAL "test_colibri_ffi" OR "${test_name}" STREQUAL "test_input_validation")
         target_link_libraries(${test_name} PRIVATE api_ffi)
     endif()
 

@@ -47,6 +47,10 @@ When changing or adding code under `src/`, follow these documentation rules:
 - **Specification-aligned comments are protected** — Many existing comments also document protocol or product specification (GitBook), including section markers `// :`, `// ::`, `// :::` and prose tied to the Colibri spec. **Do not change that wording** (rephrase, delete, or “fix” spec claims) **without explicit prior agreement** on the exact text to change. Implementation-only edits belong in separate comments or in `@param`/`@return` lines that describe code behavior, not spec policy.
 - **Comments are additive only** — You may extend missing or thin documentation. **Never remove factual information** from existing comments (no shortening, “cleanup”, or replacing a detailed `//` / bullet list with a shorter summary unless **every** former fact is preserved verbatim in the same comment block). Reformatting (`//` → `///<`, adding `@param`) is allowed only when the new text is a **superset** of the old.
 
+## Untrusted input
+
+Data from the host, a remote prover, RPC / Beacon API nodes and storage is untrusted. Validate it with `ssz_is_valid()` or `json_validate()` / `CHECK_JSON()` before the first read, keep `req->validated` consistent with the response buffer, and keep every buffer that may be parsed as JSON NUL-terminated. [input_validation.md](input_validation.md) documents the rules and lists every place where input is validated; update it when you add a request, a storage key or an API entry point.
+
 For project-wide comment style and doc generation, see the **Comments** and **Documentation Generation** sections in the root [AGENTS.md](../AGENTS.md).
 
 ## Chain Module Registration

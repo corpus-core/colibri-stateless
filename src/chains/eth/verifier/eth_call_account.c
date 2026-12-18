@@ -180,8 +180,9 @@ bool eth_call_account_deserialize(bytes_t data, call_account_t* out) {
   uint32_t num_storage = uint32_from_le(p);
   p += 4;
 
-  uint32_t expected_len = 121 + num_storage * 73;
-  if (data.len < expected_len) return false;
+  // 64-bit arithmetic: `num_storage` comes from storage and must not wrap the length check.
+  uint64_t expected_len = 121 + (uint64_t) num_storage * 73;
+  if ((uint64_t) data.len < expected_len) return false;
 
   call_storage_t** sp = &out->storage;
   for (uint32_t i = 0; i < num_storage; i++) {

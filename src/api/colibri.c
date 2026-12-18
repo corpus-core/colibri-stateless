@@ -60,14 +60,23 @@ void c4_free_prover_ctx(prover_t* ctx) {
 void c4_req_set_response(void* req_ptr, bytes_t data, uint16_t node_index) {
   // Responses come from the host and may be invalid JSON. bytes_dup() always adds a NUL
   // terminator after `len`, so json_parse() never reads past the end of the copy.
-  data_request_t* ctx      = (data_request_t*) req_ptr;
+  data_request_t* ctx = (data_request_t*) req_ptr;
+  if (!ctx || (data.len && !data.data)) return;
+  // A response set twice replaces the first one instead of leaking it. The new data has not
+  // been validated yet, so the validation state of the old response must not carry over.
+  if (ctx->response.data) free(ctx->response.data);
+  ctx->validated  = false;
+  ctx->result_len = 0;
+  ctx->result_src = NULL;
   ctx->response            = bytes_dup(bytes(data.data, data.len));
   ctx->response_node_index = node_index;
 }
 
 void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index) {
-  data_request_t* ctx      = (data_request_t*) req_ptr;
-  ctx->error               = strdup(error);
+  data_request_t* ctx = (data_request_t*) req_ptr;
+  if (!ctx) return;
+  if (ctx->error) free(ctx->error);
+  ctx->error               = strdup(error ? error : "unknown error");
   ctx->response_node_index = node_index;
 }
 

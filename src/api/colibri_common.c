@@ -397,8 +397,15 @@ void c4i_verify_set_witness_keys(verify_ctx_t* ctx, const char* witness_keys_hex
   size_t len = strlen(witness_keys_hex);
   // "0x" + at least one 20-byte key (40 hex chars)
   if (len <= 40 || witness_keys_hex[0] != '0' || witness_keys_hex[1] != 'x') return;
+  // Fail closed: keys that are configured but malformed must not be dropped silently,
+  // since an empty key list allows sync paths that configured keys would reject.
   bytes_t keys = bytes(safe_malloc((len - 2) / 2), (uint32_t) ((len - 2) / 2));
-  hex_to_bytes(witness_keys_hex + 2, -1, keys);
+  if ((len - 2) % 40 != 0 || hex_to_bytes(witness_keys_hex + 2, -1, keys) != (int) keys.len) {
+    safe_free(keys.data);
+    c4_state_add_error(&ctx->state, "invalid witness keys: expected 0x followed by 20-byte hex addresses");
+    return;
+  }
+  if (ctx->witness_keys.data) safe_free(ctx->witness_keys.data);
   ctx->witness_keys = keys;
 }
 
@@ -645,6 +652,17 @@ c4_rpc_ctx_t* c4_rpc_ctx_create(const char* method, const char* params, chain_id
   return ctx;
 }
 
+/**
+ * Ends an RPC context with an error, so the next `c4_rpc_execute` returns `C4_ERROR`.
+ * An earlier error is kept.
+ * @param ctx the RPC context
+ * @param error the message (copied)
+ */
+static void c4_rpc_ctx_fail(c4_rpc_ctx_t* ctx, const char* error) {
+  if (!ctx->error) ctx->error = strdup(error);
+  ctx->phase = RPC_PHASE_DONE;
+}
+
 void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const char* beacon_urls) {
   if (!ctx) return;
   if (ctx->proxy_rpc_urls) {
@@ -671,12 +689,18 @@ void c4_rpc_ctx_set_witness_keys(c4_rpc_ctx_t* ctx, const char* keys_hex) {
     ctx->witness_keys = NULL_BYTES;
   }
   if (keys_hex && strlen(keys_hex) > 4 && keys_hex[0] == '0' && keys_hex[1] == 'x') {
-    uint32_t hex_len = strlen(keys_hex) - 2;
-    if (hex_len % 2 != 0) return;
-    ctx->witness_keys = bytes(safe_malloc(hex_len / 2), hex_len / 2);
-    if (hex_to_bytes(keys_hex + 2, -1, ctx->witness_keys) < 0) {
+    size_t hex_len = strlen(keys_hex) - 2;
+    // Fail closed: keys that are configured but malformed end the request with an error
+    // instead of running it without keys (an empty key list allows more sync paths).
+    if (hex_len % 40 != 0 || hex_len / 2 > UINT32_MAX) {
+      c4_rpc_ctx_fail(ctx, "invalid witness keys: expected 0x followed by 20-byte hex addresses");
+      return;
+    }
+    ctx->witness_keys = bytes(safe_malloc(hex_len / 2), (uint32_t) (hex_len / 2));
+    if (hex_to_bytes(keys_hex + 2, -1, ctx->witness_keys) != (int) ctx->witness_keys.len) {
       free(ctx->witness_keys.data);
       ctx->witness_keys = NULL_BYTES;
+      c4_rpc_ctx_fail(ctx, "invalid witness keys: not a valid hex string");
     }
   }
 }
