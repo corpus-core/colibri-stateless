@@ -54,7 +54,7 @@ add_server_handler(
     server/arb_conf.c
     server/feed_client.c
     server/arb_preconf.c
-  DEPENDS arb_prover
+  DEPENDS arb_prover eth_server_handler
   INIT_FUNC arb_server_init
   SHUTDOWN_FUNC arb_server_shutdown
   CONFIG_FUNC arb_configure

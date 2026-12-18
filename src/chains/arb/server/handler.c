@@ -7,6 +7,7 @@
 #include "arb_prover.h" // arb_register_signer_lookup
 #include "arb_verify.h"
 #include "bytes.h"
+#include "chains/eth/server/handler.h" // c4_handle_proof_get_request
 #include "feed_client.h"
 #include "logger.h"
 #include <string.h>
@@ -26,6 +27,10 @@ static void arb_batch_poster_precheck(prover_ctx_t* ctx, const uint8_t* batch_po
 void arb_server_init(http_server_t* server) {
   ARB_HANDLER_CHECK(server);
   log_info("Initializing Arbitrum server handlers...");
+  // Cache-friendly GET variant used by hybrid clients to fetch block (header) proofs. The handler
+  // belongs to the Ethereum module: it only rebuilds the proof request from the path, and the
+  // prover of the chain of this server answers it.
+  c4_register_http_handler(c4_handle_proof_get_request);
   c4_register_internal_handler(c4_handle_arb_preconf);
   c4_set_batch_poster_precheck(arb_batch_poster_precheck);
   arb_register_signer_lookup(arb_feed_get_head_signer);
