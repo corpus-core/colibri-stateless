@@ -34,7 +34,7 @@ option (`ETH_CALL`, `ETH_ACCOUNT`, `ETH_BLOCK`, `ETH_TX`, `ETH_RECEIPT`, `ETH_LO
 
 - option **ON**: `c4_get_method_type` classifies the method as supported.
 - option **OFF**: the method is `METHOD_NOT_SUPPORTED`, and both `c4_verify_init` and the
-  unified RPC API (`c4_rpc_execute`, if `PROVER` is built) fail right away with a
+  unified RPC API (`c4_rpc_execute`, remote mode, also in verifier-only builds) fail right away with a
   "not supported" error, without requesting any data.
 
 The call methods (`eth_call`, `eth_estimateGas`, `colibri_simulateTransaction`) also

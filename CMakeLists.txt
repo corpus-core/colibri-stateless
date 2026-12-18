@@ -246,6 +246,13 @@ if(EMBEDDED)
     set(BLS_SIGNATURES_USE_STATIC ON)
 endif()
 
+# Stops the configuration for an option combination that can not work, with a
+# readable message instead of a compile or link error later.
+# scripts/test_cmake_flags.sh checks these messages by their common prefix.
+function(c4_invalid_options msg)
+    message(FATAL_ERROR "Invalid CMake option combination: ${msg}")
+endfunction()
+
 # A verifier-only build (PROVER=OFF) consists of the libraries, the host API
 # (src/api, api_ffi) and colibri-ssz. The components behind these options link
 # the prover, so they are refused here instead of failing at link time.
@@ -254,7 +261,7 @@ endif()
 if(NOT PROVER AND NOT EMBEDDED)
     foreach(_c4_needs_prover HTTP_SERVER INSTALLER WASM NODE_ADDON KOTLIN SWIFT C4_PYTHON DART)
         if(${_c4_needs_prover})
-            message(FATAL_ERROR "${_c4_needs_prover}=ON needs the prover, which PROVER=OFF leaves out. "
+            c4_invalid_options("${_c4_needs_prover}=ON needs the prover, which PROVER=OFF leaves out. "
                 "Turn ${_c4_needs_prover} off for a verifier-only build, or keep PROVER=ON.")
         endif()
     endforeach()
@@ -455,13 +462,9 @@ add_definitions(-DC4_BUILD_CONFIG_PATH="${CMAKE_BINARY_DIR}/c4_build_config.h")
 # Add the binary directory to the include path for generated headers
 include_directories(${CMAKE_BINARY_DIR})
 
-# Validate option combinations that cannot work, so they fail here with a readable
-# message instead of a compile or link error later. scripts/test_cmake_flags.sh
-# checks these messages (it matches the "Invalid CMake option combination" prefix).
+# More option combinations that can not work (c4_invalid_options, see above).
 # This runs after all bindings / EMBEDDED overrides above, so forced values count.
-function(c4_invalid_options msg)
-    message(FATAL_ERROR "Invalid CMake option combination: ${msg}")
-endfunction()
+# Components that need the prover are checked in the PROVER=OFF block above.
 
 if(NOT CHAIN_ETH)
     c4_invalid_options("CHAIN_ETH=OFF is not supported. The verifier core, the CLI and all other chain modules (CHAIN_OP, CHAIN_EEZ, CHAIN_ARB) are built on the Ethereum module.")
@@ -469,11 +472,8 @@ endif()
 if(PROVER AND NOT VERIFIER)
     c4_invalid_options("PROVER requires VERIFIER=ON (the prover links the verifier). Set -DVERIFIER=ON or -DPROVER=OFF.")
 endif()
-if(CLI AND NOT (PROVER AND VERIFIER))
-    c4_invalid_options("CLI requires PROVER=ON and VERIFIER=ON. Set -DCLI=OFF for a verifier-only or prover-only build.")
-endif()
-if(HTTP_SERVER AND NOT (PROVER AND VERIFIER))
-    c4_invalid_options("HTTP_SERVER requires PROVER=ON and VERIFIER=ON.")
+if(CLI AND NOT VERIFIER)
+    c4_invalid_options("CLI requires VERIFIER=ON (all CLI tools link the verifier). Set -DCLI=OFF.")
 endif()
 
 # Add core libraries first

@@ -116,10 +116,13 @@ static void check_verify_init(const method_case_t* c) {
 /**
  * Checks that the unified RPC API rejects a disabled method before doing any I/O.
  *
+ * Uses the remote prover mode, which also works in verifier-only builds (PROVER=OFF),
+ * where the local modes are refused.
+ *
  * @param c the case to check
  */
 static void check_rpc_api(const method_case_t* c) {
-  c4_rpc_ctx_t* ctx = c4_rpc_ctx_create(c->method, c->params, C4_CHAIN_MAINNET, 0, 0, C4_PROVER_MODE_LOCAL);
+  c4_rpc_ctx_t* ctx = c4_rpc_ctx_create(c->method, c->params, C4_CHAIN_MAINNET, 0, 0, C4_PROVER_MODE_REMOTE);
   if (!ctx) {
     fail(c, "c4_rpc_ctx_create returned NULL", NULL);
     return;

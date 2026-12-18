@@ -72,7 +72,8 @@ C4_VERSION_PURE uint32_t c4_current_version_number(void) {
 
 void c4_print_version(FILE* out, const char* program_name) {
   fprintf(out, "%s version %s\n", program_name, c4_client_version);
-  fprintf(out, "Protocol Version: %d.%d.%d\n",
+  fprintf(out, "\nBuild Configuration:\n");
+  fprintf(out, "  Protocol Version:      %d.%d.%d\n",
           VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH);
 
 #ifdef C4_BUILD_CONFIG_PATH
