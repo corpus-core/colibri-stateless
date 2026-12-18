@@ -52,8 +52,20 @@ for (const [id, name] of OP_STACK) {
   assert.deepStrictEqual(chain.prover, [`https://${name}.colibri-proof.tech`]);
   assert.strictEqual(chain.eth_rpc[0], `https://${name}.colibri-proof.tech/execution`);
   assert(chain.eth_rpc.length > 1, `${name} needs a public execution RPC beside the prover`);
-  assert.deepStrictEqual(chain.beacon_api, ['https://mainnet.colibri-proof.tech/consensus']);
-  assert.deepStrictEqual(chain.checkpointz, ['https://mainnet.colibri-proof.tech/consensus']);
+  // The colibri consensus proxy stays first for regular beacon traffic. The checkpointz
+  // anchor vouches for the prover's data, so it must come first from a beacon API the
+  // prover operator does not run; both public ones send CORS headers, so browsers reach
+  // them too (public checkpointz servers do not).
+  assert.deepStrictEqual(chain.beacon_api, [
+    'https://mainnet.colibri-proof.tech/consensus',
+    'https://gateway.tenderly.co/public/mainnet',
+    'https://ethereum-beacon-api.publicnode.com',
+  ]);
+  assert.deepStrictEqual(chain.checkpointz, [
+    'https://gateway.tenderly.co/public/mainnet',
+    'https://ethereum-beacon-api.publicnode.com',
+    'https://mainnet.colibri-proof.tech/consensus',
+  ]);
 }
 
 for (const [id, head] of Object.entries(EXPECTED_PROVER_HEAD)) {

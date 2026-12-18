@@ -146,17 +146,41 @@ pub fn default_beacon_apis(chain_id: u64) -> Vec<String> {
             "https://plataberget.colibri-proof.tech/consensus".into(),
             "https://beacon.glamsterdam-devnet-8.ethpandaops.io/".into(),
         ],
-        ROLLUPX => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ROLLUPX => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
         ARBITRUM => vec![
             "https://mainnet.colibri-proof.tech/consensus".into(),
             "https://gateway.tenderly.co/public/mainnet".into(),
             "https://ethereum-beacon-api.publicnode.com".into(),
         ],
-        BASE => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        OPTIMISM => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        UNICHAIN => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        ZORA => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        INK => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        BASE => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
+        OPTIMISM => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
+        UNICHAIN => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
+        ZORA => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
+        INK => vec![
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+        ],
         _ => vec![],
     }
 }
@@ -180,16 +204,40 @@ pub fn default_checkpointz(chain_id: u64) -> Vec<String> {
         GNOSIS => vec!["https://checkpoint.gnosischain.com".into()],
         CHIADO => vec!["https://checkpoint.chiadochain.net".into()],
         PLATABERGET => vec!["https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io".into()],
-        ROLLUPX => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        ROLLUPX => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
         ARBITRUM => vec![
             "https://sync-mainnet.beaconcha.in".into(),
             "https://mainnet.checkpoint.sigp.io".into(),
         ],
-        BASE => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        OPTIMISM => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        UNICHAIN => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        ZORA => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
-        INK => vec!["https://mainnet.colibri-proof.tech/consensus".into()],
+        BASE => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
+        OPTIMISM => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
+        UNICHAIN => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
+        ZORA => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
+        INK => vec![
+            "https://gateway.tenderly.co/public/mainnet".into(),
+            "https://ethereum-beacon-api.publicnode.com".into(),
+            "https://mainnet.colibri-proof.tech/consensus".into(),
+        ],
         _ => vec![],
     }
 }
