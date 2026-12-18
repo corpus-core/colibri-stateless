@@ -122,17 +122,41 @@ object DefaultChains {
                 "https://plataberget.colibri-proof.tech/consensus",
                 "https://beacon.glamsterdam-devnet-8.ethpandaops.io/",
             )
-        BigInteger.valueOf(696991L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
+        BigInteger.valueOf(696991L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
         BigInteger.valueOf(42161L) -> arrayOf(
                 "https://mainnet.colibri-proof.tech/consensus",
                 "https://gateway.tenderly.co/public/mainnet",
                 "https://ethereum-beacon-api.publicnode.com",
             )
-        BigInteger.valueOf(8453L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(10L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(130L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(7777777L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(57073L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
+        BigInteger.valueOf(8453L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
+        BigInteger.valueOf(10L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
+        BigInteger.valueOf(130L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
+        BigInteger.valueOf(7777777L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
+        BigInteger.valueOf(57073L) -> arrayOf(
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            )
         else -> emptyArray()
     }
 
@@ -155,16 +179,40 @@ object DefaultChains {
         BigInteger.valueOf(100L) -> arrayOf("https://checkpoint.gnosischain.com")
         BigInteger.valueOf(10200L) -> arrayOf("https://checkpoint.chiadochain.net")
         BigInteger("7091047534") -> arrayOf("https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io")
-        BigInteger.valueOf(696991L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
+        BigInteger.valueOf(696991L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
         BigInteger.valueOf(42161L) -> arrayOf(
                 "https://sync-mainnet.beaconcha.in",
                 "https://mainnet.checkpoint.sigp.io",
             )
-        BigInteger.valueOf(8453L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(10L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(130L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(7777777L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
-        BigInteger.valueOf(57073L) -> arrayOf("https://mainnet.colibri-proof.tech/consensus")
+        BigInteger.valueOf(8453L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
+        BigInteger.valueOf(10L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
+        BigInteger.valueOf(130L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
+        BigInteger.valueOf(7777777L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
+        BigInteger.valueOf(57073L) -> arrayOf(
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            )
         else -> emptyArray()
     }
 

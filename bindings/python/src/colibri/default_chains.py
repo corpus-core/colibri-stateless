@@ -114,17 +114,41 @@ _BEACON_APIS = {
         "https://plataberget.colibri-proof.tech/consensus",
         "https://beacon.glamsterdam-devnet-8.ethpandaops.io/",
     ],  # plataberget
-    696991: ["https://mainnet.colibri-proof.tech/consensus"],  # rollupx
+    696991: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # rollupx
     42161: [
         "https://mainnet.colibri-proof.tech/consensus",
         "https://gateway.tenderly.co/public/mainnet",
         "https://ethereum-beacon-api.publicnode.com",
     ],  # arbitrum
-    8453: ["https://mainnet.colibri-proof.tech/consensus"],  # base
-    10: ["https://mainnet.colibri-proof.tech/consensus"],  # optimism
-    130: ["https://mainnet.colibri-proof.tech/consensus"],  # unichain
-    7777777: ["https://mainnet.colibri-proof.tech/consensus"],  # zora
-    57073: ["https://mainnet.colibri-proof.tech/consensus"],  # ink
+    8453: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # base
+    10: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # optimism
+    130: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # unichain
+    7777777: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # zora
+    57073: [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+    ],  # ink
 }
 
 _CHECKPOINTZ = {
@@ -144,16 +168,40 @@ _CHECKPOINTZ = {
     100: ["https://checkpoint.gnosischain.com"],  # gnosis
     10200: ["https://checkpoint.chiadochain.net"],  # chiado
     7091047534: ["https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io"],  # plataberget
-    696991: ["https://mainnet.colibri-proof.tech/consensus"],  # rollupx
+    696991: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # rollupx
     42161: [
         "https://sync-mainnet.beaconcha.in",
         "https://mainnet.checkpoint.sigp.io",
     ],  # arbitrum
-    8453: ["https://mainnet.colibri-proof.tech/consensus"],  # base
-    10: ["https://mainnet.colibri-proof.tech/consensus"],  # optimism
-    130: ["https://mainnet.colibri-proof.tech/consensus"],  # unichain
-    7777777: ["https://mainnet.colibri-proof.tech/consensus"],  # zora
-    57073: ["https://mainnet.colibri-proof.tech/consensus"],  # ink
+    8453: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # base
+    10: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # optimism
+    130: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # unichain
+    7777777: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # zora
+    57073: [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+    ],  # ink
 }
 
 def default_provers(chain_id: int) -> List[str]:

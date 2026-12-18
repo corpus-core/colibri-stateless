@@ -153,7 +153,11 @@ enum DefaultChains {
                 "https://beacon.glamsterdam-devnet-8.ethpandaops.io/",
             ]
         case 696991:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         case 42161:
             return [
                 "https://mainnet.colibri-proof.tech/consensus",
@@ -161,15 +165,35 @@ enum DefaultChains {
                 "https://ethereum-beacon-api.publicnode.com",
             ]
         case 8453:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         case 10:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         case 130:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         case 7777777:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         case 57073:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://mainnet.colibri-proof.tech/consensus",
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+            ]
         default:
             return []
         }
@@ -200,22 +224,46 @@ enum DefaultChains {
         case 7091047534:
             return ["https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io"]
         case 696991:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         case 42161:
             return [
                 "https://sync-mainnet.beaconcha.in",
                 "https://mainnet.checkpoint.sigp.io",
             ]
         case 8453:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         case 10:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         case 130:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         case 7777777:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         case 57073:
-            return ["https://mainnet.colibri-proof.tech/consensus"]
+            return [
+                "https://gateway.tenderly.co/public/mainnet",
+                "https://ethereum-beacon-api.publicnode.com",
+                "https://mainnet.colibri-proof.tech/consensus",
+            ]
         default:
             return []
         }

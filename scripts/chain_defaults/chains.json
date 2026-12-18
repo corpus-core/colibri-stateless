@@ -155,9 +155,13 @@
         "https://rollupx.eez.dev/rpc/l2"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [
@@ -205,9 +209,13 @@
         "https://base-rpc.publicnode.com"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [
@@ -230,9 +238,13 @@
         "https://optimism-rpc.publicnode.com"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [
@@ -253,9 +265,13 @@
         "https://unichain-rpc.publicnode.com"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [
@@ -275,9 +291,13 @@
         "https://rpc.zora.energy"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [
@@ -297,9 +317,13 @@
         "https://rpc-gel.inkonchain.com"
       ],
       "beacon_api": [
-        "https://mainnet.colibri-proof.tech/consensus"
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com"
       ],
       "checkpointz": [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
         "https://mainnet.colibri-proof.tech/consensus"
       ],
       "prover": [

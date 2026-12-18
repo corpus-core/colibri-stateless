@@ -213,7 +213,10 @@ export async function handle_request(runtime: C4Runtime, req: DataRequest, conf:
     if (!req.type || req.type === 'eth_rpc') servers = ethRpcServers(runtime, req, conf);
     else switch (req.type) {
     case 'checkpointz':
-      servers = [...(conf.checkpointz || []), ...(conf.beacon_apis || []), ...(conf.prover || [])];
+      // The checkpointz answer is the trust anchor that vouches for what the prover sends
+      // (bootstrap root, CheckpointProof cross-check). The prover must never be asked for it:
+      // it would then supply its own anchor. Same server list as the other bindings.
+      servers = [...(conf.checkpointz || []), ...(conf.beacon_apis || [])];
       break;
     case 'beacon_api':
       servers = [...(conf.beacon_apis || []), ...(conf.prover || [])];

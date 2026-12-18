@@ -144,17 +144,41 @@ List<String> defaultBeaconApis(int chainId) {
         "https://plataberget.colibri-proof.tech/consensus",
         "https://beacon.glamsterdam-devnet-8.ethpandaops.io/",
       ],
-    696991 => ["https://mainnet.colibri-proof.tech/consensus"],
+    696991 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
     42161 => [
         "https://mainnet.colibri-proof.tech/consensus",
         "https://gateway.tenderly.co/public/mainnet",
         "https://ethereum-beacon-api.publicnode.com",
       ],
-    8453 => ["https://mainnet.colibri-proof.tech/consensus"],
-    10 => ["https://mainnet.colibri-proof.tech/consensus"],
-    130 => ["https://mainnet.colibri-proof.tech/consensus"],
-    7777777 => ["https://mainnet.colibri-proof.tech/consensus"],
-    57073 => ["https://mainnet.colibri-proof.tech/consensus"],
+    8453 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
+    10 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
+    130 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
+    7777777 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
+    57073 => [
+        "https://mainnet.colibri-proof.tech/consensus",
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+      ],
     _ => <String>[],
   };
 }
@@ -178,16 +202,40 @@ List<String> defaultCheckpointz(int chainId) {
     100 => ["https://checkpoint.gnosischain.com"],
     10200 => ["https://checkpoint.chiadochain.net"],
     7091047534 => ["https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io"],
-    696991 => ["https://mainnet.colibri-proof.tech/consensus"],
+    696991 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
     42161 => [
         "https://sync-mainnet.beaconcha.in",
         "https://mainnet.checkpoint.sigp.io",
       ],
-    8453 => ["https://mainnet.colibri-proof.tech/consensus"],
-    10 => ["https://mainnet.colibri-proof.tech/consensus"],
-    130 => ["https://mainnet.colibri-proof.tech/consensus"],
-    7777777 => ["https://mainnet.colibri-proof.tech/consensus"],
-    57073 => ["https://mainnet.colibri-proof.tech/consensus"],
+    8453 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
+    10 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
+    130 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
+    7777777 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
+    57073 => [
+        "https://gateway.tenderly.co/public/mainnet",
+        "https://ethereum-beacon-api.publicnode.com",
+        "https://mainnet.colibri-proof.tech/consensus",
+      ],
     _ => <String>[],
   };
 }

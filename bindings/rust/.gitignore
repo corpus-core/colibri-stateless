@@ -34,3 +34,5 @@ Thumbs.db
 # Test artifacts and temporary files
 /states_*
 /sync_*
+# Written by the release workflow before `cargo publish` (see build.rs)
+/native-checksums.txt

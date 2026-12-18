@@ -27,6 +27,8 @@ include = [
     "LICENSE",
     "wrapper.h",
     "fetchcontent-deps.txt",
+    # Written by the release workflow: SHA-256 of every prebuilt archive (see build.rs).
+    "native-checksums.txt",
 ]
 
 [features]
@@ -71,6 +73,8 @@ async-trait = { version = "0.1", optional = true }
 
 [build-dependencies]
 cmake = "0.1"
+# Verifies the prebuilt native archive against the digest pinned in `native-checksums.txt`.
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

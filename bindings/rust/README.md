@@ -89,7 +89,11 @@ static archive. Where that archive comes from depends on your build:
   the GitHub Release matching the crate version. Supported targets:
   `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
   `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`. Without the feature
-  `build.rs` never downloads anything itself.
+  `build.rs` never downloads anything itself. The archive is linked only
+  if its SHA-256 matches the digest in `native-checksums.txt`, which the
+  release workflow ships inside the published crate; a mismatch fails the
+  build, and a crate without that file does not download at all. The
+  download is HTTPS-only with connect and total timeouts.
 - **Monorepo checkout** (including a Cargo git dependency) --
   `build.rs` shells out to CMake and links the just-built archives.
   Requires CMake ≥ 3.20 and a C compiler. The CMake tree is placed

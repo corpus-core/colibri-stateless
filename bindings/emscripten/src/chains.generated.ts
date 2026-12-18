@@ -112,9 +112,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://rollupx.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 2000,
@@ -147,9 +151,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://base.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 200,
@@ -163,9 +171,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://optimism.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 2000,
@@ -179,9 +191,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://unichain.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 1000,
@@ -194,9 +210,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://zora.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 2000,
@@ -209,9 +229,13 @@ export const default_config: {
     ],
     beacon_apis: [
       "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
     ],
     prover: ["https://ink.colibri-proof.tech"],
     checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
       "https://mainnet.colibri-proof.tech/consensus",
     ],
     pollingInterval: 1000,
