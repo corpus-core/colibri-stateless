@@ -379,10 +379,15 @@ bytes_t bytes_read(char* filename);
 
 /**
  * converts a hex string to a bytes_t.
+ *
+ * An optional `0x` prefix is skipped and an odd number of digits is padded with a leading zero.
+ * Nothing is written unless the whole result fits into `buffer.len`.
+ *
  * @param hexstring the hex string to convert
- * @param len the length of the hex string
+ * @param len the length of the hex string (`-1` = use `strlen(hexstring)`)
  * @param buffer the buffer to store the result
- * @return the length of the bytes written into the buffer
+ * @return the length of the bytes written into the buffer, or `-1` if the input is NULL,
+ *         contains a non-hex character or does not fit into `buffer`
  */
 int hex_to_bytes(const char* hexstring, int len, bytes_t buffer);
 

@@ -23,6 +23,7 @@ const doc_files = [
     "chains/eth/tsa.md",
     "chains/eth/benchmark.md",
     "limits.md",
+    "input_validation.md",
     "chains/eth/server/PERIOD_STORE.md",
 
     // adding a new chain (CMake helpers, runtime hooks, EXTRA_CHAIN)
