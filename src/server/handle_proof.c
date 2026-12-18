@@ -558,7 +558,7 @@ void c4_prover_handle_request(request_t* req) {
                client_ptr);
 
       buffer_t buf = {0};
-      bprintf(&buf, "{\"error\":\"%s\"}", ctx->state.error);
+      bprintf(&buf, "{\"error\":\"%S\"}", ctx->state.error ? ctx->state.error : "unknown error");
       respond(req, buf.data, 500, "application/json", ctx->compute_units, false);
       buffer_free(&buf);
       prover_request_free(req, 0);

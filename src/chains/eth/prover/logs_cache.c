@@ -607,14 +607,14 @@ static c4_status_t backfill_cache(prover_ctx_t* ctx, log_cache_state_t* st) {
     // Nothing to backfill — range should already be in cache.
     // If it is not, the range is simply not coverable.
     if (!c4_eth_logs_cache_has_range(st->from_block, st->to_block))
-      THROW_ERROR_WITH("logs_cache: requested range [%l, %l] exceeds cache capacity (%u blocks, oldest cached: %l)",
+      THROW_ERROR_WITH("logs_cache: requested range [%l, %l] exceeds cache capacity (%d blocks, oldest cached: %l)",
                        st->from_block, st->to_block, g_cache.blocks_limit, cache_start);
     st->backfill_done = true;
     return C4_SUCCESS;
   }
 
   if (effective_from > st->from_block)
-    THROW_ERROR_WITH("logs_cache: requested fromBlock %l is too old, cache can only reach back to %l (limit %u)",
+    THROW_ERROR_WITH("logs_cache: requested fromBlock %l is too old, cache can only reach back to %l (limit %d)",
                      st->from_block, effective_from, g_cache.blocks_limit);
 
   uint32_t needed = (uint32_t) (cache_start - effective_from);
@@ -650,7 +650,7 @@ static c4_status_t backfill_cache(prover_ctx_t* ctx, log_cache_state_t* st) {
     c4_eth_logs_cache_add_block(st->backfill_from + i, block_bloom, st->backfill_receipts[i]);
   }
   st->backfill_done = true;
-  log_info("logs_cache: backfilled %u blocks [%l, %l)", st->backfill_count, st->backfill_from, st->backfill_from + st->backfill_count);
+  log_info("logs_cache: backfilled %d blocks [%l, %l)", st->backfill_count, st->backfill_from, st->backfill_from + st->backfill_count);
   return C4_SUCCESS;
 }
 

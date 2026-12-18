@@ -484,7 +484,7 @@ static void reorg_recovery_cb(client_t* client, void* data, data_request_t* r) {
       }
       reorg_retries++;
       reorg_recovery_slot--;
-      log_warn("period_store: reorg recovery slot fetch returned 404; trying slot %l (attempt %u)", reorg_recovery_slot, reorg_retries);
+      log_warn("period_store: reorg recovery slot fetch returned 404; trying slot %l (attempt %d)", reorg_recovery_slot, reorg_retries);
       safe_free(err);
       fetch_header_by_slot(reorg_recovery_slot, &bf_ctx.current);
       return;

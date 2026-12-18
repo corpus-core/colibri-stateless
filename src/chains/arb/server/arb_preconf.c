@@ -214,7 +214,7 @@ static void arb_preconf_rpc_cb(client_t* client, void* data, data_request_t* rpc
   // A null is not "method missing": falling through to `eth_getBlockByHash` would only repeat the race.
   if (arb_header_not_ready(root)) {
     if (rpc && c4_state_retry_after(rpc, ARB_HEADER_NULL_DELAY_MS, ARB_HEADER_NULL_RETRIES)) {
-      log_info("arb header is not on the node yet, retrying in %u ms", (unsigned) ARB_HEADER_NULL_DELAY_MS);
+      log_info("arb header is not on the node yet, retrying in %d ms", (uint32_t) ARB_HEADER_NULL_DELAY_MS);
       c4_add_request(&arb_rpc_client, rpc, ctx, arb_preconf_rpc_cb);
       return;
     }
