@@ -231,7 +231,55 @@ static bool eth_has_unproofable_block_tag(char* method, json_t params) {
   return eth_json_is_unproofable_tag(json_at(params, idx));
 }
 
+/**
+ * Checks whether the verifier for a known method was compiled into this build.
+ *
+ * The `ETH_*` CMake options (`ETH_CALL`, `ETH_ACCOUNT`, `ETH_BLOCK`, `ETH_TX`,
+ * `ETH_RECEIPT`, `ETH_LOGS`, `ETH_UTIL`) remove whole verifier modules. A method
+ * whose module is missing must be reported as `METHOD_NOT_SUPPORTED` up front,
+ * instead of fetching a proof that can never be verified.
+ *
+ * @param method the RPC method name
+ * @return false if the method belongs to a verifier module that is disabled in this build
+ */
+static bool eth_method_enabled(const char* method) {
+#if !defined(ETH_CALL) || !defined(EVMONE)
+  // without an EVM the call verifier is compiled in, but can not execute anything
+  if (strcmp(method, "eth_call") == 0 || strcmp(method, "eth_estimateGas") == 0 ||
+      strcmp(method, "colibri_simulateTransaction") == 0) return false;
+#endif
+#ifndef ETH_ACCOUNT
+  if (strcmp(method, "eth_getProof") == 0 || strcmp(method, "eth_getBalance") == 0 ||
+      strcmp(method, "eth_getCode") == 0 || strcmp(method, "eth_getTransactionCount") == 0 ||
+      strcmp(method, "eth_getStorageAt") == 0) return false;
+#endif
+#ifndef ETH_BLOCK
+  if (strcmp(method, "eth_getBlockByHash") == 0 || strcmp(method, "eth_getBlockByNumber") == 0 ||
+      strcmp(method, "eth_blockNumber") == 0 || strcmp(method, "eth_getBlockHeader") == 0 ||
+      strcmp(method, "eth_blobBaseFee") == 0 || strcmp(method, "eth_maxPriorityFeePerGas") == 0) return false;
+#endif
+#ifndef ETH_TX
+  if (strcmp(method, "eth_getTransactionByHash") == 0 ||
+      strcmp(method, "eth_getTransactionByBlockHashAndIndex") == 0 ||
+      strcmp(method, "eth_getTransactionByBlockNumberAndIndex") == 0) return false;
+#endif
+#ifndef ETH_RECEIPT
+  if (strcmp(method, "eth_getTransactionReceipt") == 0 || strcmp(method, "eth_getBlockReceipts") == 0) return false;
+#endif
+#ifndef ETH_LOGS
+  if (strcmp(method, "eth_getLogs") == 0 || strcmp(method, "eth_verifyLogs") == 0) return false;
+#endif
+#ifndef ETH_UTIL
+  for (int i = 0; i < sizeof(local_methods) / sizeof(local_methods[0]); i++) {
+    if (strcmp(method, local_methods[i]) == 0) return false;
+  }
+#endif
+  (void) method;
+  return true;
+}
+
 method_type_t c4_eth_classify_method(char* method, json_t params, verify_flags_t flags) {
+  if (!eth_method_enabled(method)) return METHOD_NOT_SUPPORTED;
   for (int i = 0; i < sizeof(proofable_methods) / sizeof(proofable_methods[0]); i++) {
     if (strcmp(method, proofable_methods[i]) == 0) {
       // Unprovable block tags (pending/earliest) fall back to a direct RPC call.

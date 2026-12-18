@@ -62,7 +62,7 @@ c4_status_t c4_verify_init(verify_ctx_t* ctx, bytes_t request_bytes, char* metho
     if (method_type == METHOD_UNDEFINED)
       THROW_ERROR("method not known");
     else if (method_type == METHOD_NOT_SUPPORTED)
-      THROW_ERROR("method not supported");
+      THROW_ERROR_WITH("method %s not supported (not implemented or disabled at build time)", method);
     else if (method_type == METHOD_PROOFABLE)
       THROW_ERROR("missing proof!");
     INIT_EMPTY_SSZ_OBJ(ctx->data);

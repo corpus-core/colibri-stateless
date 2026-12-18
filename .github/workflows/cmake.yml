@@ -17,6 +17,8 @@ jobs:
         run: node scripts/chain_defaults/generate.js --check
       - name: Check chain-defaults spec invariants
         run: node scripts/chain_defaults/test_spec.js
+      - name: Check that --version covers all CMake options
+        run: scripts/test_cmake_flags.sh --check-build-config
 
   build-embedded:
     runs-on: ubuntu-latest

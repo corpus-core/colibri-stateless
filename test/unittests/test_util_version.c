@@ -71,6 +71,12 @@ void test_print_version(void) {
   TEST_ASSERT_TRUE(strstr(buffer, "Build Configuration") != NULL);
   TEST_ASSERT_TRUE(strstr(buffer, "Protocol Version") != NULL);
 
+  // The options come from the generated c4_build_config.h (src/util/build_config.cmake).
+  // The test binaries are always built with CHAIN_ETH and TEST, so these must be enabled.
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buffer, "Chain Support:"), buffer);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buffer, "Ethereum:              enabled"), buffer);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(buffer, "Test Mode:             enabled"), buffer);
+
   fclose(temp);
 }
 

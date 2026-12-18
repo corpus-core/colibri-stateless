@@ -11,6 +11,7 @@ Tests use the [Unity](https://github.com/ThrowTheSwitch/Unity) framework (v2.5.2
 | `unittests/` | Unit test source files (`test_*.c`) -- auto-discovered by CMake |
 | `data/` | Test data (JSON fixtures, SSZ test data, recorded responses) |
 | `embedded/` | Embedded system tests (ARM Cortex-A15) |
+| `cmake_flags/` | CMake option matrix runtime check, driven by `scripts/test_cmake_flags.sh` (see its README) |
 | `valgrind/` | Valgrind memory testing configuration |
 
 ## Test File Pattern
