@@ -90,6 +90,18 @@ char*    c4_ps_ensure_period_dir(uint64_t period);
 /** Builds ZK sync proof artifacts for `period` when ZK prover key is configured. */
 void     c4_build_zk_sync_proof_data(uint64_t period);
 
+/**
+ * Returns whether `{period}/zk_proof.ssz` exists and was packed for the current guest,
+ * i.e. its leading `vk_hash` equals `VK_PROGRAM_HASH`.
+ *
+ * A file packed before a guest rotation keeps the previous `vk_hash`; it must be
+ * rebuilt instead of being treated as packed.
+ *
+ * @param period sync-committee period whose packed ZK sync data is checked
+ * @return true when the file exists and its `vk_hash` is the pinned program hash
+ */
+bool     c4_ps_zk_proof_ssz_is_current(uint64_t period);
+
 // ---- Blocks root verification marker (`C4_PS_BLOCKS_ROOT_BIN`) ----
 //
 // The file is written after a period's blocks_root is verified against

@@ -473,6 +473,82 @@ void test_period_store_lcu_cache_drops_zero_slot(void) {
   safe_free(wire.data);
 }
 
+#ifdef ETH_ZKPROOF
+#include "../../src/chains/eth/zk_verifier/zk_verifier_constants.h"
+
+/**
+ * Writes `data` to `{period_store}/{period}/{name}`, creating the period dir.
+ *
+ * @param period period directory to write into
+ * @param name file name inside the period directory
+ * @param data bytes to write
+ */
+static void write_ps_file(uint64_t period, const char* name, bytes_t data) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%llu", g_ps_path, (unsigned long long) period);
+  ensure_dir(path);
+  snprintf(path, sizeof(path), "%s/%llu/%s", g_ps_path, (unsigned long long) period, name);
+  FILE* f = fopen(path, "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fwrite(data.data, 1, data.len, f);
+  fclose(f);
+}
+
+/**
+ * Removes `{period_store}/{period}/{name}` if present.
+ *
+ * @param period period directory
+ * @param name file name inside the period directory
+ */
+static void remove_ps_file(uint64_t period, const char* name) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%llu/%s", g_ps_path, (unsigned long long) period, name);
+  remove(path);
+}
+
+// A zk_proof.ssz packed for the previous guest must count as stale, and a Groth16
+// proof that does not verify against the current guest must never be packed (the
+// packed file would be stamped with the current vk_hash).
+void test_zk_proof_ssz_of_another_guest_is_stale(void) {
+  const uint64_t period        = 990001;
+  uint8_t        packed[64]    = {0};
+  const uint8_t  previous[32]  = {0x00, 0x3a, 0xe9, 0x2c, 0x18, 0x86, 0x64, 0x4d, 0x1d, 0xf6, 0x02, 0xb0, 0x4d, 0xac, 0x5e, 0xfe,
+                                  0x65, 0x9a, 0x3d, 0xc1, 0x9b, 0xaa, 0x4a, 0x93, 0xd2, 0x68, 0x49, 0x43, 0x60, 0x6e, 0x47, 0xf6};
+  uint8_t        g16[356]      = {0};
+  uint8_t        pub[168]      = {0};
+  char           path[700];
+
+  remove_ps_file(period, "zk_proof.ssz");
+  TEST_ASSERT_FALSE(c4_ps_zk_proof_ssz_is_current(period));
+
+  memcpy(packed, VK_PROGRAM_HASH, 32);
+  write_ps_file(period, "zk_proof.ssz", bytes(packed, sizeof(packed)));
+  TEST_ASSERT_TRUE(c4_ps_zk_proof_ssz_is_current(period));
+
+  write_ps_file(period, "zk_proof.ssz", bytes(previous, 16));
+  TEST_ASSERT_FALSE(c4_ps_zk_proof_ssz_is_current(period));
+
+  memcpy(packed, previous, 32);
+  write_ps_file(period, "zk_proof.ssz", bytes(packed, sizeof(packed)));
+  TEST_ASSERT_FALSE(c4_ps_zk_proof_ssz_is_current(period));
+
+  // Stale file and a Groth16 proof that does not verify: nothing is packed, so the
+  // stale file stays as it is (the prover refuses to serve it, see historic_proof_zk.c).
+  write_ps_file(period, "zk_proof_g16.bin", bytes(g16, sizeof(g16)));
+  write_ps_file(period, "zk_pub.bin", bytes(pub, sizeof(pub)));
+  c4_build_zk_sync_proof_data(period);
+  snprintf(path, sizeof(path), "%s/%llu/zk_proof.ssz", g_ps_path, (unsigned long long) period);
+  bytes_t after = bytes_read(path);
+  TEST_ASSERT_EQUAL_UINT32(sizeof(packed), after.len);
+  TEST_ASSERT_EQUAL_MEMORY(previous, after.data, 32);
+  safe_free(after.data);
+
+  remove_ps_file(period, "zk_proof.ssz");
+  remove_ps_file(period, "zk_proof_g16.bin");
+  remove_ps_file(period, "zk_pub.bin");
+}
+#endif
+
 int main(void) {
   UNITY_BEGIN();
 #ifdef _MSC_VER
@@ -482,6 +558,9 @@ int main(void) {
   RUN_TEST(test_lcu_wire_rejects_without_finality);
   RUN_TEST(test_period_store_lcu_cache_read);
   RUN_TEST(test_period_store_lcu_cache_drops_zero_slot);
+#ifdef ETH_ZKPROOF
+  RUN_TEST(test_zk_proof_ssz_of_another_guest_is_stale);
+#endif
 #endif
   return UNITY_END();
 }

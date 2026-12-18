@@ -115,12 +115,51 @@ static void files_read_cb(void* user_data, file_data_t* files, int num_files) {
       .data = ssz_builder_to_bytes(&builder).bytes,
       .path = bprintf(NULL, "%s/%l/" C4_PS_ZK_PROOF_SSZ, eth_config.period_store, period)};
 
-  c4_write_files_uv(ctx, files_write_cb, &file, 1, O_RDWR | O_CREAT, 0666);
+  c4_write_files_uv(ctx, files_write_cb, &file, 1, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+}
+
+bool c4_ps_zk_proof_ssz_is_current(uint64_t period) {
+  char*   path   = bprintf(NULL, "%s/%l/" C4_PS_ZK_PROOF_SSZ, eth_config.period_store, period);
+  uint8_t vk[32] = {0};
+  FILE*   f      = fopen(path, "rb");
+  bool    ok     = f && fread(vk, 1, sizeof(vk), f) == sizeof(vk) && memcmp(vk, VK_PROGRAM_HASH, sizeof(vk)) == 0;
+  if (f) fclose(f);
+  safe_free(path);
+  return ok;
+}
+
+/**
+ * Checks that the Groth16 proof of `period` verifies against the pinned guest.
+ *
+ * The packed file is stamped with `VK_PROGRAM_HASH`, so a proof of another guest
+ * (e.g. one left over from before a rotation) must never be packed.
+ *
+ * @param period sync-committee period whose `zk_proof_g16.bin` / `zk_pub.bin` are checked
+ * @return true when both files exist and the proof verifies
+ */
+static bool zk_proof_files_verify(uint64_t period) {
+  char*   proof_path = bprintf(NULL, "%s/%l/" C4_PS_ZK_PROOF_G16, eth_config.period_store, period);
+  char*   pub_path   = bprintf(NULL, "%s/%l/" C4_PS_ZK_PUB, eth_config.period_store, period);
+  bytes_t proof      = bytes_read(proof_path);
+  bytes_t pub        = bytes_read(pub_path);
+  bool    valid      = proof.data && pub.data && pub.len == C4_ZK_VERIFICATION_OUTPUT_LEN && verify_zk_proof(proof, pub);
+  safe_free(proof.data);
+  safe_free(pub.data);
+  safe_free(proof_path);
+  safe_free(pub_path);
+  return valid;
 }
 
 void c4_build_zk_sync_proof_data(uint64_t period) {
-  if (c4_ps_file_exists(period, C4_PS_ZK_PROOF_SSZ)) return;
+  if (c4_ps_file_exists(period, C4_PS_ZK_PROOF_SSZ)) {
+    if (c4_ps_zk_proof_ssz_is_current(period)) return;
+    log_warn("Prover: " C4_PS_ZK_PROOF_SSZ " of period %l was packed for another guest program, rebuilding it", period);
+  }
   if (!c4_ps_file_exists(period, C4_PS_ZK_PROOF_G16)) return;
+  if (!zk_proof_files_verify(period)) {
+    log_warn("Prover: " C4_PS_ZK_PROOF_G16 " of period %l does not verify against the current guest, not packing it", period);
+    return;
+  }
 
   zk_pack_ctx_t* ctx = safe_calloc(1, sizeof(zk_pack_ctx_t));
   ctx->period        = period;
