@@ -33,6 +33,8 @@ jobs:
       cases: ${{ steps.cases.outputs.cases }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check that --version covers all CMake options
+        run: scripts/test_cmake_flags.sh --check-build-config
       - name: Collect cases
         id: cases
         env:

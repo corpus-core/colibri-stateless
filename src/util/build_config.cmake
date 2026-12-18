@@ -10,6 +10,20 @@
 # are taken from CMake directly. Include this file at the top level after
 # `add_subdirectory(src)`, so the options of the chain modules are defined.
 
+# Every option() of the project (outside libs/, bindings/ and test/) must either be
+# shown below or be listed here. `scripts/test_cmake_flags.sh --check-build-config`
+# enforces this, so a new option can not be forgotten in --version.
+set(C4_BUILD_CONFIG_NOT_SHOWN
+  # language bindings: they do not build the CLI tools that print --version
+  C4_PYTHON DART KOTLIN SWIFT NODE_ADDON
+  # extra build artifacts / packaging, no effect on the library code
+  BUILD_KONA_BRIDGE ETH_ZKPROOF_BUILD_HOST INSTALLER COMBINED_STATIC_LIB
+  # only selects how the KZG trusted setup is stored (embedded header or file)
+  ETH_PRECOMPILE_EMBED
+  # has no implementation; without EVMONE the "EVM" line shows "none"
+  EVMLIGHT
+)
+
 # Appends one line to C4_BUILD_CONFIG_LINES.
 #   label: text shown in the output
 #   value: printed as-is (use c4_build_config_flag for booleans)
@@ -47,6 +61,8 @@ if(CMAKE_BUILD_TYPE)
   c4_build_config_line("Build Type" "${CMAKE_BUILD_TYPE}")
 endif()
 c4_build_config_flag("Test Mode" TEST)
+c4_build_config_flag("Coverage" COVERAGE)
+c4_build_config_flag("Shared Library" SHAREDLIB)
 c4_build_config_flag("Error Messages" MESSAGES)
 c4_build_config_flag("Static Memory" STATIC_MEMORY)
 c4_build_config_flag("Embedded Target" EMBEDDED)
@@ -55,6 +71,7 @@ c4_build_config_flag("WebAssembly" WASM)
 c4_build_config_section("Components")
 c4_build_config_flag("Prover" PROVER)
 c4_build_config_flag("Verifier" VERIFIER)
+c4_build_config_flag("CLI Tools" CLI)
 c4_build_config_flag("CURL Support" CURL)
 c4_build_config_flag("HTTP Server" HTTP_SERVER)
 c4_build_config_flag("GeoIP Support" HTTP_SERVER AND HTTP_SERVER_GEO)
@@ -87,13 +104,16 @@ if(CHAIN_ETH AND VERIFIER)
   else()
     c4_build_config_line("EVM" "none")
   endif()
+  # option names spelled out, so --check-build-config finds them
   set(_precompiles "")
-  if(ETH_CALL)
-    foreach(_p RIPEMD160 BN128 KZG)
-      if(PRECOMPILES_${_p})
-        list(APPEND _precompiles ${_p})
-      endif()
-    endforeach()
+  if(ETH_CALL AND PRECOMPILES_RIPEMD160)
+    list(APPEND _precompiles RIPEMD160)
+  endif()
+  if(ETH_CALL AND PRECOMPILES_BN128)
+    list(APPEND _precompiles BN128)
+  endif()
+  if(ETH_CALL AND PRECOMPILES_KZG)
+    list(APPEND _precompiles KZG)
   endif()
   if(_precompiles)
     string(REPLACE ";" ", " _precompiles "${_precompiles}")

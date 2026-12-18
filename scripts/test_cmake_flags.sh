@@ -17,6 +17,12 @@
 #   scripts/test_cmake_flags.sh <name>...       run only the named cases
 #   scripts/test_cmake_flags.sh --list          print the case names
 #   scripts/test_cmake_flags.sh --list-json     print the case names as JSON array (CI matrix)
+#   scripts/test_cmake_flags.sh --check-build-config
+#                                               only check that every option() is shown by
+#                                               --version (src/util/build_config.cmake) or
+#                                               listed there as not shown (fast, no build)
+#
+# A full run (no case names) starts with --check-build-config.
 #
 # Environment:
 #   BUILD_ROOT   directory for the build trees (default: build-flags)
@@ -85,6 +91,40 @@ CASES=(
   "minsizerel|build|$NO_L2 -DCMAKE_BUILD_TYPE=MinSizeRel"
 )
 
+# Checks that every option() of the project (outside libs/, bindings/, test/) is either
+# used in src/util/build_config.cmake (shown by --version) or listed in its
+# C4_BUILD_CONFIG_NOT_SHOWN, and that this list names no option that does not exist.
+check_build_config() {
+  local cfg="$ROOT/src/util/build_config.cmake"
+  local options not_shown used o missing="" stale=""
+  options="$(cd "$ROOT" && find . \( -path ./libs -o -path ./bindings -o -path ./test -o -path './build*' -o -path ./.git -o -path ./.claude \) -prune \
+    -o \( -name CMakeLists.txt -o -name '*.cmake' \) -print |
+    xargs grep -hoE '^[[:space:]]*option\([[:space:]]*[A-Za-z0-9_]+' | sed -E 's/.*option\([[:space:]]*//' | sort -u)"
+  # names inside the set(C4_BUILD_CONFIG_NOT_SHOWN ...) block, without comments
+  not_shown="$(awk '/set\(C4_BUILD_CONFIG_NOT_SHOWN/{f=1;next} f&&/^\)/{f=0} f' "$cfg" | sed 's/#.*//' |
+    tr -s ' \t' '\n' | grep -E '^[A-Za-z0-9_]+$' | sort -u)"
+  # the rest of the file without comments and quoted labels: an option counts as shown
+  # if its variable is used there
+  used="$(awk '/set\(C4_BUILD_CONFIG_NOT_SHOWN/{f=1;next} f&&/^\)/{f=0;next} !f' "$cfg" | sed -e 's/#.*//' -e 's/"[^"]*"//g')"
+
+  for o in $options; do
+    echo "$not_shown" | grep -qx "$o" && continue
+    echo "$used" | grep -qw "$o" || missing="$missing $o"
+  done
+  for o in $not_shown; do
+    echo "$options" | grep -qx "$o" || stale="$stale $o"
+  done
+
+  if [ -n "$missing" ] || [ -n "$stale" ]; then
+    [ -n "$missing" ] && echo "build config check: options not shown by --version:$missing" >&2
+    [ -n "$stale" ] && echo "build config check: C4_BUILD_CONFIG_NOT_SHOWN names unknown options:$stale" >&2
+    echo "  -> add them to src/util/build_config.cmake (or to C4_BUILD_CONFIG_NOT_SHOWN with a reason)" >&2
+    return 1
+  fi
+  echo "build config check: all $(echo "$options" | wc -l | tr -d ' ') options are covered by src/util/build_config.cmake"
+  return 0
+}
+
 case_field() { # <case> <index 1..3>
   echo "$1" | cut -d'|' -f"$2"
 }
@@ -109,6 +149,11 @@ if [ "${1:-}" = "--list-json" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "--check-build-config" ]; then
+  check_build_config
+  exit $?
+fi
+
 SELECTED=("$@")
 is_selected() {
   [ ${#SELECTED[@]} -eq 0 ] && return 0
@@ -123,6 +168,10 @@ for s in "${SELECTED[@]+"${SELECTED[@]}"}"; do
     exit 2
   fi
 done
+
+if [ ${#SELECTED[@]} -eq 0 ]; then
+  check_build_config || exit 1
+fi
 
 mkdir -p "$BUILD_ROOT"
 SUMMARY="$BUILD_ROOT/summary.md"
