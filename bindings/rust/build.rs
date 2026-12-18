@@ -15,7 +15,9 @@
 // 3. Published mode: when installed from crates.io the C sources are
 //    missing; with the `prebuilt` feature (default) the script downloads
 //    a prebuilt archive from GitHub Releases matching the crate version.
-//    Without it, the build never downloads anything itself.
+//    Without it, the build never downloads anything itself. A downloaded
+//    archive is linked only if its SHA-256 matches `native-checksums.txt`,
+//    which the release workflow adds to the published crate.
 //
 // `DOCS_RS=1` and `COLIBRI_SKIP_NATIVE=1` skip everything (used by
 // rustdoc and CI systems that build the native library separately).
@@ -418,25 +420,99 @@ fn archive_lib_name(p: &Path, target: &str) -> String {
     }
 }
 
+/// File in the published crate that pins the SHA-256 of every prebuilt
+/// archive of this version (`<hex digest>  <asset name>` per line, the
+/// `sha256sum` format). The release workflow writes it from the archives it
+/// uploads, right before `cargo publish`; crates.io content is immutable, so
+/// a replaced release asset no longer matches.
+const NATIVE_CHECKSUMS: &str = "native-checksums.txt";
+
+/// Looks up the pinned SHA-256 of the release archive `asset` in
+/// `NATIVE_CHECKSUMS` next to this crate's `Cargo.toml` (`manifest_dir`).
+/// Returns the lowercase hex digest, or `None` if the file or the entry is missing.
+fn pinned_checksum(manifest_dir: &Path, asset: &str) -> Option<String> {
+    let list = fs::read_to_string(manifest_dir.join(NATIVE_CHECKSUMS)).ok()?;
+    list.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let digest = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        (name == asset && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| digest.to_ascii_lowercase())
+    })
+}
+
+/// Computes the SHA-256 of the file at `path` as lowercase hex, or `None`
+/// if the file cannot be read.
+fn sha256_file(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
 /// Try to download a prebuilt static-library archive matching the
 /// current crate version and target triple. Uses `curl` and `tar`
 /// which are available on all Tier-1 platforms.
+///
+/// The archive is linked only if its SHA-256 equals the digest pinned in
+/// `native-checksums.txt` of this crate. Without a pinned digest (for
+/// example a crate packaged outside the release workflow) nothing is
+/// downloaded.
 fn fetch_prebuilt(target: &str) -> Option<LinkSetup> {
     let version = env::var("CARGO_PKG_VERSION").ok()?;
     let out_dir = PathBuf::from(env::var("OUT_DIR").ok()?);
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").ok()?);
     let extract_dir = out_dir.join("prebuilt");
+    let asset = format!("colibri-native-{target}.tar.gz");
 
+    println!("cargo:rerun-if-changed={NATIVE_CHECKSUMS}");
+    let Some(expected) = pinned_checksum(&manifest_dir, &asset) else {
+        eprintln!(
+            "cargo:warning=No SHA-256 for {asset} pinned in {NATIVE_CHECKSUMS}; refusing to download an unverified native archive"
+        );
+        return None;
+    };
+
+    // The sentinel records the digest it was extracted from, so a changed pin
+    // (or an extraction from before this check existed) triggers a fresh download.
     let sentinel = extract_dir.join(".ok");
-    if !sentinel.exists() {
-        let asset = format!("colibri-native-{target}.tar.gz");
+    let sentinel_value = format!("{version} {expected}\n");
+    if fs::read_to_string(&sentinel).ok().as_deref() != Some(sentinel_value.as_str()) {
         let url = format!(
             "https://github.com/corpus-core/colibri-stateless/releases/download/v{version}/{asset}"
         );
         let archive_path = out_dir.join(&asset);
+        let _ = fs::remove_dir_all(&extract_dir);
 
         if !download(&url, &archive_path) {
             eprintln!("cargo:warning=Could not download {url}");
             return None;
+        }
+        match sha256_file(&archive_path) {
+            Some(actual) if actual == expected => {}
+            actual => {
+                let _ = fs::remove_file(&archive_path);
+                panic!(
+                    "colibri-stateless: SHA-256 mismatch for {asset}: expected {expected}, got {}. \
+                     The release archive does not match the digest published with this crate.",
+                    actual.as_deref().unwrap_or("<unreadable>")
+                );
+            }
         }
         fs::create_dir_all(&extract_dir).ok()?;
         let ok = Command::new("tar")
@@ -451,7 +527,7 @@ fn fetch_prebuilt(target: &str) -> Option<LinkSetup> {
             eprintln!("cargo:warning=Extraction of {asset} failed");
             return None;
         }
-        fs::write(&sentinel, format!("{version}\n")).ok()?;
+        fs::write(&sentinel, sentinel_value).ok()?;
     }
 
     // Prebuilt archives ship every `.a` / `.lib` under `lib/`. Link
@@ -470,8 +546,21 @@ fn fetch_prebuilt(target: &str) -> Option<LinkSetup> {
 }
 
 fn download(url: &str, dest: &Path) -> bool {
+    // HTTPS only (also across redirects) and bounded, so a stalled or downgraded
+    // connection fails instead of hanging the build.
     let status = Command::new("curl")
-        .args(["-fsSL", "-o"])
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "900",
+            "-o",
+        ])
         .arg(dest)
         .arg(url)
         .status();

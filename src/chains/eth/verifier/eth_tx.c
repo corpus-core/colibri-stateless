@@ -397,7 +397,9 @@ INTERNAL bool c4_tx_create_from_address(verify_ctx_t* ctx, bytes_t raw_tx, uint8
 #ifdef CHAIN_ARB
   if (arb_is_tx_type(type)) return arb_tx_sender(ctx, type, raw_tx, defs_ptr, address);
 #endif
-  rlp_decode(&raw_tx, defs.len - 4, &last_item);
+  // The signed payload ends with the field before `v`; the RLP comes from the proof, so a
+  // missing field must not leave `last_item` undefined for the length computation below.
+  if (rlp_decode(&raw_tx, defs.len - 4, &last_item) < RLP_ITEM) RETURN_VERIFY_ERROR(ctx, "invalid tx data, missing fields!");
   buffer_append(&buf, bytes(raw_tx.data, last_item.data + last_item.len - raw_tx.data));
   uint64_t v = 0;
   if (type == TX_TYPE_LEGACY) {
@@ -424,9 +426,13 @@ INTERNAL bool c4_tx_create_from_address(verify_ctx_t* ctx, bytes_t raw_tx, uint8
 
   uint8_t sig[65]    = {0};
   uint8_t pubkey[64] = {0};
-  rlp_decode(&raw_tx, defs.len - 2, &last_item);
+  // `r` and `s` are right-aligned into 32 bytes each. Both are attacker-supplied RLP items:
+  // a length above 32 would underflow the offset and write outside `sig`.
+  if (rlp_decode(&raw_tx, defs.len - 2, &last_item) != RLP_ITEM || last_item.len > 32)
+    RETURN_VERIFY_ERROR(ctx, "invalid tx data, invalid signature r!");
   memcpy(sig + 32 - last_item.len, last_item.data, last_item.len);
-  rlp_decode(&raw_tx, defs.len - 1, &last_item);
+  if (rlp_decode(&raw_tx, defs.len - 1, &last_item) != RLP_ITEM || last_item.len > 32)
+    RETURN_VERIFY_ERROR(ctx, "invalid tx data, invalid signature s!");
   memcpy(sig + 64 - last_item.len, last_item.data, last_item.len);
   sig[64] = (uint8_t) (v > 28 ? (v % 2 ? 27 : 28) : v);
 
