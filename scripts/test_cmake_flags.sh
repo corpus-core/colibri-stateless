@@ -161,9 +161,12 @@ is_selected() {
   return 1
 }
 
-# Validate the requested names before starting long builds.
+# Validate the requested names before starting long builds. The names are collected
+# first: piping list_names into `grep -q` would let grep exit early and make `cut`
+# report "write error: Broken pipe".
+ALL_NAMES="$(list_names)"
 for s in "${SELECTED[@]+"${SELECTED[@]}"}"; do
-  if ! list_names | grep -qx "$s"; then
+  if ! echo "$ALL_NAMES" | grep -qx "$s"; then
     echo "unknown case: $s (use --list)" >&2
     exit 2
   fi

@@ -374,6 +374,12 @@ endif()
 if(DART)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
+# The shared library (libc4) links the static libraries, so they must be position
+# independent as well (e.g. the thread-local hook in evmone_c_wrapper.cpp can not be
+# linked into a shared object without -fPIC on Linux).
+if(SHAREDLIB)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # Feature flags and compiler settings
 if (PROVER_CACHE) 
