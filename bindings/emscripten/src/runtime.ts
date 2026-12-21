@@ -73,7 +73,7 @@ export interface C4Runtime {
         trustedCheckpoint: string | null,
         witnessKeys: string | null,
         flags: number,
-        minLatestBlockTs: bigint
+        maxLatestAgeSeconds: bigint
     ): CtxHandle;
     verifyProof(ctx: CtxHandle): RuntimeStatus;
     freeVerifyCtx(ctx: CtxHandle): void;
@@ -83,10 +83,11 @@ export interface C4Runtime {
     freeRpcCtx(ctx: CtxHandle): void;
     rpcCtxSetProxyUrls(ctx: CtxHandle, rpcUrls: string, beaconUrls: string): void;
     rpcCtxSetWitnessKeys(ctx: CtxHandle, keys: string): void;
-    rpcCtxSetMinLatestBlockTs(ctx: CtxHandle, ts: bigint): void;
+    rpcCtxSetMaxLatestAge(ctx: CtxHandle, maxLatestAgeSeconds: bigint): void;
 
     setCheckpoint(chainId: bigint, checkpoint: string): void;
     resetCaches(): void;
+    setFixedTime(unixSeconds: bigint): void;
 
     /**
      * Registers a chain configuration at runtime from a JSON object.

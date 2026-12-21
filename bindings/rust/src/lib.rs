@@ -67,8 +67,8 @@ pub mod types;
 pub use core::Prover;
 pub use core::{
     decode_proof, get_current_version_number, get_method_support, get_method_type, req_set_error,
-    req_set_response, reset_caches, set_checkpoint, PendingRequest, RpcCtx, Step, Verifier,
-    VERIFY_FLAG_NO_LOCAL_FALLBACK,
+    req_set_response, reset_caches, set_checkpoint, set_fixed_time, PendingRequest, RpcCtx, Step,
+    Verifier, VERIFY_FLAG_NO_LOCAL_FALLBACK,
 };
 #[cfg(feature = "http")]
 pub use core::{Colibri, ColibriBuilder, ColibriConfig, RequestHandler};

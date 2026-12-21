@@ -29,7 +29,6 @@
 #include "plugin.h"
 #include "ssz.h"
 #include <string.h>
-#include <time.h>
 
 /* ── tx cache ── */
 
@@ -108,7 +107,13 @@ bool pap_tx_cache_load(chain_id_t chain_id) {
   return true;
 }
 
-void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data) {
+// `last_updated == 0` means "restored from storage, not fetched in this session", so an
+// update at time 0 (a clock that was never set) is stored as 1.
+static uint64_t updated_at(uint64_t now) {
+  return now ? now : 1;
+}
+
+void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data, uint64_t now) {
   cache_free();
 
   if (!ssz_data.data || ssz_data.len == 0 || ssz_data.len > PAP_TX_CACHE_MAX_SSZ_SIZE) return;
@@ -122,7 +127,7 @@ void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data) {
   }
 
   update_max_block();
-  g_cache.last_updated = (uint64_t) time(NULL);
+  g_cache.last_updated = updated_at(now);
 
   storage_plugin_t plugin = {0};
   c4_get_storage_config(&plugin);
@@ -171,18 +176,18 @@ static void append_block_to_builder(ssz_builder_t* list, ssz_ob_t block, uint32_
   (*count)++;
 }
 
-void pap_tx_cache_merge_from_ssz(chain_id_t chain_id, bytes_t ssz_data) {
+void pap_tx_cache_merge_from_ssz(chain_id_t chain_id, bytes_t ssz_data, uint64_t now) {
   if (!ssz_data.data || ssz_data.len == 0 || ssz_data.len > PAP_TX_CACHE_MAX_SSZ_SIZE) return;
 
   if (!g_cache.ssz_data.data || g_cache.chain_id != chain_id) {
-    pap_tx_cache_populate_from_ssz(chain_id, ssz_data);
+    pap_tx_cache_populate_from_ssz(chain_id, ssz_data, now);
     return;
   }
 
   ssz_ob_t new_snapshot = {.bytes = ssz_data, .def = &PAP_TX_CACHE_SNAPSHOT};
   uint32_t new_len      = ssz_len(new_snapshot);
   if (new_len == 0) {
-    g_cache.last_updated = (uint64_t) time(NULL);
+    g_cache.last_updated = updated_at(now);
     return;
   }
 
@@ -228,7 +233,7 @@ void pap_tx_cache_merge_from_ssz(chain_id_t chain_id, bytes_t ssz_data) {
   }
 
   update_max_block();
-  g_cache.last_updated = (uint64_t) time(NULL);
+  g_cache.last_updated = updated_at(now);
 
   storage_plugin_t plugin = {0};
   c4_get_storage_config(&plugin);
@@ -293,6 +298,13 @@ static void pending_save_list(chain_id_t chain_id, bytes_t ssz_data) {
   plugin.set(key, ssz_data);
 }
 
+// An entry has expired when it is older than `PAP_PENDING_TX_TTL_S` at `now`. A timestamp after
+// `now` (written under a later clock, e.g. before a replay at a fixed time in the past) counts as
+// fresh instead of underflowing into a huge age and being dropped.
+static bool pending_expired(uint64_t ts, uint64_t now) {
+  return ts <= now && now - ts > PAP_PENDING_TX_TTL_S;
+}
+
 static void pending_write_entry(buffer_t* buf, const bytes32_t tx_hash, uint64_t ts) {
   buffer_append(buf, bytes((uint8_t*) tx_hash, 32));
   uint8_t ts_le[8];
@@ -300,8 +312,7 @@ static void pending_write_entry(buffer_t* buf, const bytes32_t tx_hash, uint64_t
   buffer_append(buf, bytes(ts_le, 8));
 }
 
-void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash) {
-  uint64_t now  = (uint64_t) time(NULL);
+void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now) {
   ssz_ob_t list = pending_load_list(chain_id);
 
   buffer_t out   = {0};
@@ -314,7 +325,7 @@ void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash) {
     ssz_ob_t hash  = ssz_get(&entry, "tx_hash");
     uint64_t ts    = ssz_get_uint64(&entry, "timestamp");
 
-    if (now - ts > PAP_PENDING_TX_TTL_S) continue;
+    if (pending_expired(ts, now)) continue;
 
     if (hash.bytes.len == 32 && memcmp(hash.bytes.data, tx_hash, 32) == 0) {
       found = true;
@@ -336,8 +347,7 @@ void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash) {
   buffer_free(&out);
 }
 
-bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash) {
-  uint64_t now  = (uint64_t) time(NULL);
+bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now) {
   ssz_ob_t list = pending_load_list(chain_id);
   if (!list.bytes.data) return false;
 
@@ -346,7 +356,7 @@ bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash) {
     ssz_ob_t entry = ssz_at(list, i);
     ssz_ob_t hash  = ssz_get(&entry, "tx_hash");
     uint64_t ts    = ssz_get_uint64(&entry, "timestamp");
-    if (now - ts > PAP_PENDING_TX_TTL_S) continue;
+    if (pending_expired(ts, now)) continue;
     if (hash.bytes.len == 32 && memcmp(hash.bytes.data, tx_hash, 32) == 0) {
       safe_free(list.bytes.data);
       return true;
@@ -357,8 +367,7 @@ bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash) {
   return false;
 }
 
-void pap_tx_cache_remove_pending(chain_id_t chain_id, bytes32_t tx_hash) {
-  uint64_t now  = (uint64_t) time(NULL);
+void pap_tx_cache_remove_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now) {
   ssz_ob_t list = pending_load_list(chain_id);
   if (!list.bytes.data) return;
 
@@ -369,7 +378,7 @@ void pap_tx_cache_remove_pending(chain_id_t chain_id, bytes32_t tx_hash) {
     ssz_ob_t hash  = ssz_get(&entry, "tx_hash");
     uint64_t ts    = ssz_get_uint64(&entry, "timestamp");
 
-    if (now - ts > PAP_PENDING_TX_TTL_S) continue;
+    if (pending_expired(ts, now)) continue;
     if (hash.bytes.len == 32 && memcmp(hash.bytes.data, tx_hash, 32) == 0) continue;
 
     buffer_append(&out, entry.bytes);

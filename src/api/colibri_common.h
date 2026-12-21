@@ -179,6 +179,23 @@ typedef struct {
    * disables the freshness check.
    */
   uint64_t min_latest_block_ts;
+
+  /**
+   * Maximum age of the block of a `"latest"` request in seconds, relative to `now_ms` (`0`
+   * disables). Forwarded to `verify_ctx_t.max_latest_age`; the verifier computes the bound
+   * `now_ms / 1000 - max_latest_age` when it checks, so it does not matter whether the age
+   * or the time is set first.
+   */
+  uint64_t max_latest_age;
+
+  /**
+   * "Now" of this request (Unix milliseconds): read once from `c4_now_ms` by
+   * `c4_rpc_ctx_create`, or set by the host with `c4_rpc_ctx_set_now_ms`. Every time
+   * comparison of the request uses it: the fork-schedule TTL, the batch poster's age in a
+   * prover request, and, forwarded to `verify_ctx_t.now_ms`, all checks of the verifier. A
+   * slow answer is therefore still checked against the time the request started.
+   */
+  uint64_t now_ms;
 } c4_rpc_ctx_t;
 
 /**
@@ -251,13 +268,38 @@ void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const ch
  * for `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction`
  * when the request uses the `"latest"` block tag. `ts == 0` disables
  * the check. Bindings typically compute `ts = now - max_age_seconds`
- * from the platform wallclock; `colibri_common` itself never reads the
+ * from the platform wallclock; this function itself never reads the
  * clock so the same code path works on WASM and embedded targets.
+ * `c4_rpc_ctx_set_max_latest_age` sets a bound relative to the request's time instead.
  *
  * @param ctx the RPC context
  * @param ts lower bound as Unix timestamp (seconds), or `0` to disable
  */
 void c4_rpc_ctx_set_min_latest_block_ts(c4_rpc_ctx_t* ctx, uint64_t ts);
+
+/**
+ * Sets the maximum age of the block of a `"latest"` request, relative to the request's
+ * time (`ctx->now_ms`). The verifier checks `block.timestamp >= now_ms / 1000 - max_age_seconds`;
+ * with `c4_rpc_ctx_set_min_latest_block_ts` set as well, the stricter bound applies. A request
+ * time before `C4_CLOCK_MIN_PLAUSIBLE_S` (a clock that was never set) fails the check instead
+ * of accepting every block. `0` disables it.
+ *
+ * @param ctx the RPC context
+ * @param max_age_seconds the maximum age in seconds, or `0` to disable the check
+ */
+void c4_rpc_ctx_set_max_latest_age(c4_rpc_ctx_t* ctx, uint64_t max_age_seconds);
+
+/**
+ * Sets the time of this request (Unix milliseconds), replacing the value `c4_rpc_ctx_create`
+ * read from `c4_now_ms`. A host that replays recorded traffic sets the time of the recording
+ * per request, without touching the process-wide clock (`c4_set_fixed_time`), so contexts
+ * with different times can run side by side. Set it before the first `c4_rpc_ctx_execute`.
+ * `0` keeps the current value.
+ *
+ * @param ctx the RPC context
+ * @param now_ms the request's time in Unix milliseconds
+ */
+void c4_rpc_ctx_set_now_ms(c4_rpc_ctx_t* ctx, uint64_t now_ms);
 
 /**
  * Frees the RPC context and all owned resources.

@@ -147,7 +147,7 @@ static c4_status_t drain_inflight_fork_schedule(c4_rpc_ctx_t*   ctx,
                                                 chain_id_t      consensus,
                                                 uint64_t        now_ms) {
   if (req->response.data && req->response.len) {
-    if (!c4_fork_schedule_cache_apply_beacon_response(consensus, req->response)) {
+    if (!c4_fork_schedule_cache_apply_beacon_response(consensus, req->response, now_ms)) {
       // Not log_warn: this is the graceful-degradation path, not an
       // operator-facing anomaly. The fallback to the built-in table is
       // documented behaviour.
@@ -230,7 +230,7 @@ static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
   if (!fork_schedule_chain_eligible(ctx->chain_id)) return C4_SUCCESS;
 
   chain_id_t consensus = c4_get_l1_chain_id_for_l2(ctx->chain_id);
-  uint64_t   now_ms    = current_unix_ms();
+  uint64_t   now_ms    = ctx->now_ms;
 
   // Fast path: RAM already has a fresh overlay.
   if (c4_fork_schedule_cache_is_fresh(consensus, now_ms)) return C4_SUCCESS;
@@ -240,7 +240,7 @@ static c4_status_t rpc_check_fork_schedule(c4_rpc_ctx_t* ctx) {
   // entry stays in RAM (and in `spec->fork_epochs`) as a fallback while
   // the Beacon request runs.
   if (!c4_fork_schedule_cache_overlay(consensus))
-    c4_fork_schedule_cache_load_from_storage(consensus);
+    c4_fork_schedule_cache_load_from_storage(consensus, now_ms);
   if (c4_fork_schedule_cache_is_fresh(consensus, now_ms)) return C4_SUCCESS;
 
   // In-flight response path takes priority: if we already emitted the
@@ -343,7 +343,7 @@ static void enrich_pending_prover_requests(c4_rpc_ctx_t* ctx) {
     buffer_t  out = {0};
     bytes32_t lbh = {0};
     buffer_append(&out, bytes(req->payload.data, req->payload.len - 1));
-    c4_append_prover_request_props(&out, ctx->client_state, ctx->chain_id, ctx->prover_flags, ctx->witness_keys, get_last_block_hash(ctx, lbh));
+    c4_append_prover_request_props(&out, ctx->client_state, ctx->chain_id, ctx->prover_flags, ctx->witness_keys, get_last_block_hash(ctx, lbh), ctx->now_ms);
     append_proxy_fields(&out, ctx);
     bprintf(&out, "}");
     safe_free(req->payload.data);
@@ -617,6 +617,8 @@ c4_rpc_ctx_t* c4_rpc_ctx_create(const char* method, const char* params, chain_id
                                 prover_flags_t prover_flags, verify_flags_t verify_flags,
                                 c4_prover_mode_t prover_mode) {
   c4_rpc_ctx_t* ctx = safe_calloc(1, sizeof(c4_rpc_ctx_t));
+  // The one clock read of this request: every time comparison uses `ctx->now_ms`.
+  ctx->now_ms = c4_now_ms();
   if (!method || strlen(method) == 0) {
     ctx->error = strdup("method cannot be NULL or empty");
     ctx->phase = RPC_PHASE_DONE;
@@ -677,6 +679,16 @@ void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const ch
   if (beacon_urls && *beacon_urls) ctx->proxy_beacon_urls = strdup(beacon_urls);
 }
 
+void c4_rpc_ctx_set_max_latest_age(c4_rpc_ctx_t* ctx, uint64_t max_age_seconds) {
+  if (!ctx) return;
+  ctx->max_latest_age = max_age_seconds;
+}
+
+void c4_rpc_ctx_set_now_ms(c4_rpc_ctx_t* ctx, uint64_t now_ms) {
+  if (!ctx || !now_ms) return;
+  ctx->now_ms = now_ms;
+}
+
 void c4_rpc_ctx_set_min_latest_block_ts(c4_rpc_ctx_t* ctx, uint64_t ts) {
   if (!ctx) return;
   ctx->min_latest_block_ts = ts;
@@ -726,9 +738,12 @@ static c4_status_t rpc_start_verifier(c4_rpc_ctx_t* ctx, bytes_t proof) {
   if (ctx->witness_keys.data && ctx->witness_keys.len)
     ctx->verifier.witness_keys = bytes_dup(ctx->witness_keys);
 
-  // Forward the host-supplied freshness lower bound (`now - max_age` computed
-  // by the binding). `0` keeps the check disabled in the verifier.
+  // The verifier runs at the request's time, so a slow answer is still checked against
+  // the time the request started. The freshness bounds are forwarded 1:1; `0` keeps a
+  // check disabled.
+  ctx->verifier.now_ms              = ctx->now_ms;
   ctx->verifier.min_latest_block_ts = ctx->min_latest_block_ts;
+  ctx->verifier.max_latest_age      = ctx->max_latest_age;
 
   // Hand off cache snapshots to the verifier so chain modules can locate them via
   // `c4_state_get_data_request_by_id` and the runtime auto-frees them on cleanup.
@@ -791,7 +806,7 @@ static c4_status_t rpc_handle_remote_proof(c4_rpc_ctx_t* ctx) {
     buffer_free(&method_buf);
     buffer_free(&params_buf);
     bytes32_t lbh = {0};
-    c4_append_prover_request_props(&payload, ctx->client_state, ctx->chain_id, ctx->prover_flags, ctx->witness_keys, get_last_block_hash(ctx, lbh));
+    c4_append_prover_request_props(&payload, ctx->client_state, ctx->chain_id, ctx->prover_flags, ctx->witness_keys, get_last_block_hash(ctx, lbh), ctx->now_ms);
     append_proxy_fields(&payload, ctx);
     bprintf(&payload, "}");
     ctx->rpc_state.requests->payload = payload.data;

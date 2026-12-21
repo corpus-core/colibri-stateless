@@ -62,6 +62,22 @@ impl Verifier {
         unsafe { ffi::c4_verify_set_min_latest_block_ts(self.ctx, ts) };
     }
 
+    /// Set the maximum age of a `"latest"` block: older than
+    /// `now - max_age_seconds` is rejected, where `now` is the time of this
+    /// verification, read once from the verifier's clock (the time fixed by
+    /// `set_fixed_time`, or the system clock) when the context was created,
+    /// or set with [`Verifier::set_now_ms`]. `0` disables the check.
+    pub fn set_max_latest_age(&mut self, max_age_seconds: u64) {
+        unsafe { ffi::c4_verify_set_max_latest_age(self.ctx, max_age_seconds) };
+    }
+
+    /// Set the time of this verification (Unix milliseconds). Unlike
+    /// `set_fixed_time` it affects only this context. Set it before the
+    /// first `execute`; `0` keeps the current value.
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        unsafe { ffi::c4_verify_set_now_ms(self.ctx, now_ms) };
+    }
+
     /// Advance the verifier state machine one step. Pending requests come
     /// back as [`PendingRequest`](super::PendingRequest)s that borrow this
     /// context until they are answered.

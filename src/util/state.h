@@ -373,14 +373,16 @@ void c4_data_request_reject(data_request_t* req, const char* error);
  *                    to fall back to `c4_get_client_state` of the L1 chain (legacy behaviour)
  * @param chain_id client chain. The `c4` fallback uses `c4_get_l1_chain_id_for_l2`. Arbitrum
  *                 also reads `batch_poster_<chain_id>` and appends it while
- *                 `current_unix_ms() - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS`
+ *                 `now_ms - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS` (or the timestamp lies after `now_ms`)
  * @param flags bitmask using `C4_PROVER_REQ_FLAG_*` (same bit layout as `prover_flags_t`)
  * @param witness_key witness bytes for `signers` (may be `NULL_BYTES`)
  * @param last_block_hash 32-byte hash of the newest execution block header the client has
  *                        verified and cached; allows the prover to omit the block proof
  *                        (`blockHash` union variant). Pass `NULL_BYTES` to omit the field.
+ * @param now_ms the caller's time in Unix milliseconds (the request's `now_ms`), compared with
+ *               the batch poster's timestamp; this function reads no clock itself
  */
-void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, chain_id_t chain_id, uint32_t flags, bytes_t witness_key, bytes_t last_block_hash);
+void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, chain_id_t chain_id, uint32_t flags, bytes_t witness_key, bytes_t last_block_hash, uint64_t now_ms);
 
 /**
  * Finds a data request by its unique identifier.

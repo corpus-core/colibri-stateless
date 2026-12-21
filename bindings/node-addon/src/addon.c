@@ -462,14 +462,14 @@ static napi_value free_prover_ctx(napi_env env, napi_callback_info info) {
 
 /* ── verify API ──────────────────────────────────────────────────────── */
 
-// createVerifyCtx(proof, method, argsJson, chainId, checkpoint|null, witnessKeys|null, flags, minLatestBlockTs) -> handle
+// createVerifyCtx(proof, method, argsJson, chainId, checkpoint|null, witnessKeys|null, flags, maxLatestAge) -> handle
 static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 8);
-  bytes_t  proof               = {0};
-  uint64_t chain_id            = 0;
-  uint32_t flags               = 0;
-  uint64_t min_latest_block_ts = 0;
-  bool     ok                  = true;
+  bytes_t  proof          = {0};
+  uint64_t chain_id       = 0;
+  uint32_t flags          = 0;
+  uint64_t max_latest_age = 0;
+  bool     ok             = true;
 
   if (!get_bytes_view(env, argv[0], &proof)) return NULL;
   char* method = get_string(env, argv[1], &ok);
@@ -486,7 +486,7 @@ static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   if (!ok) goto cleanup_fail;
   witness = get_opt_string(env, argv[5], &ok);
   if (!ok) goto cleanup_fail;
-  if (!get_u32(env, argv[6], &flags) || !get_u64(env, argv[7], &min_latest_block_ts)) goto cleanup_fail;
+  if (!get_u32(env, argv[6], &flags) || !get_u64(env, argv[7], &max_latest_age)) goto cleanup_fail;
 
   if (!*method) {
     napi_throw_error(env, NULL, "method cannot be empty");
@@ -513,7 +513,8 @@ static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   // method is now owned by the verify ctx (freed in free_ctx)
 
   c4i_verify_set_witness_keys(&ctx->verify, witness);
-  ctx->verify.min_latest_block_ts = min_latest_block_ts;
+  // Relative to the verification's time (`now_ms`, read once by `c4_verify_init`).
+  ctx->verify.max_latest_age = max_latest_age;
 
   safe_free(checkpoint);
   safe_free(witness);
@@ -628,14 +629,14 @@ static napi_value rpc_ctx_set_proxy_urls(napi_env env, napi_callback_info info) 
   return NULL;
 }
 
-// rpcCtxSetMinLatestBlockTs(handle, ts) -> void
-static napi_value rpc_ctx_set_min_latest_block_ts(napi_env env, napi_callback_info info) {
+// rpcCtxSetMaxLatestAge(handle, seconds) -> void
+static napi_value rpc_ctx_set_max_latest_age(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 2);
   ctx_handle_t* handle = unwrap_handle(env, argv[0], HANDLE_RPC);
   if (!handle) return NULL;
-  uint64_t ts = 0;
-  if (!get_u64(env, argv[1], &ts)) return NULL;
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) handle->ptr, ts);
+  uint64_t max_latest_age = 0;
+  if (!get_u64(env, argv[1], &max_latest_age)) return NULL;
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) handle->ptr, max_latest_age);
   return NULL;
 }
 
@@ -713,6 +714,15 @@ static napi_value set_checkpoint(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+// setFixedTime(unixSeconds) -> void
+static napi_value set_fixed_time(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  uint64_t unix_seconds = 0;
+  if (!get_u64(env, argv[0], &unix_seconds)) return NULL;
+  c4_set_fixed_time(unix_seconds);
+  return NULL;
+}
+
 // resetCaches() -> void
 static napi_value reset_caches(napi_env env, napi_callback_info info) {
   (void) env;
@@ -775,10 +785,11 @@ static napi_value init(napi_env env, napi_value exports) {
       {"freeRpcCtx", free_rpc_ctx},
       {"rpcCtxSetWitnessKeys", rpc_ctx_set_witness_keys},
       {"rpcCtxSetProxyUrls", rpc_ctx_set_proxy_urls},
-      {"rpcCtxSetMinLatestBlockTs", rpc_ctx_set_min_latest_block_ts},
+      {"rpcCtxSetMaxLatestAge", rpc_ctx_set_max_latest_age},
       {"reqSetResponse", req_set_response},
       {"reqSetError", req_set_error},
       {"setCheckpoint", set_checkpoint},
+      {"setFixedTime", set_fixed_time},
       {"resetCaches", reset_caches},
       {"configureChain", configure_chain},
       {"decodeProof", decode_proof},

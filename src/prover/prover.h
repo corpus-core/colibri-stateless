@@ -281,6 +281,14 @@ void c4_reset_prover_caches(void);
  *
  * Uses libuv when `C4_PROVER_USE_UV_TIME` is defined, otherwise `current_unix_ms`.
  *
+ * For durations and for in-memory caches within one process only (prover caches, request
+ * timing, metrics, node selection): it is cheap to read (`uv_now` is cached per loop
+ * iteration), but with libuv its epoch is arbitrary, so it must never be compared with a
+ * timestamp from the chain or from storage. Those comparisons use the time of the request,
+ * which its context reads once from the verifier's clock `c4_now_ms` (`plugin.h`, section
+ * "Time and clocks"). It also deliberately ignores `c4_set_fixed_time` and `c4_set_clock`: a
+ * fixed time would freeze cache TTLs and make every duration 0.
+ *
  * @return milliseconds since an implementation-defined epoch (consistent within the process)
  */
 uint64_t current_ms();

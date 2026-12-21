@@ -121,6 +121,8 @@ typedef struct {
   bytes_t        witness_keys;        ///< Concatenated 20-byte witness signer addresses (heap-owned when set)
   verify_flags_t flags;               ///< Bitmask of `verify_flag_t` values for this verification
   uint64_t       min_latest_block_ts; ///< Minimum allowed `block.timestamp` for `"latest"` freshness checks; `0` disables
+  uint64_t       max_latest_age;      ///< Maximum age in seconds of the block of a `"latest"` request, relative to `now_ms`; `0` disables. Combined with `min_latest_block_ts`: the stricter bound applies
+  uint64_t       now_ms;              ///< "Now" of this verification (Unix milliseconds). `c4_verify_init` reads it once from `c4_now_ms`; a host may set it afterwards. Every time comparison of this verification uses it (read it with `c4_verify_now_ms`)
   void*          user_data;           ///< Optional method-specific state preserved across `C4_PENDING` rounds
   void (*user_data_free)(void*);      ///< Called from `c4_verify_free_data` to release `user_data`; may be NULL
 } verify_ctx_t;
@@ -223,6 +225,20 @@ void c4_verify_free_data(verify_ctx_t* ctx);
  * @return `C4_SUCCESS` on successful initialization, `C4_ERROR` if validation fails (see `ctx->state.error`)
  */
 c4_status_t c4_verify_init(verify_ctx_t* ctx, bytes_t request_bytes, char* method, json_t args, chain_id_t chain_id, verify_flags_t flags);
+
+/**
+ * Returns the "now" of this verification in Unix milliseconds (`ctx->now_ms`).
+ *
+ * `c4_verify_init` sets it once from `c4_now_ms`, so every time comparison of one verification
+ * (the `"latest"` freshness bound, the age of the PAP transaction cache and of its pending
+ * list, the batch poster's timestamp) sees the same instant, across all `C4_PENDING` rounds.
+ * A context that was not initialized with `c4_verify_init` (zeroed by the caller) takes the
+ * time on the first call and keeps it.
+ *
+ * @param ctx verification context (must not be NULL)
+ * @return the time of this verification in Unix milliseconds
+ */
+uint64_t c4_verify_now_ms(verify_ctx_t* ctx);
 
 /**
  * get the method type for a given chain-id, method, params and verify flags.

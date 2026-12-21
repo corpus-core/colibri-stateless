@@ -32,6 +32,9 @@ typedef struct bytes_t {
 // Instead, we need to map it to byte[] in Java but keep the struct definition for C
 %ignore bytes_t;
 
+// A C function pointer: the host's clock is set from C (or another FFI), not from the JVM.
+%ignore c4_set_clock;
+
 // For c4_req_set_response - converting Java byte[] to bytes_t
 %typemap(jni) bytes_t "jbyteArray"
 %typemap(jtype) bytes_t "byte[]"

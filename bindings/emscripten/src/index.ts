@@ -198,18 +198,17 @@ export default class C4Client {
   }
 
   /**
-   * Computes the lower bound for `block.timestamp` accepted on `"latest"`
-   * proofs as `now - max_latest_age_seconds`. Returns `0n` when the host
-   * disables the check (`max_latest_age_seconds === 0`). The platform
-   * wallclock is read here in the binding so the C/WASM core stays
-   * clock-free (relevant for embedded/WASM portability).
+   * The maximum age of the block of a `"latest"` proof, in seconds. The
+   * lower bound for `block.timestamp` (`now - max_latest_age_seconds`) is
+   * computed in the C core from the verifier's clock (the time fixed with
+   * `C4Client.set_fixed_time`, or the system clock), once per request, so a
+   * slow answer is still checked against the time the request started.
+   * Returns `0n` when the host disables the check
+   * (`max_latest_age_seconds <= 0`).
    */
-  private get_min_latest_block_ts(): bigint {
+  private get_max_latest_age(): bigint {
     const maxAge = this.config.max_latest_age_seconds ?? C4Client.DEFAULT_MAX_LATEST_AGE_SECONDS;
-    if (maxAge <= 0) return 0n;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const lower = nowSec - maxAge;
-    return BigInt(lower > 0 ? lower : 0);
+    return maxAge > 0 ? BigInt(Math.floor(maxAge)) : 0n;
   }
 
   /**
@@ -307,7 +306,7 @@ export default class C4Client {
         this.config.trusted_checkpoint || null,
         this.config.checkpoint_witness_keys || null,
         this.effective_verify_flags(),
-        this.get_min_latest_block_ts());
+        this.get_max_latest_age());
 
       while (true) {
         const state = runtime.verifyProof(ctx);
@@ -385,7 +384,7 @@ export default class C4Client {
       if (this.config.checkpoint_witness_keys)
         runtime.rpcCtxSetWitnessKeys(ctx, this.config.checkpoint_witness_keys);
 
-      runtime.rpcCtxSetMinLatestBlockTs(ctx, this.get_min_latest_block_ts());
+      runtime.rpcCtxSetMaxLatestAge(ctx, this.get_max_latest_age());
 
       while (true) {
         const state = runtime.executeRpcCtx(ctx);
@@ -422,6 +421,22 @@ export default class C4Client {
    */
   static async reset_caches() {
     (await getRuntime()).resetCaches();
+  }
+
+  /**
+   * Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+   * goes back to the system clock. Every clock read of the verifier follows
+   * it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+   * batch poster's age and the `"latest"` freshness bound
+   * (`max_latest_age_seconds`). A host that replays recorded traffic, or a
+   * test, sets it to the time the traffic was recorded, so the same input
+   * gives the same requests and results. It is process-wide (one WASM
+   * instance or native addon): set it before requests run.
+   *
+   * @param unix_seconds the fixed time, or `0` for the system clock
+   */
+  static async set_fixed_time(unix_seconds: number | bigint) {
+    (await getRuntime()).setFixedTime(BigInt(unix_seconds));
   }
 
   async request(args: RequestArguments): Promise<unknown> {

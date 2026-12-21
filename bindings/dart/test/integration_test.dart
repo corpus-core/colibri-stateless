@@ -164,6 +164,43 @@ void main() {
     }, skip: !hasNative);
   }
 
+  /// The "latest" freshness bound is computed from the verifier's clock, so a
+  /// fixed clock decides it: long before the recorded block the answer is
+  /// fresh, long after it the same answer is too old.
+  test('latest freshness follows the fixed time', () async {
+    final dir = testDirs.firstWhere((d) => d.path.endsWith('${Platform.pathSeparator}eth_call1'));
+    final content =
+        jsonDecode(File('${dir.path}${Platform.pathSeparator}test.json').readAsStringSync()) as Map<String, dynamic>;
+    final method = content['method'] as String;
+    final params = content['params'] as List<dynamic>;
+
+    Colibri run() => Colibri(
+          chainId: (content['chain_id'] as num).toInt(),
+          provers: const [],
+          useAccesslist: (content['use_accesslist'] as bool?) ?? true,
+          storage: FileBackedStorage(dir),
+          maxLatestAgeSeconds: 60,
+          skipForkSchedule: true,
+          libraryPath: _resolveLibraryPath(),
+          httpClient: MockClient(FileBasedMockResponder(dir).handle),
+        );
+
+    Colibri.resetNativeCaches(libraryPath: _resolveLibraryPath());
+    try {
+      Colibri.setFixedTime(1640995200, libraryPath: _resolveLibraryPath());
+      final fresh = run();
+      expect(await fresh.rpc(method, params), equals(content['expected_result']));
+      fresh.close();
+
+      Colibri.setFixedTime(4000000000, libraryPath: _resolveLibraryPath());
+      final stale = run();
+      await expectLater(stale.rpc(method, params), throwsA(predicate((e) => e.toString().contains('too old'))));
+      stale.close();
+    } finally {
+      Colibri.setFixedTime(0, libraryPath: _resolveLibraryPath());
+    }
+  }, skip: !hasNative);
+
   /// Prover fails (500) then fallback to local createProof succeeds via fixture mock.
   /// `listSync()` order is filesystem-dependent (differs between e.g. APFS and ext4), so
   /// sort for a deterministic pick and skip fixtures the local createProof fallback cannot

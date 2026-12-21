@@ -118,6 +118,25 @@ impl RpcCtx {
     pub fn set_min_latest_block_ts(&mut self, ts: u64) {
         unsafe { ffi::c4_rpc_set_min_latest_block_ts(self.ctx, ts) };
     }
+
+    /// Set the maximum age of a `"latest"` block: the verifier rejects a
+    /// block older than `now - max_age_seconds`, where `now` is the time of
+    /// this request, read once from the verifier's clock (the time fixed by
+    /// [`set_fixed_time`], or the system clock) when the context was created,
+    /// or set with [`RpcCtx::set_now_ms`]. A slow answer is still checked
+    /// against that time. `0` disables the check.
+    pub fn set_max_latest_age(&mut self, max_age_seconds: u64) {
+        unsafe { ffi::c4_rpc_set_max_latest_age(self.ctx, max_age_seconds) };
+    }
+
+    /// Set the time of this request (Unix milliseconds), used for every time
+    /// comparison of the request: the `"latest"` bound, the PAP cache, the
+    /// fork-schedule cache. Unlike [`set_fixed_time`] it affects only this
+    /// context, so requests replayed at different times can run side by
+    /// side. Set it before the first `execute`; `0` keeps the current value.
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        unsafe { ffi::c4_rpc_set_now_ms(self.ctx, now_ms) };
+    }
 }
 
 impl Drop for RpcCtx {
@@ -143,4 +162,22 @@ pub fn set_checkpoint(chain_id: u64, checkpoint: &str) -> Result<(), ColibriErro
 /// tests that share one process. Persistent storage is left untouched.
 pub fn reset_caches() {
     unsafe { ffi::c4_reset_caches() };
+}
+
+/// Fixes the wall clock the verifier reads, in Unix seconds; `None` (or
+/// `Some(0)`) goes back to the system clock (mirrors `c4_set_fixed_time`).
+///
+/// Earlier the verifier read the clock only for the age of the PAP
+/// transaction cache and of its pending list; every clock read of the
+/// verifier now follows it: the PAP cache, the fork-schedule cache, the
+/// Arbitrum batch poster's age and the `"latest"` freshness bound
+/// (`max_latest_age_seconds`, [`RpcCtx::set_max_latest_age`]). A host that
+/// replays recorded traffic, or a test, fixes it to the instant the traffic
+/// was recorded, so the same input gives the same data requests and the
+/// same stored bytes. It is process-wide and read once per context, when it
+/// is created; a non-zero value is logged as a warning, since a time in the
+/// past weakens the `"latest"` check. For one request use
+/// [`RpcCtx::set_now_ms`] / [`Verifier::set_now_ms`](crate::Verifier::set_now_ms).
+pub fn set_fixed_time(unix_seconds: Option<u64>) {
+    unsafe { ffi::c4_set_fixed_time(unix_seconds.unwrap_or(0)) };
 }

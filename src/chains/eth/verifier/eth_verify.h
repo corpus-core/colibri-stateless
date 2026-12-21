@@ -253,8 +253,16 @@ bool eth_json_is_unproofable_tag(json_t block_tag);
  * block remains cryptographically valid forever; without this check it could
  * be presented as "current" months later).
  *
- * The check is **disabled** when `ctx->min_latest_block_ts == 0` (the host
- * opted out) or when `is_latest == false` (the request used a pinned tag).
+ * With `ctx->max_latest_age` set, the bound relative to the verification's time
+ * (`c4_verify_now_ms(ctx) / 1000 - max_latest_age`) applies too; the stricter of
+ * both bounds wins. The bound is computed here, from the time the verification
+ * started, so a slow answer is still checked against that time. A verification
+ * time before `C4_CLOCK_MIN_PLAUSIBLE_S` (a device clock that was never set)
+ * fails the check instead of accepting every block.
+ *
+ * The check is **disabled** when `ctx->min_latest_block_ts == 0` and
+ * `ctx->max_latest_age == 0` (the host opted out) or when `is_latest == false`
+ * (the request used a pinned tag).
  * When the check is enabled but `has_ts == false` the gate fails closed.
  *
  * The check is also **suspended for EEZ chains** (`C4_CHAIN_TYPE_EEZ`): their
@@ -262,7 +270,7 @@ bool eth_json_is_unproofable_tag(json_t block_tag);
  * This is a temporary exception of EEZ milestone 1; a host that needs a
  * freshness bound on such a chain must check the block timestamp itself.
  *
- * @param ctx     verification context (supplies the host lower bound + error sink)
+ * @param ctx     verification context (supplies the host bounds, the verification's time and the error sink)
  * @param is_latest `true` if the request used the `"latest"` block tag
  * @param has_ts  `true` if a block timestamp could be extracted from the proof
  * @param block_ts block timestamp (Unix seconds) extracted from the proof

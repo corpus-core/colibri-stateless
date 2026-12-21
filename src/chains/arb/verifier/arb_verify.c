@@ -58,7 +58,7 @@ static c4_status_t accept_batch_poster(verify_ctx_t* ctx, ssz_ob_t sync) {
 
   // The timestamp is the moment this proof was accepted, including a repeat of the
   // same L1 block. The client uses it to decide when the last check is too old.
-  c4_set_cached_batch_poster(ctx->chain_id, signer.bytes.data, current_unix_ms(), number);
+  c4_set_cached_batch_poster(ctx->chain_id, signer.bytes.data, c4_verify_now_ms(ctx), number);
   return C4_SUCCESS;
 }
 

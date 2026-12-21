@@ -10,7 +10,7 @@
 //! [py]: https://github.com/corpus-core/colibri-stateless/blob/dev/bindings/python/src/colibri/client.py
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::join_all;
@@ -68,7 +68,9 @@ pub struct ColibriConfig {
     pub no_local_fallback: bool,
     pub logs_completeness: bool,
     /// Upper bound (in seconds) on the age of a `"latest"`-anchored
-    /// proof accepted by the verifier. `0` disables the check.
+    /// proof accepted by the verifier. `0` disables the check. The bound
+    /// (`now - max_latest_age_seconds`) is computed from the verifier's clock
+    /// (`set_fixed_time`, or the system clock) when a request starts.
     pub max_latest_age_seconds: u64,
     /// Overall HTTP request timeout.
     pub request_timeout: Duration,
@@ -146,17 +148,6 @@ impl ColibriConfig {
             flags |= VERIFY_FLAG_NO_LOCAL_FALLBACK;
         }
         flags
-    }
-
-    fn min_latest_block_ts(&self) -> u64 {
-        if self.max_latest_age_seconds == 0 {
-            return 0;
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        now.saturating_sub(self.max_latest_age_seconds)
     }
 }
 
@@ -435,7 +426,8 @@ impl Colibri {
         if let Some(keys) = self.config.checkpoint_witness_keys.as_deref() {
             ctx.set_witness_keys(keys)?;
         }
-        ctx.set_min_latest_block_ts(self.config.min_latest_block_ts());
+        // `now - max_latest_age_seconds` on the verifier's clock, fixed for the request.
+        ctx.set_max_latest_age(self.config.max_latest_age_seconds);
 
         loop {
             match ctx.execute()? {
@@ -505,7 +497,7 @@ impl Colibri {
             self.config.trusted_checkpoint.as_deref(),
             self.config.verify_flags(),
         )?;
-        verifier.set_min_latest_block_ts(self.config.min_latest_block_ts());
+        verifier.set_max_latest_age(self.config.max_latest_age_seconds);
 
         loop {
             match verifier.execute()? {
