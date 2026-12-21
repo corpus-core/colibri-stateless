@@ -32,6 +32,7 @@
 #ifdef PAP
 #include "pap_tx_cache.h"
 #endif
+#include "plugin.h"
 #include "ssz.h"
 #include "sync_committee.h"
 #include "verify.h"
@@ -52,14 +53,24 @@ bool eth_json_is_latest(json_t block_tag) {
 }
 
 bool eth_check_latest_freshness(verify_ctx_t* ctx, bool is_latest, bool has_ts, uint64_t block_ts) {
-  if (!ctx->min_latest_block_ts || !is_latest) return true;
+  if ((!ctx->min_latest_block_ts && !ctx->max_latest_age) || !is_latest) return true;
   // EEZ milestone 1: `latest` is the last L2 block whose hash was posted to L1, which
   // is up to 4 hours old while the L2 is idle. The gate would reject every such proof,
   // so it is suspended for EEZ until newer blocks can be proven (milestone 2).
   // TODO(eez-milestone-2): remove this exception once L2 blocks newer than the L1 anchor are provable.
   if (c4_chain_type(ctx->chain_id) == C4_CHAIN_TYPE_EEZ) return true;
   if (!has_ts) RETURN_VERIFY_ERROR(ctx, "cannot verify freshness of latest block without block context");
-  if (block_ts < ctx->min_latest_block_ts) RETURN_VERIFY_ERROR(ctx, "proof for latest too old");
+  uint64_t min_ts = ctx->min_latest_block_ts;
+  if (ctx->max_latest_age) {
+    // The bound relative to the time this verification started (`ctx->now_ms`). A clock that
+    // was never set (an embedded device without RTC counting from 1970) would put the bound
+    // before every block and accept any of them, so it fails closed.
+    uint64_t now = c4_verify_now_ms(ctx) / 1000;
+    if (now < C4_CLOCK_MIN_PLAUSIBLE_S) RETURN_VERIFY_ERROR(ctx, "cannot verify freshness of latest block: the verifier's clock is not set");
+    uint64_t relative = ctx->max_latest_age < now ? now - ctx->max_latest_age : 0;
+    if (relative > min_ts) min_ts = relative;
+  }
+  if (block_ts < min_ts) RETURN_VERIFY_ERROR(ctx, "proof for latest too old");
   return true;
 }
 

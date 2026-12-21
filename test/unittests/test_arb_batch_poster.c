@@ -272,7 +272,7 @@ void test_append_sends_batch_poster_for_one_day(void) {
 
   buffer_t fresh = {0};
   bprintf(&fresh, "{");
-  c4_append_prover_request_props(&fresh, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES);
+  c4_append_prover_request_props(&fresh, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES, now);
   bprintf(&fresh, "}");
   TEST_ASSERT_NOT_NULL(strstr((char*) fresh.data.data, "\"batch_poster\":\"0xc1b634853cb333d3ad8663715b08f41a3aec47cc\""));
   buffer_free(&fresh);
@@ -280,7 +280,7 @@ void test_append_sends_batch_poster_for_one_day(void) {
   c4_set_cached_batch_poster(C4_CHAIN_ARB_ONE, KNOWN_POSTER, now - C4_BATCH_POSTER_MAX_AGE_MS - 1, 3);
   buffer_t stale = {0};
   bprintf(&stale, "{");
-  c4_append_prover_request_props(&stale, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES);
+  c4_append_prover_request_props(&stale, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES, now);
   bprintf(&stale, "}");
   TEST_ASSERT_NULL(strstr((char*) stale.data.data, "batch_poster"));
   buffer_free(&stale);
@@ -288,7 +288,7 @@ void test_append_sends_batch_poster_for_one_day(void) {
   c4_set_cached_batch_poster(C4_CHAIN_MAINNET, KNOWN_POSTER, now, 3);
   buffer_t other = {0};
   bprintf(&other, "{");
-  c4_append_prover_request_props(&other, NULL_BYTES, C4_CHAIN_MAINNET, 0, NULL_BYTES, NULL_BYTES);
+  c4_append_prover_request_props(&other, NULL_BYTES, C4_CHAIN_MAINNET, 0, NULL_BYTES, NULL_BYTES, now);
   bprintf(&other, "}");
   TEST_ASSERT_NULL(strstr((char*) other.data.data, "batch_poster"));
   buffer_free(&other);
@@ -351,17 +351,35 @@ void test_cache_rejects_null_and_a_short_record(void) {
 
 // A record stamped in the future (clock skew between writer and reader) is still sent.
 // The margin is one hour, so the result does not depend on how long the test runs.
-//
-// The inclusive edge of the window (age == C4_BATCH_POSTER_MAX_AGE_MS) is deliberately not
-// asserted: `c4_append_prover_request_props` reads the clock itself, so that check only held
-// when both clock reads fell into the same millisecond and failed under valgrind. Both sides
-// of the edge are covered with a safe margin in `test_append_sends_batch_poster_for_one_day`.
+// The inclusive edge of the window: `c4_append_prover_request_props` takes the request's time
+// instead of reading the clock, so an age of exactly `C4_BATCH_POSTER_MAX_AGE_MS` is still sent
+// and one millisecond more is not, independent of how long the test runs.
+void test_append_window_edge_is_inclusive(void) {
+  uint64_t now = 1800000000000ull;
+  c4_set_cached_batch_poster(C4_CHAIN_ARB_ONE, KNOWN_POSTER, now - C4_BATCH_POSTER_MAX_AGE_MS, 3);
+  buffer_t edge = {0};
+  bprintf(&edge, "{");
+  c4_append_prover_request_props(&edge, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES, now);
+  bprintf(&edge, "}");
+  bool sent = strstr((char*) edge.data.data, "batch_poster") != NULL;
+  buffer_free(&edge);
+  TEST_ASSERT_TRUE(sent);
+
+  buffer_t past = {0};
+  bprintf(&past, "{");
+  c4_append_prover_request_props(&past, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES, now + 1);
+  bprintf(&past, "}");
+  sent = strstr((char*) past.data.data, "batch_poster") != NULL;
+  buffer_free(&past);
+  TEST_ASSERT_FALSE(sent);
+}
+
 void test_append_sends_a_future_timestamp(void) {
   uint64_t now = current_unix_ms();
   c4_set_cached_batch_poster(C4_CHAIN_ARB_ONE, KNOWN_POSTER, now + 60ull * 60ull * 1000ull, 3);
   buffer_t future = {0};
   bprintf(&future, "{");
-  c4_append_prover_request_props(&future, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES);
+  c4_append_prover_request_props(&future, NULL_BYTES, C4_CHAIN_ARB_ONE, 0, NULL_BYTES, NULL_BYTES, now);
   bprintf(&future, "}");
   bool sent = strstr((char*) future.data.data, "batch_poster") != NULL;
   buffer_free(&future); // free before asserting: a failing Unity assert would skip it and leak
@@ -693,6 +711,7 @@ int main(void) {
   RUN_TEST(test_blockhash_signer_sync_restores_the_outer_object);
   RUN_TEST(test_sequencer_inbox_is_only_arbitrum_one);
   RUN_TEST(test_cache_rejects_null_and_a_short_record);
+  RUN_TEST(test_append_window_edge_is_inclusive);
   RUN_TEST(test_append_sends_a_future_timestamp);
   RUN_TEST(test_storage_key_ignores_null);
   RUN_TEST(test_feed_recover_signer_accepts_both_v_ranges);

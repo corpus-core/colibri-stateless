@@ -119,13 +119,23 @@ impl RpcCtx {
         unsafe { ffi::c4_rpc_set_min_latest_block_ts(self.ctx, ts) };
     }
 
-    /// Set the freshness lower bound from a maximum age: `now -
-    /// max_age_seconds`, with `now` read once, here, from the verifier's
-    /// clock (the time fixed by [`set_fixed_time`], or the system clock).
-    /// A slow answer is still checked against that bound. `0` disables the
-    /// check.
+    /// Set the maximum age of a `"latest"` block: the verifier rejects a
+    /// block older than `now - max_age_seconds`, where `now` is the time of
+    /// this request, read once from the verifier's clock (the time fixed by
+    /// [`set_fixed_time`], or the system clock) when the context was created,
+    /// or set with [`RpcCtx::set_now_ms`]. A slow answer is still checked
+    /// against that time. `0` disables the check.
     pub fn set_max_latest_age(&mut self, max_age_seconds: u64) {
         unsafe { ffi::c4_rpc_set_max_latest_age(self.ctx, max_age_seconds) };
+    }
+
+    /// Set the time of this request (Unix milliseconds), used for every time
+    /// comparison of the request: the `"latest"` bound, the PAP cache, the
+    /// fork-schedule cache. Unlike [`set_fixed_time`] it affects only this
+    /// context, so requests replayed at different times can run side by
+    /// side. Set it before the first `execute`; `0` keeps the current value.
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        unsafe { ffi::c4_rpc_set_now_ms(self.ctx, now_ms) };
     }
 }
 
@@ -164,8 +174,10 @@ pub fn reset_caches() {
 /// (`max_latest_age_seconds`, [`RpcCtx::set_max_latest_age`]). A host that
 /// replays recorded traffic, or a test, fixes it to the instant the traffic
 /// was recorded, so the same input gives the same data requests and the
-/// same stored bytes. It is process-wide: set it before a context runs, not
-/// while one does.
+/// same stored bytes. It is process-wide and read once per context, when it
+/// is created; a non-zero value is logged as a warning, since a time in the
+/// past weakens the `"latest"` check. For one request use
+/// [`RpcCtx::set_now_ms`] / [`Verifier::set_now_ms`](crate::Verifier::set_now_ms).
 pub fn set_fixed_time(unix_seconds: Option<u64>) {
     unsafe { ffi::c4_set_fixed_time(unix_seconds.unwrap_or(0)) };
 }

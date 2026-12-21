@@ -36,7 +36,7 @@ async def test_latest_freshness_follows_the_fixed_time():
     proof = await client.create_proof(config["method"], config["params"])
     try:
         # A clock long before the recorded block: the block counts as fresh.
-        set_fixed_time(1_000_000_000)
+        set_fixed_time(1_640_995_200)
         result = await client.verify_proof(proof, config["method"], config["params"])
         assert result == config["expected_result"]
         # A clock long after it: the same proof is too old.

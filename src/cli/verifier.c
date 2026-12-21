@@ -530,9 +530,9 @@ int main(int argc, char* argv[]) {
                                         prover_flags, verify_flags, prover_mode);
 
   if (max_latest_age_seconds > 0)
-    // The lower bound is computed once from the verifier's clock (`c4_now_ms`) and forwarded
-    // to the verifier, so a fixed or host clock applies here too.
-    c4_rpc_ctx_set_min_latest_block_ts(ctx, c4_min_latest_block_ts_for_age((uint64_t) max_latest_age_seconds));
+    // The bound is relative to the request's time (`ctx->now_ms`, read once from `c4_now_ms`
+    // when the context was created), so a fixed or host clock applies here too.
+    c4_rpc_ctx_set_max_latest_age(ctx, (uint64_t) max_latest_age_seconds);
 
   if (input) {
     ctx->proof       = bytes_read(input);

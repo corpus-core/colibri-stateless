@@ -103,9 +103,13 @@ extern "C" {
 
     pub fn c4_verify_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
-    /// `c4_verify_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with
-    /// `now` from the verifier's clock; `0` disables the check.
+    /// Maximum age of a `"latest"` block relative to the verification's time
+    /// (read once from the verifier's clock); `0` disables the check.
     pub fn c4_verify_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
+    /// Set the time of this verification (Unix milliseconds); `0` keeps the
+    /// value read from the verifier's clock when the context was created.
+    pub fn c4_verify_set_now_ms(ctx: *mut c_void, now_ms: u64);
 
     /// Decode a proof into JSON without verifying it. Returns a JSON status,
     /// `{"result": <proof>}`, or `{"error": "<message>"}` when its header
@@ -176,9 +180,13 @@ extern "C" {
 
     pub fn c4_rpc_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
-    /// `c4_rpc_set_min_latest_block_ts(ctx, now - max_age_seconds)`, with
-    /// `now` from the verifier's clock; `0` disables the check.
+    /// Maximum age of a `"latest"` block relative to the request's time (read
+    /// once from the verifier's clock); `0` disables the check.
     pub fn c4_rpc_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
+    /// Set the time of this request (Unix milliseconds); `0` keeps the value
+    /// read from the verifier's clock when the context was created.
+    pub fn c4_rpc_set_now_ms(ctx: *mut c_void, now_ms: u64);
 
     /// Configure a chain-specific trusted checkpoint (hex string, may be
     /// NULL to keep the default). Global, not per-context.

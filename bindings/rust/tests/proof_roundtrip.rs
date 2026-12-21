@@ -152,7 +152,7 @@ async fn latest_freshness_follows_the_fixed_time() {
         .await
         .expect("create_proof");
 
-    set_fixed_time(Some(1_000_000_000));
+    set_fixed_time(Some(1_640_995_200));
     let fresh = client.verify_proof(&proof, &tc.method, &tc.params).await;
     set_fixed_time(Some(4_000_000_000));
     let stale = client.verify_proof(&proof, &tc.method, &tc.params).await;

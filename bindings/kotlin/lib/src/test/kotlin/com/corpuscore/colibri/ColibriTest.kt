@@ -259,7 +259,7 @@ class ColibriTest {
         )
         val proof = colibri.getProof(method, params)
         try {
-            Colibri.setFixedTime(1_000_000_000L)
+            Colibri.setFixedTime(1_640_995_200L)
             assertEquals(convertJsonToJava(testConf.get("expected_result")), colibri.verifyProof(proof, method, params))
             Colibri.setFixedTime(4_000_000_000L)
             val error = assertThrows(Exception::class.java) { runBlocking { colibri.verifyProof(proof, method, params) } }

@@ -126,7 +126,7 @@ const uint64_t* c4_fork_schedule_cache_overlay(chain_id_t chain_id);
  * published less than `C4_FORK_SCHEDULE_MAX_AGE_MS` before `now_ms`.
  *
  * @param chain_id consensus chain to look up
- * @param now_ms current wall-clock time in milliseconds
+ * @param now_ms the caller's time in Unix milliseconds (the request's `now_ms`)
  * @return `true` when a fresh entry exists
  */
 bool c4_fork_schedule_cache_is_fresh(chain_id_t chain_id, uint64_t now_ms);
@@ -141,9 +141,10 @@ bool c4_fork_schedule_cache_is_fresh(chain_id_t chain_id, uint64_t now_ms);
  * `log_warn` is emitted exactly once per publish.
  *
  * @param chain_id consensus chain to load
+ * @param now_ms the caller's time in Unix milliseconds (the request's `now_ms`); a blob fetched more than `C4_FORK_SCHEDULE_MAX_AGE_MS` after it is rejected
  * @return `true` if storage held a valid entry
  */
-bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id);
+bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id, uint64_t now_ms);
 
 /**
  * Parses a Beacon-API `/eth/v1/config/fork_schedule` response, publishes
@@ -153,10 +154,11 @@ bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id);
  *
  * @param chain_id consensus chain the response belongs to
  * @param response raw Beacon-API JSON body
+ * @param now_ms the caller's time in Unix milliseconds (the request's `now_ms`), stored as the time the schedule was fetched
  * @return `true` on successful publish, `false` when the body could not
  *         be parsed (in that case the overlay stays unchanged)
  */
-bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response);
+bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response, uint64_t now_ms);
 
 /**
  * Suppresses further Beacon fetches for `chain_id` for the next
@@ -166,7 +168,7 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
  * broken endpoint on every call.
  *
  * @param chain_id consensus chain to back off on
- * @param now_ms current wall-clock time in milliseconds
+ * @param now_ms the caller's time in Unix milliseconds (the request's `now_ms`)
  */
 void c4_fork_schedule_cache_mark_unavailable(chain_id_t chain_id, uint64_t now_ms);
 

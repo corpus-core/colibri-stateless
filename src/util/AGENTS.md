@@ -46,10 +46,11 @@ Two clocks with different jobs; do not merge them:
 
 | Clock | Use for | Never for |
 |-------|---------|-----------|
-| `c4_now_ms()` / `c4_now_unix_s()` (`plugin.h`) | Every time compared with a timestamp from the chain or from storage: cache ages, TTLs of stored data, the `"latest"` freshness bound. Follows `c4_set_fixed_time` and `c4_set_clock`, so replays and tests are deterministic. | Durations, in-memory prover/server caches (a fixed time would freeze them). |
+| `c4_now_ms()` / `c4_now_unix_s()` (`plugin.h`) | Read **once per context**, when it is created (`c4_rpc_ctx_create`, `c4_verify_init`), and stored as its `now_ms`. Follows `c4_set_fixed_time` and `c4_set_clock`, so replays and tests are deterministic. | Any other read in the verifier or the host API; durations, in-memory prover/server caches (a fixed time would freeze them). |
+| `ctx->now_ms` (`c4_rpc_ctx_t`, `verify_ctx_t`; `c4_verify_now_ms(ctx)`) | Every time compared with a timestamp from the chain or from storage: cache ages, TTLs of stored data, the `"latest"` freshness bound (`max_latest_age`). One request, one instant, across all `C4_PENDING` rounds; a nested context takes the outer one's time. Hosts set it per request with `c4_rpc_set_now_ms` / `c4_verify_set_now_ms`. | Durations. |
 | `current_ms()` (`prover.h`) | Durations and in-memory caches within one process: prover cache TTLs, request timing, metrics, traces, node selection. Cheap (`uv_now` with `C4_PROVER_USE_UV_TIME`). | Anything compared with chain or stored timestamps: with libuv its epoch is arbitrary. |
 
-`current_unix_ms()` (`common.h`) is the raw system clock behind both; verifier code does not call it, `time(NULL)` or `current_ms()` directly. `test_pap_pending_clock` checks the verifier sources for that.
+`current_unix_ms()` (`common.h`) is the raw system clock behind both; verifier code does not call it, `time(NULL)`, `current_ms()` or `c4_now_ms()` directly. Functions without a context (PAP cache, fork-schedule cache, `c4_append_prover_request_props`) take the time as a parameter. A stored timestamp after "now" counts as fresh (no unsigned underflow), and a bound relative to a "now" before `C4_CLOCK_MIN_PLAUSIBLE_S` fails closed. `test_pap_pending_clock` checks the verifier sources. The full description is in `plugin.h` (gitbook: Internal APIs / plugin.h).
 
 ### bytes_t Usage
 

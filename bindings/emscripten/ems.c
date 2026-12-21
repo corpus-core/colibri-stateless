@@ -76,8 +76,8 @@ void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_le
 
   c4i_verify_set_witness_keys(&ctx->verify, witness_keys);
 
-  // `now - max_latest_age` on the verifier's clock, fixed here for the whole verification.
-  ctx->verify.min_latest_block_ts = c4_min_latest_block_ts_for_age(max_latest_age);
+  // Relative to the verification's time (`now_ms`, read once by `c4_verify_init`).
+  ctx->verify.max_latest_age = max_latest_age;
 
   return (void*) ctx;
 }
@@ -148,7 +148,7 @@ void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_proxy_urls(void* ctx, char* rpc_urls, 
 }
 
 void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_max_latest_age(void* ctx, uint64_t max_latest_age) {
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, c4_min_latest_block_ts_for_age(max_latest_age));
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) ctx, max_latest_age);
 }
 
 void EMSCRIPTEN_KEEPALIVE c4w_set_fixed_time(uint64_t unix_seconds) {

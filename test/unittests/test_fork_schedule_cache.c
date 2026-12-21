@@ -291,7 +291,7 @@ void test_overlay_empty_by_default(void) {
 // `C4_FORK_GLOAS` at that epoch and `c4_chain_schedules_fork` flips to true.
 void test_apply_full_schedule_publishes_gloas(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -323,7 +323,7 @@ void test_apply_full_schedule_publishes_gloas(void) {
 void test_apply_drifted_epoch_overlay_wins(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_DRIFTED_CAPELLA,
                        (uint32_t) strlen(MAINNET_WITH_DRIFTED_CAPELLA));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -338,7 +338,7 @@ void test_apply_drifted_epoch_overlay_wins(void) {
 // `highest_fork` bump used for the upgrade warning).
 void test_apply_tolerates_unknown_future_fork(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_FUTURE_FORK, (uint32_t) strlen(MAINNET_WITH_FUTURE_FORK));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -355,21 +355,21 @@ void test_apply_tolerates_unknown_future_fork(void) {
 // cache therefore still returns NULL for the overlay.
 void test_apply_all_unknown_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_ALL_UNKNOWN, (uint32_t) strlen(MAINNET_ALL_UNKNOWN));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
 // Garbage / truncated bodies are refused without crashing.
 void test_apply_garbage_body_rejected(void) {
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, NULL_BYTES));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, NULL_BYTES, c4_now_ms()));
 
   const char* junk = "not even json";
   bytes_t     body = bytes((uint8_t*) junk, (uint32_t) strlen(junk));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const char* no_data = "{\"foo\":123}";
   body                = bytes((uint8_t*) no_data, (uint32_t) strlen(no_data));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
@@ -380,7 +380,7 @@ void test_apply_garbage_body_rejected(void) {
 // `deserialize_entry` for the full `C4_FORK_MAX` epoch vector.
 void test_storage_roundtrip(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   // The persisted blob lives under `forksched_<chain_id>`. Mainnet is
   // chain id 1 after the CHAIN_ID() encoding strips the type nibble back
@@ -393,7 +393,7 @@ void test_storage_roundtrip(void) {
   c4_fork_schedule_cache_reset();
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
   TEST_ASSERT_EQUAL_UINT64(500000ULL, overlay[C4_FORK_GLOAS - 1]);
@@ -404,7 +404,7 @@ void test_storage_roundtrip(void) {
 // Loading from storage when nothing was ever persisted must be a no-op and
 // must not synthesise a bogus overlay.
 void test_load_from_storage_missing(void) {
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -425,7 +425,7 @@ void test_load_from_storage_rejects_wrong_version(void) {
   snprintf(key, sizeof(key), "forksched_%llu", (unsigned long long) TEST_CHAIN);
   mock_set(key, bytes(blob, (uint32_t) total));
 
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -436,7 +436,7 @@ void test_is_fresh_respects_ttl_and_clock_skew(void) {
   TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, 0));
 
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   uint64_t now = current_unix_ms();
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_is_fresh(TEST_CHAIN, now));
@@ -470,7 +470,7 @@ void test_is_fresh_respects_ttl_and_clock_skew(void) {
 // state as a single apply would.
 void test_apply_is_idempotent_for_concurrent_rpcs(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   const uint64_t* first = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(first);
   uint64_t gloas_after_first = first[C4_FORK_GLOAS - 1];
@@ -480,7 +480,7 @@ void test_apply_is_idempotent_for_concurrent_rpcs(void) {
   // swaps in a fresh pointer; the module documents the pointer leak
   // on refresh (production code tolerates it, test harness cleans it
   // up through `reset`).
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   const uint64_t* second = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(second);
   TEST_ASSERT_TRUE(first != second); // pointer-swap, not in-place
@@ -501,7 +501,7 @@ void test_apply_is_idempotent_for_concurrent_rpcs(void) {
 // downgrade every lookup to pre-Altair for the full TTL window.
 void test_apply_phase0_only_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_PHASE0_ONLY, (uint32_t) strlen(MAINNET_PHASE0_ONLY));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
   TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_chain_fork_id(TEST_CHAIN, 411392ULL));
 }
@@ -511,7 +511,7 @@ void test_apply_phase0_only_rejected(void) {
 // scan in `c4_chain_fork_id` early.
 void test_apply_epoch_sentinel_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_EPOCH_SENTINEL, (uint32_t) strlen(MAINNET_EPOCH_SENTINEL));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -523,7 +523,7 @@ void test_apply_epoch_sentinel_rejected(void) {
 // and so must not raise the future-fork warning.
 void test_apply_far_future_epoch_only_skipped(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_FAR_FUTURE_EPOCH, (uint32_t) strlen(MAINNET_FAR_FUTURE_EPOCH));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -544,7 +544,7 @@ void test_apply_unknown_genesis_version_silently_ignored(void) {
       "{\"previous_version\":\"0x90000069\",\"current_version\":\"0x01000000\",\"epoch\":\"74240\"}"
       "]}";
   bytes_t body = bytes((uint8_t*) body_str, (uint32_t) strlen(body_str));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -576,7 +576,7 @@ void test_apply_known_schedule_with_far_future_placeholder(void) {
       "{\"previous_version\":\"0x04000000\",\"current_version\":\"0xaa000000\",\"epoch\":\"18446744073709551615\"}"
       "]}";
   bytes_t body = bytes((uint8_t*) body_str, (uint32_t) strlen(body_str));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -596,7 +596,7 @@ void test_apply_known_schedule_with_far_future_placeholder(void) {
 // unsigned value. The raw-token check has to reject it.
 void test_apply_epoch_negative_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_EPOCH_NEGATIVE, (uint32_t) strlen(MAINNET_EPOCH_NEGATIVE));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -605,7 +605,7 @@ void test_apply_epoch_negative_rejected(void) {
 // downgraded to the previous fork.
 void test_apply_non_monotonic_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_NONMONOTONIC, (uint32_t) strlen(MAINNET_NONMONOTONIC));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -617,7 +617,7 @@ void test_apply_non_monotonic_rejected(void) {
 void test_apply_body_size_cap(void) {
   uint8_t dummy[8] = {0};
   bytes_t body     = {.data = dummy, .len = (uint32_t) (C4_FORK_SCHEDULE_MAX_BODY_BYTES + 1)};
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -625,7 +625,7 @@ void test_apply_body_size_cap(void) {
 // discarded but not block the rest of the body from publishing.
 void test_apply_version_wrong_length_skipped(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_VERSION_WRONG_LEN, (uint32_t) strlen(MAINNET_VERSION_WRONG_LEN));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
   TEST_ASSERT_EQUAL_UINT64(411392ULL, overlay[C4_FORK_FULU - 1]);
@@ -635,7 +635,7 @@ void test_apply_version_wrong_length_skipped(void) {
 // `chain_spec_t`) must bail out without allocating.
 void test_apply_unknown_chain_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(CHAIN(999999), body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(CHAIN(999999), body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(CHAIN(999999)));
 }
 
@@ -644,7 +644,7 @@ void test_apply_unknown_chain_rejected(void) {
 void test_apply_empty_data_rejected(void) {
   const char* body_str = "{\"data\":[]}";
   bytes_t     body     = bytes((uint8_t*) body_str, (uint32_t) strlen(body_str));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -654,7 +654,7 @@ void test_apply_empty_data_rejected(void) {
 void test_apply_without_storage_still_publishes(void) {
   install_readonly_plugin(); // set/del == NULL, exercises `!storage.set` branch
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NOT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
   TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_chain_fork_id(TEST_CHAIN, 500000ULL));
   install_mock_plugin(); // restore for teardown
@@ -672,14 +672,14 @@ void test_end_fetch_unknown_chain_safe(void) { TEST_PASS(); }
 // publish pattern.
 void test_overlay_refresh_old_pointer_stays_readable(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   const uint64_t* old_overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(old_overlay);
   uint64_t old_gloas = old_overlay[C4_FORK_GLOAS - 1];
 
   bytes_t body2 = bytes((uint8_t*) MAINNET_WITH_DRIFTED_CAPELLA,
                         (uint32_t) strlen(MAINNET_WITH_DRIFTED_CAPELLA));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body2));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body2, c4_now_ms()));
   const uint64_t* new_overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(new_overlay);
   TEST_ASSERT_TRUE(old_overlay != new_overlay); // pointer-swap, not in-place mutation
@@ -720,7 +720,7 @@ void test_apply_clears_negative_cache(void) {
   c4_fork_schedule_cache_mark_unavailable(TEST_CHAIN, now);
 
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_NOT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 
   // Well past the negative-cache deadline but still inside the overlay TTL.
@@ -741,7 +741,7 @@ void test_load_from_storage_rejects_wrong_count(void) {
   snprintf(key, sizeof(key), "forksched_%llu", (unsigned long long) TEST_CHAIN);
   mock_set(key, bytes(blob, (uint32_t) total));
 
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -758,13 +758,13 @@ void test_load_from_storage_rejects_wrong_length(void) {
 
   // Shorter than header — must be rejected.
   mock_set(key, bytes(blob, 10));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 
   // Longer than expected — must also be rejected.
   size_t too_long = 4 + 8 + (size_t) C4_FORK_MAX * 8 + 1;
   mock_set(key, bytes(blob, (uint32_t) too_long));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -776,7 +776,7 @@ void test_load_from_storage_rejects_future_timestamp(void) {
   // `now + 2 * MAX_AGE`.
   // First apply + reset so we have a well-formed blob persisted.
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   c4_fork_schedule_cache_reset();
 
   char key[64] = {0};
@@ -788,7 +788,7 @@ void test_load_from_storage_rejects_future_timestamp(void) {
   for (int i = 0; i < 8; i++)
     entry->value.data[4 + i] = (uint8_t) ((bogus_ts >> (i * 8)) & 0xff);
 
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_load_from_storage(TEST_CHAIN, c4_now_ms()));
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
 }
 
@@ -798,7 +798,7 @@ void test_load_from_storage_rejects_future_timestamp(void) {
 // path.
 void test_chain_id_zero_rejected(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response((chain_id_t) 0, body));
+  TEST_ASSERT_FALSE(c4_fork_schedule_cache_apply_beacon_response((chain_id_t) 0, body, c4_now_ms()));
   // `mark_unavailable` goes through `obtain_slot` — the chain_id=0
   // guard means it silently returns without recording anything.
   c4_fork_schedule_cache_mark_unavailable((chain_id_t) 0, current_unix_ms());
@@ -839,7 +839,7 @@ void test_slot_table_full_rejected(void) {
 // mis-routes incoming LightClientUpdate payloads.
 void test_overlay_feeds_fork_digest_lookup(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   uint8_t digest[4] = {0};
   TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(TEST_CHAIN, C4_FORK_GLOAS, digest));
@@ -867,7 +867,7 @@ void test_overlay_feeds_historic_block_gindex(void) {
   // `summary_idx` values and therefore different gindexes.
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_DRIFTED_CAPELLA,
                        (uint32_t) strlen(MAINNET_WITH_DRIFTED_CAPELLA));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   gindex_t after = c4_historic_block_gindex(TEST_CHAIN, block_slot, state_slot);
   TEST_ASSERT_NOT_EQUAL_UINT(0, after);
@@ -884,7 +884,7 @@ void test_chain_fork_activation_epoch_public_api(void) {
   TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, c4_chain_fork_activation_epoch(CHAIN(999999), C4_FORK_FULU));
 
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   TEST_ASSERT_EQUAL_UINT64(500000ULL, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_GLOAS));
 }
 
@@ -895,7 +895,7 @@ void test_chain_fork_activation_epoch_public_api(void) {
 // `c4_chain_fork_id` still classifies pre-Capella epochs correctly.
 void test_apply_trimmed_response_preserves_builtin_altair_bellatrix(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_TRIMMED_LEGACY, (uint32_t) strlen(MAINNET_TRIMMED_LEGACY));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -921,7 +921,7 @@ void test_apply_trimmed_response_preserves_builtin_altair_bellatrix(void) {
 void test_apply_overrides_builtin_on_drift(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_DRIFTED_CAPELLA,
                        (uint32_t) strlen(MAINNET_WITH_DRIFTED_CAPELLA));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   const uint64_t* overlay = c4_fork_schedule_cache_overlay(TEST_CHAIN);
   TEST_ASSERT_NOT_NULL(overlay);
@@ -941,7 +941,7 @@ void test_find_slot_zero_refused(void) {
   // Populate the first slot with a real chain so the regression test
   // has a non-empty neighbour.
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
 
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay((chain_id_t) 0));
   TEST_ASSERT_FALSE(c4_fork_schedule_cache_is_fresh((chain_id_t) 0, current_unix_ms()));
@@ -952,7 +952,7 @@ void test_find_slot_zero_refused(void) {
 // start every test from.
 void test_reset_clears_everything(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
-  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
   // Register a second chain via `mark_unavailable` so the reset also
   // has to clear a non-overlay entry.
   c4_fork_schedule_cache_mark_unavailable(C4_CHAIN_SEPOLIA, current_unix_ms());

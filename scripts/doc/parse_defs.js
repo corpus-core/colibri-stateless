@@ -209,6 +209,9 @@ function add_function_def(sections, line, doc_comment, file, line_number) {
     // prover_t* c4_create_prover_ctx(char* method, char* params, uint64_t chain_id, uint32_t flags);
     let p = last_line.indexOf('(')
     let fn = p >= 0 ? last_line.substring(0, p).trim().split(' ').at(-1) : last_line.trim().split(' ').at(-1).replace(';', '').trim()
+    // typedef void (*c4_parallel_for_fn)(int begin, ...); is named after the pointer, not its return type
+    const fn_ptr = last_line.match(/^\s*typedef\b.*?\(\s*\*\s*(\w+)\s*\)/)
+    if (fn_ptr) fn = fn_ptr[1]
 
     section.content.push('\n## ' + fn)
     const display_file = file.startsWith('../') ? file.substring(3) : file

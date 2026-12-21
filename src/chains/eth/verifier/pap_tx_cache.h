@@ -84,8 +84,9 @@ bool pap_tx_cache_load(chain_id_t chain_id);
  *
  * @param chain_id target chain
  * @param ssz_data raw SSZ bytes of the TxCacheSnapshot
+ * @param now the verification's time in Unix seconds (`c4_verify_now_ms(ctx) / 1000`), stored as the time of this update (`pap_tx_cache_last_updated`)
  */
-void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data);
+void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data, uint64_t now);
 
 /**
  * Merges an incremental SSZ `TxCacheSnapshot` blob into the existing
@@ -95,8 +96,9 @@ void pap_tx_cache_populate_from_ssz(chain_id_t chain_id, bytes_t ssz_data);
  *
  * @param chain_id target chain
  * @param ssz_data raw SSZ bytes of the (partial) TxCacheSnapshot
+ * @param now the verification's time in Unix seconds, stored as the time of this update
  */
-void pap_tx_cache_merge_from_ssz(chain_id_t chain_id, bytes_t ssz_data);
+void pap_tx_cache_merge_from_ssz(chain_id_t chain_id, bytes_t ssz_data, uint64_t now);
 
 /**
  * Returns the highest block number in the loaded cache, or 0 if
@@ -143,34 +145,38 @@ void pap_tx_cache_reset(void);
 /**
  * Adds a transaction hash to the persistent pending list.
  *
- * The hash is stored with `c4_now_unix_s()` as timestamp (the system clock, or the time
- * fixed by `c4_set_fixed_time`). If the hash already exists the entry is refreshed
+ * The hash is stored with `now` as timestamp (the verification's time,
+ * `c4_verify_now_ms(ctx) / 1000`). If the hash already exists the entry is refreshed
  * (timestamp updated).
- * Expired entries (older than `PAP_PENDING_TX_TTL_S`) are pruned.
+ * Expired entries (older than `PAP_PENDING_TX_TTL_S` at `now`) are pruned. An entry with a
+ * timestamp after `now` (written under a later clock, e.g. before a replay) counts as fresh.
  *
  * @param chain_id target chain
  * @param tx_hash 32-byte transaction hash
+ * @param now the verification's time in Unix seconds
  */
-void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash);
+void pap_tx_cache_add_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now);
 
 /**
  * Returns true if `tx_hash` is in the pending list and not expired.
  *
  * @param chain_id target chain
  * @param tx_hash 32-byte transaction hash
+ * @param now the verification's time in Unix seconds; an entry older than `PAP_PENDING_TX_TTL_S` at `now` has expired
  * @return true if pending
  */
-bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash);
+bool pap_tx_cache_is_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now);
 
 /**
  * Removes a transaction hash from the persistent pending list.
  *
- * No-op if the hash is not present.
+ * No-op if the hash is not present. Entries expired at `now` are pruned as well.
  *
  * @param chain_id target chain
  * @param tx_hash 32-byte transaction hash
+ * @param now the verification's time in Unix seconds
  */
-void pap_tx_cache_remove_pending(chain_id_t chain_id, bytes32_t tx_hash);
+void pap_tx_cache_remove_pending(chain_id_t chain_id, bytes32_t tx_hash, uint64_t now);
 
 #ifdef __cplusplus
 }

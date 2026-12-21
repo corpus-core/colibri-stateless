@@ -61,6 +61,7 @@ const doc_files = [
     "util/ssz.h",
     "util/crypto.h",
     "util/state.h",
+    "util/plugin.h",
     "api/colibri.h",
     "server/API.md",
     "server/benchmarks.md",

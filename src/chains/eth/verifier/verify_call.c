@@ -514,6 +514,8 @@ static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_ac
     if (proof_ctx.state.error) c4_state_add_error(&ctx->state, proof_ctx.state.error);
     goto cleanup;
   }
+  // The sub-proof is part of this verification and runs at its time.
+  proof_ctx.now_ms = c4_verify_now_ms(ctx);
 
   if (!ssz_is_type(&proof_ctx.proof, eth_ssz_verification_type(ETH_SSZ_VERIFY_CALL_PROOF))) {
     c4_state_add_error(&ctx->state, "proofCall response has unexpected proof type");

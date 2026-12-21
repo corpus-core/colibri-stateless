@@ -136,7 +136,13 @@ void c4_verify_set_min_latest_block_ts(void* ptr, uint64_t ts) {
 }
 
 void c4_verify_set_max_latest_age(void* ptr, uint64_t max_age_seconds) {
-  c4_verify_set_min_latest_block_ts(ptr, c4_min_latest_block_ts_for_age(max_age_seconds));
+  if (!ptr) return;
+  ((c4_verify_ctx_t*) ptr)->ctx.max_latest_age = max_age_seconds;
+}
+
+void c4_verify_set_now_ms(void* ptr, uint64_t now_ms) {
+  if (!ptr || !now_ms) return;
+  ((c4_verify_ctx_t*) ptr)->ctx.now_ms = now_ms;
 }
 
 char* c4_decode_proof(bytes_t proof) {
@@ -177,7 +183,11 @@ void c4_rpc_set_min_latest_block_ts(void* ctx, uint64_t ts) {
 }
 
 void c4_rpc_set_max_latest_age(void* ctx, uint64_t max_age_seconds) {
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, c4_min_latest_block_ts_for_age(max_age_seconds));
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) ctx, max_age_seconds);
+}
+
+void c4_rpc_set_now_ms(void* ctx, uint64_t now_ms) {
+  c4_rpc_ctx_set_now_ms((c4_rpc_ctx_t*) ctx, now_ms);
 }
 
 void c4_free_rpc_ctx(void* ctx) {

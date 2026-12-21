@@ -69,7 +69,7 @@ bytes_t c4_state_cache_set(c4_state_t* state, bytes32_t key, bytes_t value) {
   return value;
 }
 
-void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, chain_id_t chain_id, uint32_t flags, bytes_t witness_key, bytes_t last_block_hash) {
+void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, chain_id_t chain_id, uint32_t flags, bytes_t witness_key, bytes_t last_block_hash, uint64_t now_ms) {
   if (!payload) return;
   bprintf(payload, ",\"version\":%d", c4_current_version_number());
 
@@ -100,9 +100,8 @@ void c4_append_prover_request_props(buffer_t* payload, bytes_t client_state, cha
     uint8_t  address[20] = {0};
     uint64_t timestamp   = 0;
     uint64_t number      = 0;
-    uint64_t now         = c4_now_ms();
     if (c4_get_cached_batch_poster(chain_id, address, &timestamp, &number) &&
-        (now < timestamp || now - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS))
+        (now_ms < timestamp || now_ms - timestamp <= C4_BATCH_POSTER_MAX_AGE_MS))
       bprintf(payload, ",\"batch_poster\":\"0x%x\"", bytes(address, 20));
   }
 }

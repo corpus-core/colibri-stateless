@@ -24,6 +24,7 @@
 #include "plugin.h"
 #include "bytes.h"
 #include "common.h"
+#include "logger.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,6 +220,8 @@ static volatile uint64_t g_fixed_time = 0;
 #endif
 
 void c4_set_fixed_time(uint64_t unix_seconds) {
+  // Meant for tests and replays: in production a fixed time disables the freshness checks.
+  if (unix_seconds) log_warn("the verifier's clock is fixed at %l (c4_set_fixed_time): use it for tests and replays only", unix_seconds);
   FIXED_TIME_STORE(unix_seconds);
 }
 

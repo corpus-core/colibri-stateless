@@ -187,7 +187,7 @@ void main() {
 
     Colibri.resetNativeCaches(libraryPath: _resolveLibraryPath());
     try {
-      Colibri.setFixedTime(1000000000, libraryPath: _resolveLibraryPath());
+      Colibri.setFixedTime(1640995200, libraryPath: _resolveLibraryPath());
       final fresh = run();
       expect(await fresh.rpc(method, params), equals(content['expected_result']));
       fresh.close();

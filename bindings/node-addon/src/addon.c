@@ -513,8 +513,8 @@ static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   // method is now owned by the verify ctx (freed in free_ctx)
 
   c4i_verify_set_witness_keys(&ctx->verify, witness);
-  // `now - max_latest_age` on the verifier's clock, fixed here for the whole verification.
-  ctx->verify.min_latest_block_ts = c4_min_latest_block_ts_for_age(max_latest_age);
+  // Relative to the verification's time (`now_ms`, read once by `c4_verify_init`).
+  ctx->verify.max_latest_age = max_latest_age;
 
   safe_free(checkpoint);
   safe_free(witness);
@@ -636,7 +636,7 @@ static napi_value rpc_ctx_set_max_latest_age(napi_env env, napi_callback_info in
   if (!handle) return NULL;
   uint64_t max_latest_age = 0;
   if (!get_u64(env, argv[1], &max_latest_age)) return NULL;
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) handle->ptr, c4_min_latest_block_ts_for_age(max_latest_age));
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) handle->ptr, max_latest_age);
   return NULL;
 }
 

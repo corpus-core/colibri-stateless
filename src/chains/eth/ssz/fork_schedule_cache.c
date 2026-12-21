@@ -317,7 +317,7 @@ static bool epochs_look_sane(const uint64_t* epochs) {
   return true;
 }
 
-bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id) {
+bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id, uint64_t now_ms) {
   storage_plugin_t storage = {0};
   c4_get_storage_config(&storage);
   if (!storage.get) return false;
@@ -342,8 +342,7 @@ bool c4_fork_schedule_cache_load_from_storage(chain_id_t chain_id) {
   // Validate the on-disk payload with the same rules we apply to a fresh
   // Beacon response. A corrupted / tampered blob (filesystem attacker,
   // flaky disk) must not be able to poison the overlay.
-  uint64_t now = c4_now_ms();
-  if (!epochs_look_sane(epochs) || fetched > now + C4_FORK_SCHEDULE_MAX_AGE_MS) {
+  if (!epochs_look_sane(epochs) || fetched > now_ms + C4_FORK_SCHEDULE_MAX_AGE_MS) {
     safe_free(epochs);
     return false;
   }
@@ -452,7 +451,7 @@ static parse_epoch_result_t classify_validated_epoch(json_t epoch_json, uint64_t
   return PARSE_EPOCH_OK;
 }
 
-bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response) {
+bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t response, uint64_t now_ms) {
   if (!response.data || response.len == 0) return false;
   // Cap the body up front so a hostile endpoint cannot stream a near-4 GiB
   // payload and overflow `response.len + 1` into a zero allocation.
@@ -631,7 +630,6 @@ bool c4_fork_schedule_cache_apply_beacon_response(chain_id_t chain_id, bytes_t r
     return false;
   }
 
-  uint64_t now_ms = c4_now_ms();
   publish_overlay(slot, epochs, highest_fork, now_ms);
   persist_slot(slot);
   warn_on_future_fork(slot, chain_id, highest_fork, "beacon");
