@@ -772,6 +772,12 @@ void c4_period_prover_on_checkpoint(uint64_t period) {
 
       log_warn("Prover: Proof is old (%f s old), deleting and retrying", age_sec);
       unlink(proof_path);
+      // The packed ZKSyncData of this period still carries the rejected proof (and,
+      // after a guest rotation, the previous vk_hash). It is only rebuilt when it is
+      // missing, so drop it together with the proof it was packed from.
+      char* packed_path = bprintf(NULL, "%s/%l/" C4_PS_ZK_PROOF_SSZ, eth_config.period_store, p);
+      unlink(packed_path);
+      safe_free(packed_path);
     }
 
     safe_free(proof_path);
