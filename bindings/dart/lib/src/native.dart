@@ -115,6 +115,9 @@ typedef _GetMethodSupport = int Function(
   int,
 );
 
+typedef _L1ChainIdNative = ffi.Uint64 Function(ffi.Uint64);
+typedef _L1ChainId = int Function(int);
+
 typedef _FreeNative = ffi.Void Function(ffi.Pointer<ffi.Void>);
 typedef _Free = void Function(ffi.Pointer<ffi.Void>);
 
@@ -146,6 +149,8 @@ typedef _SetCheckpoint = void Function(int, ffi.Pointer<ffi.Int8>);
 
 typedef _ResetCachesNative = ffi.Void Function();
 typedef _ResetCaches = void Function();
+typedef _DecodeProofNative = ffi.Pointer<ffi.Int8> Function(BytesT);
+typedef _DecodeProof = ffi.Pointer<ffi.Int8> Function(BytesT);
 
 typedef _RpcSetWitnessKeysNative = ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int8>);
 typedef _RpcSetWitnessKeys = void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int8>);
@@ -155,6 +160,9 @@ typedef _RpcSetProxyUrls = void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.
 
 typedef _SetMinLatestBlockTsNative = ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Uint64);
 typedef _SetMinLatestBlockTs = void Function(ffi.Pointer<ffi.Void>, int);
+
+typedef _SetFixedTimeNative = ffi.Void Function(ffi.Uint64);
+typedef _SetFixedTime = void Function(int);
 
 // Global storage bridge used by native callbacks.
 ColibriStorage? _storageHandler;
@@ -249,6 +257,7 @@ class ColibriNative {
     _verifyFreeCtx = _lib.lookupFunction<_FreeCtxNative, _FreeCtx>('c4_verify_free_ctx');
     _getMethodSupport =
         _lib.lookupFunction<_GetMethodSupportNative, _GetMethodSupport>('c4_get_method_support');
+    _l1ChainId = _lib.lookupFunction<_L1ChainIdNative, _L1ChainId>('c4_get_l1_chain_id_for_l2');
     _free = _libc.lookupFunction<_FreeNative, _Free>('free');
     _setStorageConfig =
         _lib.lookupFunction<_SetStorageConfigNative, _SetStorageConfig>('c4_set_storage_config');
@@ -260,6 +269,7 @@ class ColibriNative {
     _setCheckpoint =
         _lib.lookupFunction<_SetCheckpointNative, _SetCheckpoint>('c4_set_checkpoint');
     _resetCaches = _lib.lookupFunction<_ResetCachesNative, _ResetCaches>('c4_reset_caches');
+    _decodeProof = _lib.lookupFunction<_DecodeProofNative, _DecodeProof>('c4_decode_proof');
     _rpcSetWitnessKeys =
         _lib.lookupFunction<_RpcSetWitnessKeysNative, _RpcSetWitnessKeys>('c4_rpc_set_witness_keys');
     _rpcSetProxyUrls =
@@ -268,6 +278,11 @@ class ColibriNative {
         .lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_rpc_set_min_latest_block_ts');
     _verifySetMinLatestBlockTs = _lib
         .lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_verify_set_min_latest_block_ts');
+    _rpcSetMaxLatestAge =
+        _lib.lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_rpc_set_max_latest_age');
+    _verifySetMaxLatestAge =
+        _lib.lookupFunction<_SetMinLatestBlockTsNative, _SetMinLatestBlockTs>('c4_verify_set_max_latest_age');
+    _setFixedTime = _lib.lookupFunction<_SetFixedTimeNative, _SetFixedTime>('c4_set_fixed_time');
   }
 
   final ffi.DynamicLibrary _lib;
@@ -283,6 +298,7 @@ class ColibriNative {
   late final _ExecuteStatus _verifyExecuteJsonStatus;
   late final _FreeCtx _verifyFreeCtx;
   late final _GetMethodSupport _getMethodSupport;
+  late final _L1ChainId _l1ChainId;
   late final _Free _free;
   late final _SetStorageConfig _setStorageConfig;
   late final _CreateRpcCtx _createRpcCtx;
@@ -290,10 +306,14 @@ class ColibriNative {
   late final _FreeCtx _freeRpcCtx;
   late final _SetCheckpoint _setCheckpoint;
   late final _ResetCaches _resetCaches;
+  late final _DecodeProof _decodeProof;
   late final _RpcSetWitnessKeys _rpcSetWitnessKeys;
   late final _RpcSetProxyUrls _rpcSetProxyUrls;
   late final _SetMinLatestBlockTs _rpcSetMinLatestBlockTs;
   late final _SetMinLatestBlockTs _verifySetMinLatestBlockTs;
+  late final _SetMinLatestBlockTs _rpcSetMaxLatestAge;
+  late final _SetMinLatestBlockTs _verifySetMaxLatestAge;
+  late final _SetFixedTime _setFixedTime;
 
   /// Load the native shared library from [libraryPath] or platform defaults.
   static ColibriNative load({String? libraryPath}) {
@@ -447,6 +467,10 @@ class ColibriNative {
   /// [params] is the optional JSON params string (used e.g. in PAP mode to
   /// check cached data availability). [flags] are verify flags (0 = default,
   /// 2 = VERIFY_FLAG_PAP).
+  /// L1 chain id that settles [chainId]: Ethereum mainnet for an EEZ L2 such as RollupX,
+  /// [chainId] itself for every other chain.
+  int l1ChainId(int chainId) => _l1ChainId(chainId);
+
   int getMethodSupport(int chainId, String method, {String? params, int flags = 0}) {
     final methodPtr = method.toNativeUtf8();
     final paramsPtr = params?.toNativeUtf8();
@@ -527,6 +551,34 @@ class ColibriNative {
   /// Clears in-process prover/verifier caches (for fixture isolation).
   void resetCaches() => _resetCaches();
 
+  /// Decode a proof without verifying it, once it is checked as an SSZ object
+  /// (`c4_decode_proof`). Returns its JSON status: `{"result": <proof>}` or
+  /// `{"error": "<message>"}`.
+  String decodeProofJsonStatus(Uint8List proof) {
+    final proofPtr = proof.isEmpty ? ffi.nullptr : malloc<ffi.Uint8>(proof.length);
+    if (proof.isNotEmpty) {
+      proofPtr.asTypedList(proof.length).setAll(0, proof);
+    }
+    final bytes = calloc<BytesT>();
+    bytes.ref
+      ..len = proof.length
+      ..data = proofPtr;
+    try {
+      final resultPtr = _decodeProof(bytes.ref);
+      if (resultPtr == ffi.nullptr) {
+        throw StateError('c4_decode_proof returned NULL');
+      }
+      final result = resultPtr.cast<Utf8>().toDartString();
+      _free(resultPtr.cast());
+      return result;
+    } finally {
+      if (proofPtr != ffi.nullptr) {
+        malloc.free(proofPtr);
+      }
+      calloc.free(bytes);
+    }
+  }
+
   /// Set a trusted checkpoint for a chain (context-independent).
   void setCheckpoint(int chainId, String checkpoint) {
     final checkpointPtr = checkpoint.toNativeUtf8();
@@ -553,8 +605,9 @@ class ColibriNative {
   /// Sets the lower bound for `block.timestamp` accepted on `"latest"` proofs.
   ///
   /// Pass `0` to disable the freshness check. Bindings typically compute
-  /// `ts = now - maxLatestAgeSeconds` from the platform wallclock; the C
-  /// library never reads the wallclock itself.
+  /// `ts = now - maxLatestAgeSeconds` from the platform wallclock; this
+  /// function itself reads no clock. [rpcSetMaxLatestAge] computes `ts` from
+  /// the verifier's clock instead.
   void rpcSetMinLatestBlockTs(ffi.Pointer<ffi.Void> ctx, int ts) {
     _rpcSetMinLatestBlockTs(ctx, ts);
   }
@@ -566,6 +619,24 @@ class ColibriNative {
   void verifySetMinLatestBlockTs(ffi.Pointer<ffi.Void> ctx, int ts) {
     _verifySetMinLatestBlockTs(ctx, ts);
   }
+
+  /// Sets the lower bound for `block.timestamp` accepted on `"latest"` proofs
+  /// to `now - maxAgeSeconds`, with `now` read once, here, by the C core from
+  /// the verifier's clock ([setFixedTime], or the system clock). Pass `0` to
+  /// disable the freshness check.
+  void rpcSetMaxLatestAge(ffi.Pointer<ffi.Void> ctx, int maxAgeSeconds) {
+    _rpcSetMaxLatestAge(ctx, maxAgeSeconds);
+  }
+
+  /// Same semantics as [rpcSetMaxLatestAge] but for the standalone verifier
+  /// context returned by [verifyCreateCtx].
+  void verifySetMaxLatestAge(ffi.Pointer<ffi.Void> ctx, int maxAgeSeconds) {
+    _verifySetMaxLatestAge(ctx, maxAgeSeconds);
+  }
+
+  /// Fixes the clock the verifier reads, in Unix seconds; `0` goes back to the
+  /// system clock (`c4_set_fixed_time`). Process-wide.
+  void setFixedTime(int unixSeconds) => _setFixedTime(unixSeconds);
 
   /// Resolve the platform-specific library path.
   static String _resolveDefaultLibraryPath() {

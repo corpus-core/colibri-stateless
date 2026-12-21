@@ -240,6 +240,8 @@ public class Colibri {
     // Endpoint arrays default to empty; when empty at request time, per-chain fallbacks
     // from defaultProvers/defaultEthRpcs/defaultBeaconApis/defaultCheckpointz are used.
     public var eth_rpcs: [String] = []
+    /// Execution RPCs for the L1 of an L2. Nil or empty uses the built-in defaults.
+    public var l1EthRpcs: [String]? = nil
     public var beacon_apis: [String] = []
     public var provers: [String] = []
     public var checkpointz: [String] = []
@@ -266,6 +268,15 @@ public class Colibri {
     /// the WSP. Default: false.
     public var skipWspCheck: Bool = false
 
+    /// If true, the client skips the automatic Beacon-API
+    /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+    /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+    /// Intended for recorded-fixture tests whose mock data does not include a
+    /// fork-schedule response. Production clients should leave this off so
+    /// new fork activation epochs are picked up from the Beacon node even when
+    /// the local release is not up to date. Default: false.
+    public var skipForkSchedule: Bool = false
+
     /// If true, `eth_getLogs` produces and requires a completeness proof over the requested
     /// block range (prover flag `1 << 12`, verify flag `1 << 9`), guaranteeing that no
     /// matching log was omitted. Default: false.
@@ -273,7 +284,9 @@ public class Colibri {
 
     /// Maximum age (in seconds) accepted for a proof whose request uses the
     /// `"latest"` block tag. The verifier compares `block.timestamp` from the
-    /// proof against `now - maxLatestAgeSeconds`; older proofs are rejected
+    /// proof against `now - maxLatestAgeSeconds` (`now` is the verifier's
+    /// clock, `Colibri.setFixedTime` or the system clock, read once by the C
+    /// core when the request starts); older proofs are rejected
     /// with `"proof for latest too old"`. Set to `0` to disable the check
     /// (e.g. when working with older proof formats that lack a block context).
     /// Currently active for `eth_call`, `eth_estimateGas`, and
@@ -317,17 +330,51 @@ public class Colibri {
         c4_reset_caches()
     }
 
+    /// Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+    /// goes back to the system clock. Every clock read of the verifier follows
+    /// it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+    /// batch poster's age and the `"latest"` freshness bound
+    /// (`maxLatestAgeSeconds`). A host that replays recorded traffic, or a
+    /// test, sets it to the time the traffic was recorded, so the same input
+    /// gives the same requests and results. It is process-wide: set it before
+    /// requests run.
+    ///
+    /// - Parameter unixSeconds: the fixed time, or `0` for the system clock
+    public static func setFixedTime(_ unixSeconds: UInt64) {
+        c4_set_fixed_time(unixSeconds)
+    }
+
+    /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+    /// The bytes are checked as an SSZ object of the type the proof's header
+    /// names before they are decoded.
+    ///
+    /// - Parameter proof: the proof bytes
+    /// - Returns: the decoded proof, with the `C4Request` fields (`version`, `data`, `proof`, `sync_data`)
+    /// - Throws: `ColibriError.proofError` with the C core's reason when the header names no
+    ///   known proof type (`Unknown proof format: ...`) or the bytes are not a valid object of
+    ///   that type (`Invalid proof: ...`)
+    public static func decodeProof(_ proof: Data) throws -> [String: Any] {
+        guard proof.count <= Int(UInt32.max) else {
+            throw ColibriError.proofError("Invalid proof: longer than 4 GiB")
+        }
+        // The pointer is only valid inside the closure, so the C call runs there.
+        let statusPtr: UnsafeMutablePointer<CChar>? = proof.withUnsafeBytes { raw in
+            let base = raw.bindMemory(to: UInt8.self).baseAddress
+            return c4_decode_proof(bytes_t(len: UInt32(proof.count), data: base.map { UnsafeMutablePointer(mutating: $0) }))
+        }
+        guard let statusPtr = statusPtr else { throw ColibriError.nullPointerReceived }
+        defer { free(statusPtr) }
+        // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+        guard let status = try JSONSerialization.jsonObject(with: Data(String(cString: statusPtr).utf8)) as? [String: Any] else {
+            throw ColibriError.invalidJSON
+        }
+        if let error = status["error"] as? String { throw ColibriError.proofError(error) }
+        guard let result = status["result"] as? [String: Any] else { throw ColibriError.invalidJSON }
+        return result
+    }
+
     // MARK: - Verify Flags
 
-    /// Computes the lower bound for `block.timestamp` accepted on `"latest"`
-    /// proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-    /// disables the check (`maxLatestAgeSeconds == 0`). The platform clock is
-    /// read here in the binding so the C/WASM core stays clock-free.
-    private func getMinLatestBlockTs() -> UInt64 {
-        guard maxLatestAgeSeconds > 0 else { return 0 }
-        let now = UInt64(Date().timeIntervalSince1970)
-        return now > maxLatestAgeSeconds ? (now - maxLatestAgeSeconds) : 0
-    }
 
     /// Returns verify flags (VERIFY_FLAG_PAP, VERIFY_FLAG_OBLIVIOUS, VERIFY_FLAG_SKIP_WSP_CHECK)
     /// derived from privacyMode, obliviousNodes and skipWspCheck. Centralized so future flags
@@ -343,6 +390,12 @@ public class Colibri {
         }
         if logsCompleteness {
             flags |= 1 << 9
+        }
+        if zkProof {
+            flags |= 1 << 12
+        }
+        if skipForkSchedule {
+            flags |= 1 << 13
         }
         return flags
     }
@@ -482,7 +535,8 @@ public class Colibri {
         }
         defer { c4_verify_free_ctx(ctx) }
 
-        c4_verify_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+        // `now - maxLatestAgeSeconds` on the verifier's clock, fixed for the request.
+        c4_verify_set_max_latest_age(ctx, maxLatestAgeSeconds)
 
         var iteration = 0
         let _ = 10 // maxIterations defined but not used in while true loop
@@ -572,7 +626,8 @@ public class Colibri {
             keys.withCString { c4_rpc_set_witness_keys(ctx, $0) }
         }
 
-        c4_rpc_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+        // `now - maxLatestAgeSeconds` on the verifier's clock, fixed for the request.
+        c4_rpc_set_max_latest_age(ctx, maxLatestAgeSeconds)
 
         while true {
             guard let statusPtr = c4_rpc_execute_json_status(ctx) else {
@@ -692,6 +747,7 @@ public class Colibri {
                     let effCheckpointz = self.checkpointz.isEmpty ? Colibri.defaultCheckpointz(for: self.chainId) : self.checkpointz
 
                     let requestType = request["type"] as? String
+                    let reqChain = (request["chain_id"] as? NSNumber)?.uint64Value ?? 0
                     let servers: [String]
                     if requestType == "checkpointz" {
                         servers = effCheckpointz + effBeaconApis
@@ -701,10 +757,35 @@ public class Colibri {
                         servers = effProvers
                     } else if requestType == "beacon_api" {
                         servers = effBeaconApis
-                    } else if let payload = request["payload"] as? [String: Any],
-                              payload["method"] as? String == "eth_getProof",
-                              !self.obliviousNodes.isEmpty {
-                        servers = self.obliviousNodes
+                    } else if requestType == nil || requestType == "eth_rpc" {
+                        if reqChain == 0 {
+                            let errorMsg = "chain_id was not set on the eth_rpc request"
+                            errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                            return
+                        } else if reqChain == self.chainId {
+                            if let payload = request["payload"] as? [String: Any],
+                               payload["method"] as? String == "eth_getProof",
+                               !self.obliviousNodes.isEmpty {
+                                servers = self.obliviousNodes
+                            } else {
+                                servers = effEthRpcs
+                            }
+                        } else if reqChain == c4_get_l1_chain_id_for_l2(self.chainId) {
+                            if let explicit = self.l1EthRpcs, !explicit.isEmpty {
+                                servers = explicit
+                            } else {
+                                servers = Colibri.defaultEthRpcs(for: reqChain)
+                            }
+                            if servers.isEmpty {
+                                let errorMsg = "no RPC configured for chain_id \(reqChain)"
+                                errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                                return
+                            }
+                        } else {
+                            let errorMsg = "no RPC configured for chain_id \(reqChain)"
+                            errorMsg.withCString { c4_req_set_error(reqPtr, UnsafeMutablePointer(mutating: $0), 0) }
+                            return
+                        }
                     } else {
                         servers = effEthRpcs
                     }

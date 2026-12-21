@@ -80,12 +80,14 @@ endif()
 
 
 
-# include evmone
+# include evmone, pinned by commit (v0.23.0; its submodules are pinned by
+# that commit). A local copy can be used instead with
+# -DFETCHCONTENT_SOURCE_DIR_EVMONE_EXTERNAL=<dir>; it is patched in place
+# below, so point it at a copy.
 FetchContent_Declare(
     evmone_external
     GIT_REPOSITORY https://github.com/ipsilon/evmone.git
-    GIT_TAG v0.23.0
-    GIT_SHALLOW TRUE
+    GIT_TAG 2184b24461ae20398520f0bc5023cb7dcc0e003c # v0.23.0
     GIT_SUBMODULES_RECURSE TRUE
 )
 
@@ -194,7 +196,7 @@ add_library(evmone_wrapper STATIC EXCLUDE_FROM_ALL
 
 # Set properties
 set_target_properties(evmone_wrapper PROPERTIES
-    CXX_STANDARD 17
+    CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
@@ -202,7 +204,8 @@ set_target_properties(evmone_wrapper PROPERTIES
 # Add include directories - make EVMC includes PUBLIC so they propagate
 target_include_directories(evmone_wrapper 
     PRIVATE
-        ${evmone_external_SOURCE_DIR}/include       # evmone private headers
+        ${evmone_external_SOURCE_DIR}/include       # evmone public headers
+        ${evmone_external_SOURCE_DIR}/lib           # evmone::VM tracer (lib/evmone/vm.hpp)
     PUBLIC
         ${evmone_external_SOURCE_DIR}/evmc/include  # EVMC headers needed by clients
         ${CMAKE_CURRENT_SOURCE_DIR} # Our wrapper header

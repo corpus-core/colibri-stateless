@@ -34,6 +34,7 @@ class Colibri {
     this.chainId = 1,
     List<String>? provers,
     List<String>? ethRpcs,
+    List<String>? ethRpcsL1,
     List<String>? beaconApis,
     List<String>? checkpointz,
     List<String>? obliviousNodes,
@@ -45,6 +46,7 @@ class Colibri {
     this.proverMode,
     this.checkpointWitnessKeys,
     this.skipWspCheck = false,
+    this.skipForkSchedule = false,
     this.logsCompleteness = false,
     this.maxLatestAgeSeconds = 60,
     this.logProverRequests = false,
@@ -57,6 +59,7 @@ class Colibri {
   })  : provers = provers ?? defaultProvers(chainId),
         _onDebug = onDebug,
         ethRpcs = ethRpcs ?? defaultEthRpcs(chainId),
+        ethRpcsL1 = ethRpcsL1,
         beaconApis = beaconApis ?? defaultBeaconApis(chainId),
         checkpointz = checkpointz ?? defaultCheckpointz(chainId),
         obliviousNodes = obliviousNodes ?? const [],
@@ -78,6 +81,8 @@ class Colibri {
   final List<String> provers;
   /// Execution RPC URLs for unproofable methods and data.
   final List<String> ethRpcs;
+  /// Optional execution RPCs for the L1 of an L2. Null uses the built-in defaults.
+  final List<String>? ethRpcsL1;
   /// Beacon API URLs for checkpoint and light client data.
   final List<String> beaconApis;
   /// Checkpointz-style URLs for finalized checkpoint bootstrap.
@@ -104,13 +109,23 @@ class Colibri {
   /// signed package) is in place. Disabling raises the risk of long-range
   /// attacks across periods older than the WSP. Default: `false`.
   final bool skipWspCheck;
+  /// If true, the client skips the automatic Beacon-API
+  /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+  /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+  /// Intended for recorded-fixture tests whose mock data does not include a
+  /// fork-schedule response. Production clients should leave this off so
+  /// new fork activation epochs are picked up from the Beacon node even when
+  /// the local release is not up to date. Default: `false`.
+  final bool skipForkSchedule;
   /// If true, `eth_getLogs` produces and requires a completeness proof over the
   /// requested block range (prover flag `1 << 12`, verify flag `1 << 9`),
   /// guaranteeing that no matching log was omitted. Default: `false`.
   final bool logsCompleteness;
   /// Maximum age (in seconds) accepted for a proof whose request uses the
   /// `"latest"` block tag. The verifier compares `block.timestamp` from the
-  /// proof against `DateTime.now().millisecondsSinceEpoch ~/ 1000 - maxLatestAgeSeconds`;
+  /// proof against `DateTime.now().millisecondsSinceEpoch ~/ 1000 - maxLatestAgeSeconds`
+  /// (`now` is the verifier's clock, [setFixedTime] or the system clock, read
+  /// once by the C core when the request starts);
   /// older proofs are rejected with `"proof for latest too old"`. Set to `0`
   /// to disable the check (e.g. when working with proof formats that lack a
   /// block context). Currently active for `eth_call`, `eth_estimateGas`, and
@@ -139,6 +154,38 @@ class Colibri {
   /// Clears in-process caches without constructing a full client.
   static void resetNativeCaches({String? libraryPath}) {
     ColibriNative.load(libraryPath: libraryPath).resetCaches();
+  }
+
+  /// Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+  /// goes back to the system clock. Every clock read of the verifier follows
+  /// it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+  /// batch poster's age and the `"latest"` freshness bound
+  /// ([maxLatestAgeSeconds]). A host that replays recorded traffic, or a test,
+  /// sets it to the time the traffic was recorded, so the same input gives the
+  /// same requests and results. It is process-wide: set it before requests
+  /// run.
+  static void setFixedTime(int unixSeconds, {String? libraryPath}) {
+    if (unixSeconds < 0) throw ArgumentError.value(unixSeconds, 'unixSeconds', 'must not be negative');
+    ColibriNative.load(libraryPath: libraryPath).setFixedTime(unixSeconds);
+  }
+
+  /// Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+  ///
+  /// The bytes are checked as an SSZ object of the type the proof's header
+  /// names before they are decoded. Returns the decoded proof, with the
+  /// `C4Request` fields (`version`, `data`, `proof`, `sync_data`).
+  ///
+  /// Throws a [ProofError] with the C core's reason when the header names no
+  /// known proof type (`Unknown proof format: ...`) or the bytes are not a
+  /// valid object of that type (`Invalid proof: ...`).
+  static Map<String, dynamic> decodeProof(Uint8List proof, {String? libraryPath}) {
+    // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+    final status = jsonDecode(
+      ColibriNative.load(libraryPath: libraryPath).decodeProofJsonStatus(proof),
+    ) as Map<String, dynamic>;
+    final error = status['error'];
+    if (error != null) throw ProofError(error.toString());
+    return status['result'] as Map<String, dynamic>;
   }
 
   /// Closes the underlying HTTP client and stops any light client polling.
@@ -182,24 +229,25 @@ class Colibri {
   /// Returns verify flags derived from [privacyMode], [obliviousNodes] and [skipWspCheck].
   /// PAP is enabled when [privacyMode] is basic or [obliviousNodes] is set (oblivious requires PAP).
   /// [skipWspCheck] adds `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`).
+  /// [zkProof] adds `VERIFY_FLAG_ACCEPT_ZK_PROOF` (bit `1 << 12`).
+  /// [skipForkSchedule] adds `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (bit `1 << 13`).
   int _getVerifyFlags() {
     final pap = privacyMode == PrivacyMode.basic || obliviousNodes.isNotEmpty;
     return (pap ? 2 : 0)
         | (obliviousNodes.isNotEmpty ? (1 << 6) : 0)
         | (skipWspCheck ? (1 << 7) : 0)
-        | (logsCompleteness ? (1 << 9) : 0);
+        | (logsCompleteness ? (1 << 9) : 0)
+        | (zkProof ? (1 << 12) : 0)
+        | (skipForkSchedule ? (1 << 13) : 0);
   }
 
-  /// Computes the lower bound for `block.timestamp` accepted on `"latest"`
-  /// proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-  /// disables the check (`maxLatestAgeSeconds <= 0`). The wallclock is
-  /// read here in the binding so the C/FFI core stays clock-free.
-  int _getMinLatestBlockTs() {
-    if (maxLatestAgeSeconds <= 0) return 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final lower = now - maxLatestAgeSeconds;
-    return lower > 0 ? lower : 0;
-  }
+  /// The maximum age of the block of a `"latest"` proof, in seconds. The
+  /// lower bound for `block.timestamp` (`now - maxLatestAgeSeconds`) is
+  /// computed by the C core from the verifier's clock ([Colibri.setFixedTime],
+  /// or the system clock), once per request, so a slow answer is still checked
+  /// against the time the request started. Returns `0` when the host disables
+  /// the check (`maxLatestAgeSeconds <= 0`).
+  int _getMaxLatestAge() => maxLatestAgeSeconds > 0 ? maxLatestAgeSeconds : 0;
 
   /// Returns how [method] is supported (proofable, local, unproofable, etc.).
   ///
@@ -288,7 +336,7 @@ class Colibri {
       throw VerificationError('Failed to create verification context for $method');
     }
 
-    _native.verifySetMinLatestBlockTs(ctx, _getMinLatestBlockTs());
+    _native.verifySetMaxLatestAge(ctx, _getMaxLatestAge());
 
     try {
       while (true) {
@@ -347,7 +395,7 @@ class Colibri {
     if (checkpointWitnessKeys != null && checkpointWitnessKeys!.isNotEmpty) {
       _native.rpcSetWitnessKeys(ctx, checkpointWitnessKeys!);
     }
-    _native.rpcSetMinLatestBlockTs(ctx, _getMinLatestBlockTs());
+    _native.rpcSetMaxLatestAge(ctx, _getMaxLatestAge());
 
     try {
       while (true) {
@@ -450,11 +498,34 @@ class Colibri {
       case 'prover':
         return provers;
       default:
-        if (request.payload?['method'] == 'eth_getProof' && obliviousNodes.isNotEmpty) {
-          return obliviousNodes;
-        }
-        return ethRpcs;
+        return _ethRpcServers(request);
     }
+  }
+
+  /// RPC list for one ETH-RPC request.
+  ///
+  /// The configured chain keeps [ethRpcs]. A request for the L1 of a different
+  /// chain uses [ethRpcsL1], or the built-in defaults for the chain id returned
+  /// by the native library. Any other chain, and chain id 0, is an error.
+  List<String> _ethRpcServers(DataRequest request) {
+    final want = request.chainId;
+    if (want == 0) {
+      throw HTTPError('chain_id was not set on the eth_rpc request');
+    }
+    if (want == chainId) {
+      if (request.payload?['method'] == 'eth_getProof' && obliviousNodes.isNotEmpty) {
+        return obliviousNodes;
+      }
+      return ethRpcs;
+    }
+    final l1 = _native.l1ChainId(chainId);
+    if (want == l1) {
+      final explicit = ethRpcsL1;
+      if (explicit != null && explicit.isNotEmpty) return explicit;
+      final defaults = defaultEthRpcs(l1);
+      if (defaults.isNotEmpty) return defaults;
+    }
+    throw HTTPError('no RPC configured for chain_id $want');
   }
 
   /// Send a single HTTP request for a pending data request.

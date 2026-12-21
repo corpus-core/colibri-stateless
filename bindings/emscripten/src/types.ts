@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -116,6 +116,42 @@ export interface ChainConfig {
     verifyTransactions?: boolean;
 }
 
+/**
+ * Canonical chain-type selector forwarded to `c4_configure_chain`. The
+ * numeric form (`C4_CHAIN_TYPE_*`) is also accepted by the C core.
+ */
+export type ChainTypeName = 'ethereum' | 'op' | 'eez' | 'arbitrum';
+
+/**
+ * Runtime chain-configuration passed to `c4_configure_chain`. Required
+ * `chain_type` selects the handler; every other field is forwarded unchanged
+ * to the matching module's registration handler. See
+ * [`src/chains/adding_a_chain.md`](../../src/chains/adding_a_chain.md) for
+ * the per-handler JSON schema.
+ *
+ * Example (Ethereum-fork L1):
+ * ```ts
+ * {
+ *   chain_type: 'ethereum',
+ *   chain_id:   42,
+ *   genesis_validators_root: '0x4b363db9...',
+ *   fork_epochs:   [0, 0, 0, 0, 0, 0, 1536],
+ *   fork_versions: [
+ *     '0x00000000', '0x01000000', '0x02000000', '0x03000000',
+ *     '0x04000000', '0x05000000', '0x06000000', '0x07000000'
+ *   ]
+ * }
+ * ```
+ */
+export interface ChainRegistration {
+    /** Selector: either a canonical string or the numeric `C4_CHAIN_TYPE_*`. */
+    chain_type: ChainTypeName | number;
+    /** Chain identifier. Accepts both `uint` and `0x`-prefixed hex strings. */
+    chain_id: number | string;
+    /** Additional per-handler fields (see Adding-a-chain documentation). */
+    [field: string]: unknown;
+}
+
 export interface EIP1193Client {
     request(args: RequestArguments): Promise<unknown>
     on(event: string, callback: (data: any) => void): this
@@ -129,6 +165,8 @@ export type ProverMode = 'local' | 'remote' | 'hybrid' | 'proxy' | 'light_client
 // C4Client configuration
 export interface Config extends ChainConfig {
     chainId: number | string;
+    /** Execution RPCs for the L1 that settles `chainId`. Empty uses the built-in defaults for that L1. */
+    l1Rpcs?: string[];
     checkpoint_witness_keys?: string;
     cache?: Cache;
     debug?: boolean;
@@ -141,7 +179,7 @@ export interface Config extends ChainConfig {
     use_accesslist?: boolean;
     /** Pragmatic Adaptive Privacy mode. Default "none". "basic" sets verify flag for PAP. */
     privacy_mode?: PrivacyMode;
-    zk_proof?: boolean;
+    zk_proof?: boolean; // also sets VERIFY_FLAG_ACCEPT_ZK_PROOF (1 << 12) so the verifier accepts ZKSyncData
     /**
      * If true, `eth_getLogs` requests produce and require a completeness proof over the
      * requested block range: the proof guarantees that no matching log was omitted.
@@ -158,6 +196,16 @@ export interface Config extends ChainConfig {
      * the WSP. Default: false.
      */
     skip_wsp_check?: boolean;
+    /**
+     * If true, the client skips the automatic Beacon-API
+     * `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+     * `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+     * Intended for recorded-fixture tests whose mock data does not include a
+     * fork-schedule response. Production clients should leave this off so
+     * fork activation epochs are picked up from the Beacon node even when
+     * the local release is not up to date. Default: false.
+     */
+    skip_fork_schedule?: boolean;
     /**
      * If true, each `rpc()` reloads the in-process EL header cache and header
      * tags from storage at start and writes them back on cleanup
@@ -179,6 +227,17 @@ export interface Config extends ChainConfig {
     chains: {
         [chainId: number]: ChainConfig;
     };
+    /**
+     * Runtime chain configurations registered before the first proof /
+     * verification call. Each entry is passed verbatim to `c4_configure_chain`
+     * in the C core. Registration is idempotent across `C4Client` instances
+     * that share one process (deduplicated by the JSON payload).
+     *
+     * Use this to add L1 / L2 chains that are not baked into the core at
+     * compile time (e.g. a private Ethereum-fork chain or a custom OP rollup).
+     * See [`ChainRegistration`](#ChainRegistration) for the per-chain schema.
+     */
+    chain_configs?: ChainRegistration[];
     fallback_provider?: EIP1193Client;
     warningHandler: WarningHandler;
     /** Optional callback invoked for every sub-request transfer with the response byte count. */

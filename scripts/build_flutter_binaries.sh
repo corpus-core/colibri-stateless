@@ -212,12 +212,100 @@ build_macos() {
   lipo -create "${dylibs[@]}" -output "$universal"
   echo "Copied: $universal (universal)"
 
+  # CMake POST_BUILD for each arch overwrites native/libcolibri.dylib with that
+  # slice only; the last arch is x86_64, which breaks arm64 Dart VM tests.
+  # Restore a host-loadable universal binary for local `dart test` / FFI use.
+  cp "$universal" "$DART_NATIVE_DIR/libcolibri.dylib"
+  echo "Restored: $DART_NATIVE_DIR/libcolibri.dylib (universal, for Dart host)"
+
   local plugin_frameworks="$FLUTTER_PLUGIN_DIR/macos/Frameworks"
   if [[ -d "$FLUTTER_PLUGIN_DIR/macos" ]]; then
     mkdir -p "$plugin_frameworks"
     cp "$universal" "$plugin_frameworks/libcolibri.dylib"
     echo "Copied: $plugin_frameworks/libcolibri.dylib"
+    sync_colibri_flutter_macos_spm_artifacts "$universal"
   fi
+}
+
+# Copies the universal dylib and an XCFramework into the macOS plugin tree
+# used by CocoaPods (Frameworks/) and Swift Package Manager (colibri_flutter/).
+sync_colibri_flutter_macos_spm_artifacts() {
+  local universal="$1"
+  local macos_root="$FLUTTER_PLUGIN_DIR/macos"
+  local spm_frameworks="$macos_root/colibri_flutter/Frameworks"
+  local xcframework="$spm_frameworks/libcolibri.xcframework"
+
+  mkdir -p "$spm_frameworks"
+  cp "$universal" "$spm_frameworks/libcolibri.dylib"
+  echo "Copied: $spm_frameworks/libcolibri.dylib"
+
+  rm -rf "$xcframework"
+  # Xcode 26 rejects two -library slices that share the same install name
+  # (@rpath/libcolibri.dylib). A single universal Mach-O is valid for SPM.
+  xcodebuild -create-xcframework -library "$universal" -output "$xcframework"
+  echo "Created: $xcframework"
+
+  assert_macos_colibri_dylib_exports "$universal"
+  assert_macos_colibri_dylib_exports "$spm_frameworks/libcolibri.dylib"
+}
+
+# True when Mach-O slice `arch` exports `symbol` for dlsym.
+# dyld_info reads the export trie. nm reads the symbol table, which can omit a
+# symbol the dynamic linker still exports. Either listing is sufficient.
+#
+# The listing must not be piped into `grep -q`. This script sets `pipefail`,
+# and `grep -q` exits at the first match, so the writer gets SIGPIPE (141) and
+# the pipeline fails even though the symbol is there. Early names in a long
+# export list (`c4_create_rpc_ctx`) then look missing, while later ones
+# (`c4_reset_caches`) still match. A here-string keeps grep's own status.
+macos_slice_exports_symbol() {
+  local dylib="$1"
+  local arch="$2"
+  local symbol="$3"
+  local needle=" _${symbol}"
+  local out
+
+  if command -v dyld_info >/dev/null 2>&1; then
+    out="$(dyld_info -arch "$arch" -exports "$dylib" 2>/dev/null || true)"
+    if grep -q "${needle}\$" <<< "$out"; then
+      return 0
+    fi
+  fi
+
+  out="$(nm -arch "$arch" -gU "$dylib" 2>/dev/null || true)"
+  if grep -q "${needle}\$" <<< "$out"; then
+    return 0
+  fi
+  return 1
+}
+
+assert_macos_colibri_dylib_exports() {
+  local dylib="$1"
+  # lipo -archs prints only architecture names, one per slice of a fat file.
+  local arches=()
+  local arch_line arch
+  arch_line="$(lipo -archs "$dylib" 2>/dev/null || true)"
+  # shellcheck disable=SC2206
+  arches=($arch_line)
+  if [[ ${#arches[@]} -eq 0 ]]; then
+    echo "Error: $dylib has no Mach-O architectures (lipo -archs failed)."
+    exit 1
+  fi
+
+  for arch in "${arches[@]}"; do
+    if ! macos_slice_exports_symbol "$dylib" "$arch" c4_reset_caches; then
+      echo "Error: $dylib ($arch) is missing exported c4_reset_caches (Dart 3.0 FFI requires it)."
+      echo "dyld_info -arch $arch -exports:"
+      dyld_info -arch "$arch" -exports "$dylib" 2>&1 | grep -E 'reset_caches|create_rpc_ctx' || true
+      echo "nm -arch $arch -gU:"
+      nm -arch "$arch" -gU "$dylib" 2>&1 | grep -E 'reset_caches|create_rpc_ctx' || true
+      exit 1
+    fi
+    if ! macos_slice_exports_symbol "$dylib" "$arch" c4_create_rpc_ctx; then
+      echo "Error: $dylib ($arch) is missing exported c4_create_rpc_ctx."
+      exit 1
+    fi
+  done
 }
 
 build_linux() {

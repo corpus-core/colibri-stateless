@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -63,7 +63,9 @@ if (INTX)
   set (DEPS ${DEPS} intx_wrapper)
 endif()
 
-# Link against eth_bn254 for BN254 precompiles
-target_link_libraries(eth_precompiles PRIVATE eth_bn254)
+# Link against eth_bn254 for BN254 precompiles (the target only exists if PRECOMPILES_BN128 or ETH_ZKPROOF is ON)
+if(PRECOMPILES_BN128)
+  target_link_libraries(eth_precompiles PRIVATE eth_bn254)
+endif()
 
 target_link_libraries(eth_precompiles PUBLIC ${DEPS})

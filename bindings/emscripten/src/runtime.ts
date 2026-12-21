@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -57,6 +57,8 @@ export interface C4Runtime {
     readonly kind: 'wasm' | 'native';
 
     getMethodType(chainId: bigint, method: string, paramsJson: string | null, flags: number): number;
+    /** L1 chain id that settles `chainId`: Ethereum mainnet for an EEZ L2 such as RollupX, `chainId` itself for every other chain. */
+    getL1ChainId(chainId: bigint): bigint;
 
     createProverCtx(method: string, argsJson: string, chainId: bigint, flags: number): CtxHandle;
     /** Executes one prover step. On success, `result` contains the proof bytes. */
@@ -71,7 +73,7 @@ export interface C4Runtime {
         trustedCheckpoint: string | null,
         witnessKeys: string | null,
         flags: number,
-        minLatestBlockTs: bigint
+        maxLatestAgeSeconds: bigint
     ): CtxHandle;
     verifyProof(ctx: CtxHandle): RuntimeStatus;
     freeVerifyCtx(ctx: CtxHandle): void;
@@ -81,10 +83,21 @@ export interface C4Runtime {
     freeRpcCtx(ctx: CtxHandle): void;
     rpcCtxSetProxyUrls(ctx: CtxHandle, rpcUrls: string, beaconUrls: string): void;
     rpcCtxSetWitnessKeys(ctx: CtxHandle, keys: string): void;
-    rpcCtxSetMinLatestBlockTs(ctx: CtxHandle, ts: bigint): void;
+    rpcCtxSetMaxLatestAge(ctx: CtxHandle, maxLatestAgeSeconds: bigint): void;
 
     setCheckpoint(chainId: bigint, checkpoint: string): void;
     resetCaches(): void;
+    setFixedTime(unixSeconds: bigint): void;
+
+    /**
+     * Registers a chain configuration at runtime from a JSON object.
+     *
+     * The JSON must include a `"chain_type"` field (number or one of
+     * "ethereum"/"op"/"eez"/"arbitrum") plus the fields required by the
+     * matching handler. Returns `null` on success or the C error string
+     * (never throws).
+     */
+    configureChain(confJson: string): string | null;
 
     reqSetResponse(req: DataRequest, data: Uint8Array, nodeIndex: number): void;
     reqSetError(req: DataRequest, error: string, nodeIndex: number): void;

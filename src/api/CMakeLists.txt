@@ -1,4 +1,4 @@
-# Copyright (c) 2025,2026 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -26,7 +26,10 @@ add_library(api STATIC
   colibri_common.c
 )
 target_include_directories(api PUBLIC .)
-target_link_libraries(api PUBLIC prover verifier)
+if(PROVER)
+  target_link_libraries(api PUBLIC prover)
+endif()
+target_link_libraries(api PUBLIC verifier)
 if(TARGET eth_verifier)
   target_link_libraries(api PUBLIC eth_verifier)
 endif()

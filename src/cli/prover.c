@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -208,6 +208,10 @@ int main(int argc, char* argv[]) {
     }
   }
   buffer_add_chars(&buffer, "]");
+
+#ifdef USE_CURL
+  curl_set_chain_id(chain_id);
+#endif
 
   // Create prover context with parsed arguments
   prover_ctx_t* ctx = c4_prover_create(method, (char*) buffer.data.data, chain_id, flags);

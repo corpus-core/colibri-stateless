@@ -21,7 +21,7 @@ typedef struct bytes_t {
 %}
 
 // Add typemap for char* return values that need to be freed
-%typemap(out) char* c4_verify_execute_json_status, char* c4_prover_execute_json_status, char* c4_rpc_execute_json_status {
+%typemap(out) char* c4_verify_execute_json_status, char* c4_prover_execute_json_status, char* c4_rpc_execute_json_status, char* c4_decode_proof {
     if ($1) {
         $result = (*jenv)->NewStringUTF(jenv, (const char *)$1);
         free($1);  // Free the dynamically allocated string
@@ -31,6 +31,9 @@ typedef struct bytes_t {
 // We don't want SWIG to create a Java class for bytes_t
 // Instead, we need to map it to byte[] in Java but keep the struct definition for C
 %ignore bytes_t;
+
+// A C function pointer: the host's clock is set from C (or another FFI), not from the JVM.
+%ignore c4_set_clock;
 
 // For c4_req_set_response - converting Java byte[] to bytes_t
 %typemap(jni) bytes_t "jbyteArray"

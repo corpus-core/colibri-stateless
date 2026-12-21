@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -38,6 +38,9 @@ export function createProvider(config: ExplainerConfig): LLMProvider {
         onModelProgress: config.onModelProgress,
         onToken: config.onToken,
         webllmEngine: config.webllmEngine,
+        webllmAppConfig: config.webllmAppConfig,
+        webllmModelRecords: config.webllmModelRecords,
+        disableThinking: config.disableThinking,
     };
 
     switch (config.provider) {

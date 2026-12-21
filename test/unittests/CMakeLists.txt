@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -21,6 +21,12 @@
 
 # Finde alle C-Dateien im aktuellen Verzeichnis
 file(GLOB TEST_SOURCES test_*.c)
+
+# A verifier-only build (PROVER=OFF) has no prover to link. It builds the tests
+# listed here: those that need the host API and the verifier only.
+if(NOT PROVER)
+    set(TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/test_rpc_remote_only.c)
+endif()
 
 set(TEST_INCLUDES
   ${unity_SOURCE_DIR}/src 
@@ -67,7 +73,15 @@ foreach(test_source ${TEST_SOURCES})
     if(UNIX AND NOT APPLE)
         target_link_libraries(${test_name} PRIVATE "-Wl,--start-group")
     endif()
-    target_link_libraries(${test_name} PRIVATE api verifier prover eth_verifier eth_prover)
+    if(PROVER)
+        target_link_libraries(${test_name} PRIVATE api verifier prover eth_verifier eth_prover)
+    else()
+        target_link_libraries(${test_name} PRIVATE api verifier eth_verifier)
+    endif()
+    # c4_verify_create_ctx lives in api_ffi (colibri.c), not in api.
+    if("${test_name}" STREQUAL "test_colibri_ffi" OR "${test_name}" STREQUAL "test_input_validation")
+        target_link_libraries(${test_name} PRIVATE api_ffi)
+    endif()
 
     # The eth chain module sets USE_CHECKPOINTZ via directory-scoped add_definitions,
     # which does NOT propagate to consumers. Tests that include eth verifier headers
@@ -94,6 +108,11 @@ foreach(test_source ${TEST_SOURCES})
         endif()
     endif()
 
+    # Executes bytecode to check JUMPDEST capture. The symbol lives in eth_verifier.
+    if("${test_name}" STREQUAL "test_eth_verify_simulate" AND EVMONE)
+        target_compile_definitions(${test_name} PRIVATE EVMONE)
+    endif()
+
     if("${test_name}" STREQUAL "test_bn254")
         target_link_libraries(${test_name} PRIVATE eth_bn254 intx_wrapper util)
     endif()
@@ -112,6 +131,84 @@ foreach(test_source ${TEST_SOURCES})
             endif()
         else()
             target_compile_definitions(${test_name} PRIVATE NO_CHAIN_OP=1)
+        endif()
+    endif()
+
+    # test_register_chain exercises the generated dispatcher from `c4_register_chain`
+    # across every available chain-type. It needs the chain-plugin headers and
+    # explicit NO_CHAIN_* defines to compile when one of them is disabled.
+    if("${test_name}" STREQUAL "test_register_chain")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_SOURCE_DIR}/src/chains/eth/ssz
+            ${CMAKE_SOURCE_DIR}/src/chains/eez/verifier
+            ${CMAKE_SOURCE_DIR}/src/chains/op/verifier
+            ${CMAKE_SOURCE_DIR}/src/chains/arb/verifier
+        )
+        if(NOT CHAIN_ETH)
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_ETH=1)
+        endif()
+        if(NOT CHAIN_EEZ OR NOT CHAIN_ETH)
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_EEZ=1)
+        else()
+            target_link_libraries(${test_name} PRIVATE eez_verifier eez_prover)
+        endif()
+        if(NOT CHAIN_OP)
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_OP=1)
+        else()
+            target_link_libraries(${test_name} PRIVATE op_verifier op_prover)
+        endif()
+        if(NOT CHAIN_ARB)
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_ARB=1)
+        else()
+            target_link_libraries(${test_name} PRIVATE arb_verifier arb_prover)
+        endif()
+    endif()
+
+    if("${test_name}" STREQUAL "test_arb_batch_poster")
+        if(CHAIN_ARB)
+            target_link_libraries(${test_name} PRIVATE arb_verifier arb_prover)
+            target_include_directories(${test_name} PRIVATE
+                ${CMAKE_SOURCE_DIR}/src/prover
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/ssz
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/verifier
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/prover
+                ${CMAKE_SOURCE_DIR}/src/chains/arb/verifier
+                ${CMAKE_SOURCE_DIR}/src/chains/arb/prover
+            )
+        else()
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_ARB=1)
+        endif()
+    endif()
+
+    # EEZ tests call the module directly (chain table, storage proof, block hooks).
+    if("${test_name}" STREQUAL "test_arb_preconf")
+        if(CHAIN_ARB AND HTTP_SERVER)
+            target_compile_definitions(${test_name} PRIVATE ARB_BLOCK_FIXTURE="${CMAKE_SOURCE_DIR}/test/data/arb_feed/block.json")
+            target_include_directories(${test_name} PRIVATE
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/ssz
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/prover
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/verifier
+                ${CMAKE_SOURCE_DIR}/src/chains/arb/prover
+                ${CMAKE_SOURCE_DIR}/src/chains/arb/verifier
+                ${CMAKE_SOURCE_DIR}/src/server
+            )
+        else()
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_ARB=1)
+        endif()
+    endif()
+
+    if("${test_name}" MATCHES "^test_eez_")
+        if(CHAIN_EEZ AND CHAIN_ETH)
+            target_link_libraries(${test_name} PRIVATE eez_verifier eez_prover)
+            target_include_directories(${test_name} PRIVATE
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/verifier
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/ssz
+                ${CMAKE_SOURCE_DIR}/src/chains/eth/prover
+                ${CMAKE_SOURCE_DIR}/src/chains/eez/verifier
+                ${CMAKE_SOURCE_DIR}/src/chains/eez/prover
+            )
+        else()
+            target_compile_definitions(${test_name} PRIVATE NO_CHAIN_EEZ=1)
         endif()
     endif()
     
@@ -139,6 +236,9 @@ foreach(test_source ${TEST_SOURCES})
         endif()
         if(TARGET op_server_handler)
             target_link_libraries(${test_name} PRIVATE op_server_handler)
+        endif()
+        if(TARGET eez_server_handler)
+            target_link_libraries(${test_name} PRIVATE eez_server_handler)
         endif()
 
         add_dependencies(${test_name} llhttp_static serverlib)
@@ -184,8 +284,37 @@ foreach(test_source ${TEST_SOURCES})
         target_link_libraries(${test_name} PRIVATE "-Wl,--end-group")
     endif()
 
+    # test_pap_pending_clock scans every verifier and host-API source for direct clock reads.
+    # The list is globbed here, so a new verifier file is checked without touching the test.
+    if(test_name STREQUAL "test_pap_pending_clock")
+        file(GLOB _clock_scan_files RELATIVE ${CMAKE_SOURCE_DIR}
+            ${CMAKE_SOURCE_DIR}/src/verifier/*.c
+            ${CMAKE_SOURCE_DIR}/src/chains/*/verifier/*.c
+            ${CMAKE_SOURCE_DIR}/src/api/*.c
+            ${CMAKE_SOURCE_DIR}/src/chains/eth/ssz/fork_schedule_cache.c
+            ${CMAKE_SOURCE_DIR}/src/util/state.c
+            ${CMAKE_SOURCE_DIR}/src/cli/verifier.c)
+        set(_clock_scan_header "// generated by test/unittests/CMakeLists.txt\n")
+        foreach(_f ${_clock_scan_files})
+            string(APPEND _clock_scan_header "\"${_f}\",\n")
+        endforeach()
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/clock_scan_files.h.tmp "${_clock_scan_header}")
+        configure_file(${CMAKE_CURRENT_BINARY_DIR}/clock_scan_files.h.tmp ${CMAKE_CURRENT_BINARY_DIR}/clock_scan_files.h COPYONLY)
+        target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+        target_compile_definitions(${test_name} PRIVATE C4_SOURCE_ROOT="${CMAKE_SOURCE_DIR}/")
+    endif()
+
     # Füge den Test zu CTest hinzu
     add_test(NAME ${test_name} COMMAND ${test_name})
+
+    # The server tests all listen on the same port (TEST_PORT 28545 in
+    # test_server_helper.h), so two of them at once fail with "Port 28545 is
+    # already in use". The shared RESOURCE_LOCK makes `ctest -j N` run them one
+    # after another while every other test still runs in parallel.
+    file(STRINGS ${test_source} _uses_server_port REGEX "test_server_helper\\.h|PORT=28545")
+    if(_uses_server_port)
+        set_tests_properties(${test_name} PROPERTIES RESOURCE_LOCK c4_test_server_port)
+    endif()
 endforeach()
 
 if(MSVC)

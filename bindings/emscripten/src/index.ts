@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -52,6 +52,10 @@ export { getRuntime, type C4Runtime, type RuntimeStatus } from './runtime.js';
 
 /**
  * Decodes a serialized proof into its JSON representation using the active runtime.
+ * The proof is checked as an SSZ object of the type its header names before it is
+ * decoded. A rejected proof throws an `Error` whose message says why: `Unknown proof
+ * format: ...` for an unknown proof type, `Invalid proof: ...` for bytes that are not a
+ * valid object of that type.
  * @param proof The proof bytes
  * @return The decoded proof as JSON
  */
@@ -97,6 +101,13 @@ export default class C4Client {
   private flags: number = 0;
   private verify_flags: number = 0;
   private _lightClientTimer: ReturnType<typeof setInterval> | null = null;
+  /** Local per-client fast-path flag: once set, `ensure_chain_configured` is a no-op. */
+  private chain_configs_applied = false;
+
+  /** Global dedup set so multiple C4Client instances in the same process do not register the same JSON twice.
+   *  C core rejects re-registrations of the same chain_id, so client-side deduplication avoids a false-positive
+   *  "chain_id is already registered" error. */
+  private static readonly registered_chain_configs = new Set<string>();
 
   /** Default freshness window for `latest` proofs in seconds (≈5 Ethereum slots). */
   private static readonly DEFAULT_MAX_LATEST_AGE_SECONDS = 60;
@@ -154,6 +165,7 @@ export default class C4Client {
     if (this.config.skip_wsp_check) this.verify_flags |= (1 << 7);
     if (this.config.logs_completeness) { this.flags |= (1 << 12); this.verify_flags |= (1 << 9); }
     if (this.config.persist_header_cache) this.verify_flags |= (1 << 10);
+    if (this.config.skip_fork_schedule) this.verify_flags |= (1 << 13);
 
     if (!this.config.warningHandler)
       this.config.warningHandler = async (req: RequestArguments, message: string) => console.warn(message)
@@ -178,18 +190,53 @@ export default class C4Client {
   }
 
   /**
-   * Computes the lower bound for `block.timestamp` accepted on `"latest"`
-   * proofs as `now - max_latest_age_seconds`. Returns `0n` when the host
-   * disables the check (`max_latest_age_seconds === 0`). The platform
-   * wallclock is read here in the binding so the C/WASM core stays
-   * clock-free (relevant for embedded/WASM portability).
+   * Verify flags for the current call. `VERIFY_FLAG_ACCEPT_ZK_PROOF` (bit `1 << 12`)
+   * follows `config.zk_proof` so a later retry that turns ZK off also stops accepting it.
    */
-  private get_min_latest_block_ts(): bigint {
+  private effective_verify_flags(): number {
+    return this.config.zk_proof ? (this.verify_flags | (1 << 12)) : this.verify_flags;
+  }
+
+  /**
+   * The maximum age of the block of a `"latest"` proof, in seconds. The
+   * lower bound for `block.timestamp` (`now - max_latest_age_seconds`) is
+   * computed in the C core from the verifier's clock (the time fixed with
+   * `C4Client.set_fixed_time`, or the system clock), once per request, so a
+   * slow answer is still checked against the time the request started.
+   * Returns `0n` when the host disables the check
+   * (`max_latest_age_seconds <= 0`).
+   */
+  private get_max_latest_age(): bigint {
     const maxAge = this.config.max_latest_age_seconds ?? C4Client.DEFAULT_MAX_LATEST_AGE_SECONDS;
-    if (maxAge <= 0) return 0n;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const lower = nowSec - maxAge;
-    return BigInt(lower > 0 ? lower : 0);
+    return maxAge > 0 ? BigInt(Math.floor(maxAge)) : 0n;
+  }
+
+  /**
+   * Registers any custom chain configurations attached to `this.config.chain_configs`
+   * in the native C core. Called lazily before the first prover/verifier interaction
+   * and short-circuits on subsequent calls. Registrations are deduplicated across
+   * all `C4Client` instances in the same process because the C core only accepts
+   * a given `chain_id` once.
+   */
+  private async ensure_chain_configured(): Promise<void> {
+    if (this.chain_configs_applied) return;
+    const cfgs = this.config.chain_configs;
+    if (!cfgs || cfgs.length === 0) {
+      this.chain_configs_applied = true;
+      return;
+    }
+    const runtime = await getRuntime();
+    for (const cfg of cfgs) {
+      // JSON.stringify yields a stable canonical form for the simple plain
+      // objects expected here (no cycles, no functions); good enough to
+      // dedupe across calls and clients in the same process.
+      const json = JSON.stringify(cfg);
+      if (C4Client.registered_chain_configs.has(json)) continue;
+      const err = runtime.configureChain(json);
+      if (err) throw new Error(`c4_configure_chain failed: ${err}`);
+      C4Client.registered_chain_configs.add(json);
+    }
+    this.chain_configs_applied = true;
   }
 
   /**
@@ -199,9 +246,10 @@ export default class C4Client {
    * @returns The method type
    */
   async getMethodSupport(method: string, args?: any[]): Promise<C4MethodType> {
+    await this.ensure_chain_configured();
     const runtime = await getRuntime();
     const paramsStr = args ? JSON.stringify(args) : null;
-    return runtime.getMethodType(BigInt(this.config.chainId), method, paramsStr, this.verify_flags) as C4MethodType;
+    return runtime.getMethodType(BigInt(this.config.chainId), method, paramsStr, this.effective_verify_flags()) as C4MethodType;
   }
 
   /**
@@ -211,6 +259,7 @@ export default class C4Client {
    * @returns The proof
    */
   async createProof(method: string, args: any[]): Promise<Uint8Array> {
+    await this.ensure_chain_configured();
     const runtime = await getRuntime();
     let ctx = null;
 
@@ -244,6 +293,7 @@ export default class C4Client {
    * @returns The result
    */
   async verifyProof(method: string, args: any[], proof: Uint8Array): Promise<any> {
+    await this.ensure_chain_configured();
     const runtime = await getRuntime();
     let ctx = null;
 
@@ -255,8 +305,8 @@ export default class C4Client {
         BigInt(this.config.chainId),
         this.config.trusted_checkpoint || null,
         this.config.checkpoint_witness_keys || null,
-        this.verify_flags,
-        this.get_min_latest_block_ts());
+        this.effective_verify_flags(),
+        this.get_max_latest_age());
 
       while (true) {
         const state = runtime.verifyProof(ctx);
@@ -289,6 +339,7 @@ export default class C4Client {
    * @returns The result
    */
   async rpc(method: string, args: any[], method_type?: C4MethodType): Promise<any> {
+    await this.ensure_chain_configured();
     // eth_sendTransaction stays in bindings (requires fallback_provider interaction)
     if (method === 'eth_sendTransaction' && (this.config as any).verifyTransactions) {
       return await TransactionVerifier.verifyAndSendTransaction(
@@ -321,7 +372,7 @@ export default class C4Client {
         JSON.stringify(args || []),
         BigInt(this.config.chainId),
         prover_flags,
-        this.verify_flags,
+        this.effective_verify_flags(),
         native_mode
       );
 
@@ -333,7 +384,7 @@ export default class C4Client {
       if (this.config.checkpoint_witness_keys)
         runtime.rpcCtxSetWitnessKeys(ctx, this.config.checkpoint_witness_keys);
 
-      runtime.rpcCtxSetMinLatestBlockTs(ctx, this.get_min_latest_block_ts());
+      runtime.rpcCtxSetMaxLatestAge(ctx, this.get_max_latest_age());
 
       while (true) {
         const state = runtime.executeRpcCtx(ctx);
@@ -370,6 +421,22 @@ export default class C4Client {
    */
   static async reset_caches() {
     (await getRuntime()).resetCaches();
+  }
+
+  /**
+   * Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+   * goes back to the system clock. Every clock read of the verifier follows
+   * it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+   * batch poster's age and the `"latest"` freshness bound
+   * (`max_latest_age_seconds`). A host that replays recorded traffic, or a
+   * test, sets it to the time the traffic was recorded, so the same input
+   * gives the same requests and results. It is process-wide (one WASM
+   * instance or native addon): set it before requests run.
+   *
+   * @param unix_seconds the fixed time, or `0` for the system clock
+   */
+  static async set_fixed_time(unix_seconds: number | bigint) {
+    (await getRuntime()).setFixedTime(BigInt(unix_seconds));
   }
 
   async request(args: RequestArguments): Promise<unknown> {

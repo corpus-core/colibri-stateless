@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -62,6 +62,7 @@
 #define ETH_SIMULATION_RESULT_MASK_RETURN_VALUE   (1 << 9)  // returnValue field (i=9)
 #define ETH_SIMULATION_RESULT_MASK_STATE_CHANGES  (1 << 10) // stateChanges field (i=10)
 #define ETH_SIMULATION_RESULT_MASK_ACCESS_LIST    (1 << 11) // accessList field (i=11)
+#define ETH_SIMULATION_RESULT_MASK_POSITIONS      (1 << 12) // positions field (i=12)
 #define ETH_SIMULATION_RESULT_MASK_ALL            0xFFFF    // all fields for testing
 #define ETH_SIMULATION_RESULT_MASK_MINIMAL        (ETH_SIMULATION_RESULT_MASK_GAS_USED | \
                                             ETH_SIMULATION_RESULT_MASK_LOGS |            \
@@ -99,9 +100,12 @@ static const ssz_def_t ETH_AUTHORIZATION_LIST_DATA[] = {
 static const ssz_def_t ETH_AUTHORIZATION_LIST_DATA_CONTAINER = SSZ_CONTAINER("AuthorizationListData", ETH_AUTHORIZATION_LIST_DATA);
 
 // The transaction data as result of an eth_getTransactionByHash rpc-call.
-// Supports all transaction types including Optimism Deposited Transactions (0x7E).
+// Supports Ethereum types 0-4, Optimism deposited transactions (0x7E) and the
+// Arbitrum Nitro types 0x64, 0x65, 0x66, 0x68, 0x69 and 0x6A. The extra Nitro
+// fields are flat RPC names. Their mask bits stay clear for every non-Arbitrum type,
+// so those JSON objects do not grow a new key.
 static const ssz_def_t ETH_TX_DATA[] = {
-    SSZ_OPT_MASK("_optmask", 4),                                               // the bitmask defining the fields to be included
+    SSZ_OPT_MASK("_optmask", 8),                                               // bitmask of included fields (8 bytes, bits 0-63)
     SSZ_BYTES32("blockHash"),                                                  // the blockHash of the execution block containing the transaction
     SSZ_UINT64("blockNumber"),                                                 // the number of the execution block containing the transaction
     SSZ_BYTES32("hash"),                                                       // the hash of the transaction
@@ -129,7 +133,19 @@ static const ssz_def_t ETH_TX_DATA[] = {
     SSZ_BOOLEAN("isSystemTx"),                                                 // system transaction flag as bytes (OP Stack only) - rendered as uint
     SSZ_UINT8("depositReceiptVersion"),                                        // deposit receipt version (OP Stack only) - rendered as uint
     SSZ_UINT256("maxFeePerBlobGas"),                                           // the maximum fee per blob gas the sender is willing to pay (EIP-4844, type-3 only)
-    SSZ_UINT64("blockTimestamp")                                               // the timestamp of the block containing the transaction (post-Cancun)
+    SSZ_UINT64("blockTimestamp"),                                              // the timestamp of the block containing the transaction (post-Cancun)
+    SSZ_BYTES32("requestId"),                                                  // Arbitrum deposit, contract and submit-retryable
+    SSZ_BYTES32("ticketId"),                                                   // Arbitrum retry
+    SSZ_UINT256("maxRefund"),                                                  // Arbitrum retry, wei refund cap
+    SSZ_UINT256("submissionFeeRefund"),                                        // Arbitrum retry
+    SSZ_ADDRESS("refundTo"),                                                   // Arbitrum retry, and submit-retryable fee refund address
+    SSZ_UINT256("l1BaseFee"),                                                  // Arbitrum submit-retryable
+    SSZ_UINT256("depositValue"),                                               // Arbitrum submit-retryable
+    SSZ_NULLABLE_BYTES("retryTo", 20),                                         // Arbitrum submit-retryable; omitted when the RLP address is nil
+    SSZ_UINT256("retryValue"),                                                 // Arbitrum submit-retryable
+    SSZ_BYTES("retryData", 1073741824),                                        // Arbitrum submit-retryable calldata (empty renders as "0x")
+    SSZ_ADDRESS("beneficiary"),                                                // Arbitrum submit-retryable
+    SSZ_UINT256("maxSubmissionFee")                                            // Arbitrum submit-retryable
 };
 
 // ::: Logs Proof
@@ -172,6 +188,7 @@ static const ssz_def_t ETH_RECEIPT_DATA[] = {
     SSZ_NULLABLE_BYTES("contractAddress", 20),             // address of the created contract (contract-creation only)
     SSZ_UINT64("blobGasUsed"),                             // blob gas used by the transaction (EIP-4844, type-3 only)
     SSZ_UINT64("blobGasPrice"),                            // blob gas price paid by the transaction (EIP-4844, type-3 only)
+    SSZ_UINT64("l1BlockNumber"),                           // Arbitrum Nitro: L1 block number from mixHash/prevRandao bytes 8..16
 };
 
 static const ssz_def_t ETH_RECEIPT_DATA_CONTAINER = SSZ_CONTAINER("EthTransactionReceipt", ETH_RECEIPT_DATA);
@@ -215,7 +232,10 @@ static const ssz_def_t ETH_BLOCK_DATA[] = {
     SSZ_BYTES32("stateRoot"),                                    // the stateRoot
     SSZ_UINT64("blobGasUsed"),                                   // the gas used for the blob transactions
     SSZ_BYTES32("requestsHash"),                                 // the requestHash ( eip-7685 )
-    SSZ_BYTES32("blockAccessListHash")                           // the blockAccessListHash ( EIP-7928 )
+    SSZ_BYTES32("blockAccessListHash"),                          // the blockAccessListHash ( EIP-7928 )
+    SSZ_UINT64("l1BlockNumber"),                                 // Arbitrum: L1 block number from mixHash bytes 8..16
+    SSZ_UINT64("sendCount"),                                     // Arbitrum: send count from mixHash bytes 0..8
+    SSZ_BYTES32("sendRoot")                                      // Arbitrum: send root, the 32-byte extraData
 
 };
 
@@ -357,17 +377,44 @@ static const ssz_def_t ETH_SIMULATION_ACCOUNT_CHANGE_CONTAINER = SSZ_CONTAINER("
 #define ETH_SIMULATION_ACCOUNT_CHANGE_MASK_NONCE   (1 << 3) // nonce field (i=3)
 #define ETH_SIMULATION_ACCOUNT_CHANGE_MASK_BALANCE (1 << 4) // balance field (i=4)
 
+// One accessed storage slot. `value` is the proven pre-state (`src_value`).
+// `slotSource` is the keccak preimage of `slot` when the call hashed that key.
+static const ssz_def_t ETH_SIMULATION_STORAGE_READ[] = {
+    SSZ_OPT_MASK("_optmask", 1),   // bit 3 controls slotSource visibility
+    SSZ_BYTE_VECTOR("slot", 32),   // storage key (same order as storageKeys)
+    SSZ_BYTE_VECTOR("value", 32),  // proven pre-state value
+    SSZ_BYTES("slotSource", 1024), // keccak preimage of the slot key (when available)
+};
+static const ssz_def_t ETH_SIMULATION_STORAGE_READ_CONTAINER = SSZ_CONTAINER("StorageRead", ETH_SIMULATION_STORAGE_READ);
+
+#define ETH_SIMULATION_STORAGE_READ_MASK_BASE        ((1 << 1) | (1 << 2)) // slot + value
+#define ETH_SIMULATION_STORAGE_READ_MASK_SLOT_SOURCE (1 << 3)              // slotSource field (i=3)
+
 // Generated access-list entry (Tenderly `generated_access_list` / EIP-2930),
 // extended with the on-chain `codeHash` so downstream enrichment can verify
 // Sourcify metadata against the bytecode that was actually executed.
+// `storage` repeats each `storageKeys` entry with its proven pre-state value
+// and is visible only when the caller set `state_values`.
 // This type is simulation-only -- do not reuse `ETH_ACCESS_LIST_DATA` (tx encoding).
 static const ssz_def_t ETH_SIMULATION_ACCESS_ENTRY[] = {
-    SSZ_ADDRESS("address"),                    // accessed account
-    SSZ_PROG_LIST("storageKeys", ssz_bytes32), // storage keys read or written (EIP-2930)
-    SSZ_BYTES32("codeHash"),                   // keccak256 of deployed runtime bytecode (`EMPTY_HASH` for EOAs)
+    SSZ_OPT_MASK("_optmask", 1),                                     // bit 4 controls storage visibility
+    SSZ_ADDRESS("address"),                                          // accessed account
+    SSZ_PROG_LIST("storageKeys", ssz_bytes32),                       // storage keys read or written (EIP-2930)
+    SSZ_BYTES32("codeHash"),                                         // keccak256 of deployed runtime bytecode (`EMPTY_HASH` for EOAs)
+    SSZ_PROG_LIST("storage", ETH_SIMULATION_STORAGE_READ_CONTAINER), // accessed slots with pre-state value
 };
 // Container type for a generated access-list entry
 static const ssz_def_t ETH_SIMULATION_ACCESS_ENTRY_CONTAINER = SSZ_CONTAINER("SimulationAccessEntry", ETH_SIMULATION_ACCESS_ENTRY);
+
+#define ETH_SIMULATION_ACCESS_ENTRY_MASK_BASE    ((1 << 1) | (1 << 2) | (1 << 3)) // address, storageKeys, codeHash
+#define ETH_SIMULATION_ACCESS_ENTRY_MASK_STORAGE (1 << 4)                         // storage field (i=4)
+
+// Unique JUMPDEST program counters executed by one code address.
+static const ssz_def_t ETH_SIMULATION_CODE_POSITIONS[] = {
+    SSZ_ADDRESS("address"),               // code address (delegatecall: the implementation)
+    SSZ_PROG_LIST("pcs", ssz_uint32_def), // executed JUMPDEST program counters, sorted, unique
+};
+static const ssz_def_t ETH_SIMULATION_CODE_POSITIONS_CONTAINER = SSZ_CONTAINER("CodePositions", ETH_SIMULATION_CODE_POSITIONS);
 
 // Main simulation result structure (based on Tenderly format).
 static const ssz_def_t ETH_SIMULATION_RESULT[] = {
@@ -382,7 +429,8 @@ static const ssz_def_t ETH_SIMULATION_RESULT[] = {
     SSZ_UINT8("type"),                                                      // transaction type
     SSZ_PROG_BYTES("returnValue"),                                          // return value of the call
     SSZ_PROG_LIST("stateChanges", ETH_SIMULATION_ACCOUNT_CHANGE_CONTAINER), // per-account state diffs (Tenderly format)
-    SSZ_PROG_LIST("accessList", ETH_SIMULATION_ACCESS_ENTRY_CONTAINER),     // generated access list + codeHash (appended; i=11)
+    SSZ_PROG_LIST("accessList", ETH_SIMULATION_ACCESS_ENTRY_CONTAINER),     // generated access list + codeHash + optional storage values (appended; i=11)
+    SSZ_PROG_LIST("positions", ETH_SIMULATION_CODE_POSITIONS_CONTAINER),    // unique executed JUMPDEST program counters (appended; i=12)
 };
 // Container type for the complete simulation result
 static const ssz_def_t ETH_SIMULATION_RESULT_CONTAINER = SSZ_CONTAINER("SimulationResult", ETH_SIMULATION_RESULT);

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -143,14 +143,18 @@ bool blst_verify(bytes32_t       message,
  */
 bool secp256k1_recover(const bytes32_t digest, bytes_t signature, uint8_t* pubkey) NONNULL_FOR((1, 3));
 
+#ifdef WITNESS_SIGNER
 /**
  * Signs a digest with a secp256k1 private key using ECDSA.
+ *
+ * Only available if built with `WITNESS_SIGNER=ON` (the ECDSA signing code is compiled out otherwise).
  * @param sk The 32-byte secret key (must not be NULL)
  * @param digest The 32-byte message digest to sign (must not be NULL)
  * @param signature Pointer to 65-byte buffer to store the signature (r||s||v format, must not be NULL)
  * @return true if signing was successful, false on error (invalid private key)
  */
 bool secp256k1_sign(const bytes32_t sk, const bytes32_t digest, uint8_t* signature) NONNULL;
+#endif
 
 #ifdef __cplusplus
 }

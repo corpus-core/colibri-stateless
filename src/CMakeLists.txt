@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -28,7 +28,10 @@ if(PROVER)
     add_subdirectory(prover)
 endif()
 add_subdirectory(chains)
-if(VERIFIER AND PROVER)
+# The host API needs the verifier only; without the prover (PROVER=OFF) its
+# RPC context verifies proofs from a remote prover and never proves locally.
+# Embedded builds have no host API.
+if(VERIFIER AND NOT EMBEDDED)
     add_subdirectory(api)
 endif()
 if(CLI)

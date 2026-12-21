@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -25,11 +25,13 @@
 // description: The SSZ union type defintions defining datastructure of a proof for eth.
 
 #include "beacon_types.h"
+#include "bytes.h"
 #include "ssz.h"
 #include <stdio.h>
 #include <stdlib.h>
-// Helper type definition for byte arrays with large maximum size (1GB)
-static const ssz_def_t ssz_bytes_1024 = SSZ_BYTES("Bytes", 1073741824);
+// Helper type definition for byte arrays with large maximum size (1GB).
+// `ssz_bytes_1gib` is ByteList[1073741824], the same ceiling as `SSZ_MAX_BYTES`.
+static const ssz_def_t ssz_bytes_1gib = SSZ_BYTES("Bytes", 1073741824);
 // Forward declaration for ETH_LC_SYNCDATA (defined later after includes)
 static const ssz_def_t ETH_LC_SYNCDATA[2];
 static const ssz_def_t ETH_ZK_SYNCDATA[6];
@@ -123,7 +125,7 @@ static const ssz_def_t C4_ETH_SYNCDATA_BOOTSTRAP_UNION[] = {
     SSZ_NONE,
     SSZ_CONTAINER("DenepLightClientBootstrap", DENEP_LIGHT_CLIENT_BOOTSTRAP),     // 1: Deneb-fork structured LightClient Bootstrap
     SSZ_CONTAINER("ElectraLightClientBootstrap", ELECTRA_LIGHT_CLIENT_BOOTSTRAP), // 2: Electra-fork structured LightClient Bootstrap
-    SSZ_CONTAINER("CheckpointProof", ETH_CHECKPOINT_PROOF),                       // 3: slim WSP anchor (header + currentSyncCommitteeBranch + aggregate)
+    SSZ_CONTAINER(ETH_SSZ_NAME_CHECKPOINT_PROOF, ETH_CHECKPOINT_PROOF),           // 3: slim WSP anchor (header + currentSyncCommitteeBranch + aggregate)
     SSZ_CONTAINER("GloasLightClientBootstrap", GLOAS_LIGHT_CLIENT_BOOTSTRAP)      // 4: Gloas-fork structured LightClient Bootstrap
 };
 
@@ -134,11 +136,24 @@ static const ssz_def_t C4_ETH_SYNCDATA_UPDATE_UNION[] = {
     SSZ_CONTAINER("GloasLightClientUpdate", GLOAS_LIGHT_CLIENT_UPDATE)      // 2: Gloas-fork structured LightClient Update
 };
 
+// The nested `sync_data` field points at this union. The length is fixed because
+// the union also contains the container, so `sizeof` of the union cannot be used.
+extern const ssz_def_t C4_ETH_REQUEST_SYNCDATA_UNION[];
+
+// Proves that `signer` is a batch poster. `account` is the L1 account proof.
+// `sync_data` is the L1 prover's own sync update (none, light client, or ZK).
+static const ssz_def_t ARB_SIGNER_SYNCDATA[] = {
+    SSZ_ADDRESS("signer"),
+    SSZ_CONTAINER("account", ETH_ACCOUNT_PROOF),
+    SSZ_UNION("sync_data", C4_ETH_REQUEST_SYNCDATA_UNION),
+};
+
 // A Union of possible types of sync data used to update the sync state by verifying the transition from the last period to the required.
 const ssz_def_t C4_ETH_REQUEST_SYNCDATA_UNION[] = {
     SSZ_NONE,
-    SSZ_CONTAINER("LCSyncData", ETH_LC_SYNCDATA), // Light Client Sync Data
-    SSZ_CONTAINER("ZKSyncData", ETH_ZK_SYNCDATA), // ZK Proof Sync Data (356-byte Groth16)
+    SSZ_CONTAINER(ETH_SSZ_NAME_LC_SYNC_DATA, ETH_LC_SYNCDATA),             // Light Client Sync Data
+    SSZ_CONTAINER(ETH_SSZ_NAME_ZK_SYNC_DATA, ETH_ZK_SYNCDATA),             // ZK Proof Sync Data (356-byte Groth16)
+    SSZ_CONTAINER(ETH_SSZ_NAME_ARB_SIGNER_SYNC_DATA, ARB_SIGNER_SYNCDATA), // Arbitrum batch poster, proven on L1
 };
 
 // the main container defining the incoming data processed by the verifier
@@ -185,6 +200,27 @@ const ssz_def_t* eth_get_light_client_update(fork_id_t fork) {
  * @param fork Fork identifier
  * @return Pointer to the SSZ container definition for the bootstrap variant, or NULL for unsupported forks
  */
+const ssz_def_t* eth_get_light_client_finality_update(fork_id_t fork) {
+  switch (fork) {
+    case C4_FORK_FULU:
+      return &FULU_LIGHT_CLIENT_FINALITY_UPDATE_CONTAINER;
+    case C4_FORK_GLOAS:
+      return &GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_CONTAINER;
+    default:
+      return NULL;
+  }
+}
+
+fork_id_t c4_eth_finality_update_fork(bytes_t raw) {
+  if (!raw.data || raw.len < 4) return C4_FORK_INVALID;
+  // Length wins over the first offset: a Gloas slot can numerically equal the Fulu preamble.
+  if (raw.len == C4_GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_SIZE) return C4_FORK_GLOAS;
+  if (raw.len > C4_FULU_LIGHT_CLIENT_FINALITY_UPDATE_FIXED &&
+      uint32_from_le(raw.data) == C4_FULU_LIGHT_CLIENT_FINALITY_UPDATE_FIXED)
+    return C4_FORK_FULU;
+  return C4_FORK_INVALID;
+}
+
 const ssz_def_t* eth_get_light_client_bootstrap(fork_id_t fork) {
   switch (fork) {
     case C4_FORK_PHASE0:
@@ -263,6 +299,8 @@ const ssz_def_t* eth_ssz_verification_type(eth_ssz_type_t type) {
       return C4_ETH_REQUEST_SYNCDATA_UNION + 1;
     case ETH_SSZ_VERIFY_ZK_SYNCDATA:
       return C4_ETH_REQUEST_SYNCDATA_UNION + 2;
+    case ETH_SSZ_VERIFY_ARB_SIGNER_SYNC:
+      return C4_ETH_REQUEST_SYNCDATA_UNION + 3;
     case ETH_SSZ_CL_HEADER_PROOF:
       return ARRAY_TYPE(ETH_EL_PROOF_UNION, ETH_CL_HEADER_PROOF);
     case ETH_SSZ_EL_BLOCK_CONTENT:
@@ -271,6 +309,12 @@ const ssz_def_t* eth_ssz_verification_type(eth_ssz_type_t type) {
       return ARRAY_TYPE(ETH_EL_PROOF_UNION, ETH_SEQUENCER_PROOF);
     case ETH_SSZ_WITNESS_HEADER_PROOF:
       return ARRAY_TYPE(ETH_EL_PROOF_UNION, ETH_WITNESS_HEADER_PROOF);
+    case ETH_SSZ_EEZ_L1_PROOF:
+      return ARRAY_TYPE(ETH_EL_PROOF_UNION, EEZ_L1_PROOF);
+    case ETH_SSZ_EIP2935_PROOF:
+      return ARRAY_TYPE(ETH_EL_PROOF_UNION, ETH_EIP2935_PROOF);
+    case ETH_SSZ_ARB_FEED_PROOF:
+      return ARRAY_TYPE(ETH_EL_PROOF_UNION, ARB_FEED_PROOF);
     default: return NULL;
   }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -1263,6 +1263,27 @@ void test_precompile_p256verify_invalid_address_0200() {
   buffer_free(&output);
 }
 
+/**
+ * Addresses 0x12..0x14 lie past the last classic precompile (0x11). They must be
+ * reported as plain accounts and rejected by the dispatcher instead of indexing
+ * the dispatch table out of bounds.
+ */
+void test_precompile_past_table_is_not_a_precompile() {
+  uint8_t  addr[20];
+  uint8_t  in[1]    = {0};
+  buffer_t output   = {0};
+  uint64_t gas_used = 0;
+  for (uint8_t last = 0x12; last <= 0x14; last++) {
+    memset(addr, 0, 20);
+    addr[19] = last;
+    TEST_ASSERT_FALSE(eth_is_precompile_address(addr));
+    TEST_ASSERT_EQUAL(PRE_INVALID_ADDRESS, eth_execute_precompile(addr, bytes(in, 1), &output, UINT64_MAX, &gas_used));
+  }
+  addr[19] = 0x11;
+  TEST_ASSERT_TRUE(eth_is_precompile_address(addr));
+  buffer_free(&output);
+}
+
 int main(void) {
   UNITY_BEGIN();
 
@@ -1330,6 +1351,7 @@ int main(void) {
   RUN_TEST(test_precompile_p256verify_off_curve_pubkey);
   RUN_TEST(test_precompile_p256verify_invalid_address_0101);
   RUN_TEST(test_precompile_p256verify_invalid_address_0200);
+  RUN_TEST(test_precompile_past_table_is_not_a_precompile);
 
   return UNITY_END();
 }

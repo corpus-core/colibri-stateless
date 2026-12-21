@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -54,7 +54,17 @@ char* EMSCRIPTEN_KEEPALIVE c4w_execute_proof_ctx(prover_ctx_t* ctx) {
 
 /* ── Request handling ── */
 
+// Takes ownership of `data`, which must be allocated with `len + 1` bytes and NUL-terminated
+// at `data[len]` (as `copy_to_c` in wasm_shared.ts does). The JSON parser relies on that
+// terminator to stop at the end of invalid or truncated responses.
 void EMSCRIPTEN_KEEPALIVE c4w_req_set_response(data_request_t* ctx, void* data, size_t len, uint16_t node_index) {
+  if (!ctx) return;
+  // Same rules as c4_req_set_response(): replace (not leak) an earlier response and
+  // drop its validation state, since the new data has not been validated yet.
+  if (ctx->response.data) free(ctx->response.data);
+  ctx->validated           = false;
+  ctx->result_len          = 0;
+  ctx->result_src          = NULL;
   ctx->response            = bytes(data, len);
   ctx->response_node_index = node_index;
 }
@@ -66,7 +76,7 @@ void EMSCRIPTEN_KEEPALIVE c4w_req_set_error(data_request_t* ctx, char* error, ui
 
 /* ── Verify API ── */
 
-void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_len, char* method, char* args, uint64_t chain_id, char* trusted_checkpoint, char* witness_keys, uint32_t flags, uint64_t min_latest_block_ts) {
+void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_len, char* method, char* args, uint64_t chain_id, char* trusted_checkpoint, char* witness_keys, uint32_t flags, uint64_t max_latest_age) {
   c4_set_checkpoint((chain_id_t) chain_id, trusted_checkpoint);
   if (method == NULL || strlen(method) == 0) return NULL;
 
@@ -76,7 +86,8 @@ void* EMSCRIPTEN_KEEPALIVE c4w_create_verify_ctx(uint8_t* proof, size_t proof_le
 
   c4i_verify_set_witness_keys(&ctx->verify, witness_keys);
 
-  ctx->verify.min_latest_block_ts = min_latest_block_ts;
+  // Relative to the verification's time (`now_ms`, read once by `c4_verify_init`).
+  ctx->verify.max_latest_age = max_latest_age;
 
   return (void*) ctx;
 }
@@ -104,6 +115,10 @@ method_type_t EMSCRIPTEN_KEEPALIVE c4w_get_method_type(uint64_t chain_id, char* 
                             params ? json_parse(params) : (json_t){0}, (verify_flags_t) flags);
 }
 
+uint64_t EMSCRIPTEN_KEEPALIVE c4w_get_l1_chain_id_for_l2(uint64_t chain_id) {
+  return (uint64_t) c4_get_l1_chain_id_for_l2((chain_id_t) chain_id);
+}
+
 /* ── Unified RPC API ── */
 
 void* EMSCRIPTEN_KEEPALIVE c4w_create_rpc_ctx(char* method, char* params, uint64_t chain_id, uint32_t prover_flags, uint32_t verify_flags, int prover_mode) {
@@ -128,6 +143,12 @@ void EMSCRIPTEN_KEEPALIVE c4w_reset_caches(void) {
   c4_reset_caches();
 }
 
+// Returns a heap-allocated error string on failure (JS side frees via
+// `_free` after reading it with `UTF8ToString`) or `NULL` on success.
+char* EMSCRIPTEN_KEEPALIVE c4w_configure_chain(char* conf) {
+  return c4_configure_chain(conf);
+}
+
 void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_witness_keys(void* ctx, char* keys) {
   c4_rpc_ctx_set_witness_keys((c4_rpc_ctx_t*) ctx, keys);
 }
@@ -136,17 +157,21 @@ void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_proxy_urls(void* ctx, char* rpc_urls, 
   c4_rpc_ctx_set_proxy_urls((c4_rpc_ctx_t*) ctx, rpc_urls, beacon_urls);
 }
 
-void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_min_latest_block_ts(void* ctx, uint64_t ts) {
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) ctx, ts);
+void EMSCRIPTEN_KEEPALIVE c4w_rpc_ctx_set_max_latest_age(void* ctx, uint64_t max_latest_age) {
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) ctx, max_latest_age);
+}
+
+void EMSCRIPTEN_KEEPALIVE c4w_set_fixed_time(uint64_t unix_seconds) {
+  c4_set_fixed_time(unix_seconds);
 }
 
 /* ── Utilities ── */
 
+// The proof comes from outside (a prover), so it is checked before the JSON
+// encoder walks it: see `c4i_decode_proof`, which `c4_decode_proof` is too.
 char* EMSCRIPTEN_KEEPALIVE c4w_decode_proof(uint8_t* data, size_t len) {
-  bytes_t          req_data = bytes(data, len);
-  const ssz_def_t* def      = c4_get_req_type_from_req(req_data);
-  if (!def) return NULL;
-  return bprintf(NULL, "%Z", (ssz_ob_t){.def = def, .bytes = req_data});
+  if ((uint64_t) len > UINT32_MAX) return bprintf(NULL, "{\"error\": \"Invalid proof: longer than 4 GiB\"}");
+  return c4i_decode_proof(bytes(data, (uint32_t) len));
 }
 
 void EMSCRIPTEN_KEEPALIVE c4w_req_free(data_request_t* client_update) {

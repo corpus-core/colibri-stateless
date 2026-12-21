@@ -15,6 +15,7 @@
 use std::os::raw::{c_char, c_int, c_void};
 
 /// Opaque handle for the prover context.
+#[cfg(feature = "prover")]
 pub type prover_t = c_void;
 
 /// Fat pointer wrapping a byte span. Mirrors `bytes_t` from
@@ -65,9 +66,10 @@ pub struct storage_plugin_t {
 
 extern "C" {
     // ------------------------------------------------------------------
-    // Prover API (src/api/colibri.h)
+    // Prover API (src/api/colibri.h); not in a `PROVER=OFF` build
     // ------------------------------------------------------------------
 
+    #[cfg(feature = "prover")]
     pub fn c4_create_prover_ctx(
         method: *mut c_char,
         params: *mut c_char,
@@ -75,10 +77,13 @@ extern "C" {
         flags: u32,
     ) -> *mut prover_t;
 
+    #[cfg(feature = "prover")]
     pub fn c4_prover_execute_json_status(ctx: *mut prover_t) -> *mut c_char;
 
+    #[cfg(feature = "prover")]
     pub fn c4_prover_get_proof(ctx: *mut prover_t) -> bytes_t;
 
+    #[cfg(feature = "prover")]
     pub fn c4_free_prover_ctx(ctx: *mut prover_t);
 
     // ------------------------------------------------------------------
@@ -98,6 +103,20 @@ extern "C" {
 
     pub fn c4_verify_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
+    /// Maximum age of a `"latest"` block relative to the verification's time
+    /// (read once from the verifier's clock); `0` disables the check.
+    pub fn c4_verify_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
+    /// Set the time of this verification (Unix milliseconds); `0` keeps the
+    /// value read from the verifier's clock when the context was created.
+    pub fn c4_verify_set_now_ms(ctx: *mut c_void, now_ms: u64);
+
+    /// Decode a proof into JSON without verifying it. Returns a JSON status,
+    /// `{"result": <proof>}`, or `{"error": "<message>"}` when its header
+    /// names no known type or it is not a valid object of that type
+    /// (formerly NULL in both cases). The caller frees the result.
+    pub fn c4_decode_proof(proof: bytes_t) -> *mut c_char;
+
     pub fn c4_verify_free_ctx(ctx: *mut c_void);
 
     // ------------------------------------------------------------------
@@ -111,6 +130,11 @@ extern "C" {
     // ------------------------------------------------------------------
     // Utilities
     // ------------------------------------------------------------------
+
+    /// L1 chain id that settles `chain_id`: Ethereum mainnet for an EEZ L2 such as RollupX,
+    /// `chain_id` itself for every other chain.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))] // used by the `http` client only
+    pub fn c4_get_l1_chain_id_for_l2(chain_id: u64) -> u64;
 
     /// Query whether an RPC method is proofable / unproofable / local /
     /// unsupported. Returns a `c4_method_type_t` value (see `MethodType`).
@@ -156,12 +180,25 @@ extern "C" {
 
     pub fn c4_rpc_set_min_latest_block_ts(ctx: *mut c_void, ts: u64);
 
+    /// Maximum age of a `"latest"` block relative to the request's time (read
+    /// once from the verifier's clock); `0` disables the check.
+    pub fn c4_rpc_set_max_latest_age(ctx: *mut c_void, max_age_seconds: u64);
+
+    /// Set the time of this request (Unix milliseconds); `0` keeps the value
+    /// read from the verifier's clock when the context was created.
+    pub fn c4_rpc_set_now_ms(ctx: *mut c_void, now_ms: u64);
+
     /// Configure a chain-specific trusted checkpoint (hex string, may be
     /// NULL to keep the default). Global, not per-context.
     pub fn c4_set_checkpoint(chain_id: u64, trusted_checkpoint: *const c_char);
 
     /// Clear in-process prover/verifier caches (test isolation).
     pub fn c4_reset_caches();
+
+    /// Fix the wall clock the verifier reads (Unix seconds); 0 uses the
+    /// system clock. Global, not per-context. Every clock read of the
+    /// verifier follows it, the `"latest"` bound of `*_set_max_latest_age` too.
+    pub fn c4_set_fixed_time(unix_seconds: u64);
 
     // ------------------------------------------------------------------
     // Storage plugin (src/util/plugin.h)

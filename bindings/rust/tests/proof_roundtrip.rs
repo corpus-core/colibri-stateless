@@ -10,12 +10,16 @@ use colibri_stateless::testing::{
     discover_tests, find_test_data_root, FileBackedMockRequestHandler, FileBackedMockStorage,
     TestCase,
 };
-use colibri_stateless::{reset_caches, Colibri, ColibriError, PrivacyMode};
+use colibri_stateless::{reset_caches, set_fixed_time, Colibri, ColibriError, PrivacyMode};
 use serial_test::serial;
 
 const FIXTURE_NAME: &str = "eth_getBalance1";
 
 fn build_client(tc: &TestCase) -> Colibri {
+    build_client_with_max_age(tc, 0)
+}
+
+fn build_client_with_max_age(tc: &TestCase, max_latest_age_seconds: u64) -> Colibri {
     reset_caches();
     let mock_storage = FileBackedMockStorage::new(tc.directory.clone());
     let handler = Arc::new(FileBackedMockRequestHandler::new(tc.directory.clone()));
@@ -38,7 +42,11 @@ fn build_client(tc: &TestCase) -> Colibri {
         } else {
             PrivacyMode::None
         })
-        .max_latest_age_seconds(0)
+        .max_latest_age_seconds(max_latest_age_seconds)
+        // Recorded fixtures do not ship a mock for the Beacon-API
+        // fork-schedule endpoint; skip the refresh so the harness only
+        // needs the request/response pairs it already stores.
+        .skip_fork_schedule(true)
         .storage(mock_storage)
         .request_handler(handler)
         .build()
@@ -125,5 +133,35 @@ async fn verify_proof_rejects_garbled_proof() {
             ColibriError::Verification(_) | ColibriError::Ffi(_) | ColibriError::Proof(_)
         ),
         "unexpected error kind for garbled proof: {err:?}"
+    );
+}
+
+/// The `"latest"` freshness bound is computed from the verifier's clock, so a
+/// fixed clock decides it: long before the recorded block the proof is fresh,
+/// long after it the same proof is too old.
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn latest_freshness_follows_the_fixed_time() {
+    let Some(tc) = load_fixture("eth_call1") else {
+        eprintln!("fixture eth_call1 missing; skipping");
+        return;
+    };
+    let client = build_client_with_max_age(&tc, 60);
+    let proof = client
+        .create_proof(&tc.method, &tc.params)
+        .await
+        .expect("create_proof");
+
+    set_fixed_time(Some(1_640_995_200));
+    let fresh = client.verify_proof(&proof, &tc.method, &tc.params).await;
+    set_fixed_time(Some(4_000_000_000));
+    let stale = client.verify_proof(&proof, &tc.method, &tc.params).await;
+    set_fixed_time(None);
+
+    assert_eq!(fresh.expect("fresh at the fixed time"), tc.expected_result);
+    let err = stale.expect_err("too old at the later fixed time");
+    assert!(
+        err.to_string().contains("too old"),
+        "unexpected error: {err}"
     );
 }

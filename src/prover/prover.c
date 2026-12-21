@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -40,13 +40,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Include platform-specific time headers OR uv.h
-#ifdef _WIN32
-#include <windows.h>
-#else // Non-Windows: Need sys/time.h for current_unix_ms()
-#include <sys/time.h>
-#endif
-
 #ifdef C4_PROVER_USE_UV_TIME
 // Also include uv.h if using uv time source for current_ms()
 #include <uv.h>
@@ -60,27 +53,7 @@
    (entry)->key.uint64[3] == (query.uint64[3]))
 
 // ---- Time helpers (always available) ---------------------------------------
-// Function to get current time as Unix epoch milliseconds using system calls
-uint64_t current_unix_ms() {
-  struct timeval time_val;
-#ifdef _WIN32
-  FILETIME       ft;
-  ULARGE_INTEGER large_int;
-  GetSystemTimeAsFileTime(&ft);
-  large_int.LowPart  = ft.dwLowDateTime;
-  large_int.HighPart = ft.dwHighDateTime;
-  // Convert to microseconds from Jan 1, 1601
-  // Then adjust to Unix epoch (Jan 1, 1970)
-  uint64_t unix_time = (large_int.QuadPart - 116444736000000000LL) / 10;
-  time_val.tv_sec    = unix_time / 1000000;
-  time_val.tv_usec   = unix_time % 1000000;
-#else
-  gettimeofday(&time_val, NULL);
-#endif
-  return time_val.tv_sec * 1000L + time_val.tv_usec / 1000;
-}
-
-// Keep current_ms() as it is (with the conditional uv_now)
+// `current_unix_ms` is declared in common.h and defined in util.
 uint64_t current_ms() {
 #ifdef C4_PROVER_USE_UV_TIME
   return uv_now(uv_default_loop());
@@ -104,6 +77,26 @@ typedef struct {
 // Global cache implementation using dynamic array for better performance
 static global_cache_t global_cache_array    = {NULL, 0, 0, 0};
 static uint64_t       global_cache_max_size = 1024 * 1024 * 100; // 100MB max cache size
+static uint64_t       global_cache_clock    = 0;                 // access counter, incremented on every insert and hit (used for LRU eviction)
+
+// Candidate for size-based eviction: an entry which is neither expired nor in use.
+typedef struct {
+  uint64_t last_used; // access counter value of the entry
+  uint32_t size;      // payload size of the entry
+} cache_evict_candidate_t;
+
+/**
+ * qsort comparator ordering eviction candidates from least to most recently used.
+ *
+ * @param a first candidate
+ * @param b second candidate
+ * @return negative, zero or positive like `memcmp`
+ */
+static int compare_evict_candidates(const void* a, const void* b) {
+  uint64_t la = ((const cache_evict_candidate_t*) a)->last_used;
+  uint64_t lb = ((const cache_evict_candidate_t*) b)->last_used;
+  return la < lb ? -1 : (la > lb ? 1 : 0);
+}
 
 const void* c4_prover_cache_get_local(prover_ctx_t* ctx, bytes32_t key) {
   prover_cache_key_t key_aligned;
@@ -140,7 +133,7 @@ const void* c4_prover_cache_get(prover_ctx_t* ctx, bytes32_t key) {
 
       // Skip invalidated entries (timestamp == 0 means invalidated)
       if (entry->timestamp == 0) {
-        log_debug("Found matching key %b in global cache, but it was invalidated. Treating as miss.", bytes(key, 32));
+        log_debug_full("Found matching key %b in global cache, but it was invalidated. Treating as miss.", bytes(key, 32));
         continue; // Skip this entry, check next
       }
 
@@ -156,6 +149,7 @@ const void* c4_prover_cache_get(prover_ctx_t* ctx, bytes32_t key) {
 
       // Increment use counter on the *global* entry
       entry->use_counter++;
+      entry->last_used = ++global_cache_clock; // mark as recently used, so it survives size-based eviction
       return new_entry->value;
     }
   }
@@ -181,21 +175,57 @@ void c4_prover_cache_stats(uint64_t* entries, uint64_t* size, uint64_t* max_size
   *capacity = (uint64_t) global_cache_array.capacity;
 }
 
+void c4_prover_cache_set_max_size(uint64_t max_size) {
+  global_cache_max_size = max_size;
+}
+
 void c4_prover_cache_cleanup(uint64_t now, uint64_t extra_size) {
   if (!global_cache_array.entries || global_cache_array.count == 0) return; // Nothing to clean
 
   size_t   write_index       = 0; // Index where the next kept entry should be written
   uint64_t current_kept_size = 0; // Tracks the size of entries kept so far
   uint64_t max_size          = (extra_size > global_cache_max_size) ? global_cache_max_size : global_cache_max_size - extra_size;
+  uint64_t live_size         = 0; // size of all entries which are not expired
+  size_t   candidates_len    = 0; // number of entries which are not expired and not in use
+  uint64_t evict_until       = 0; // entries with last_used <= evict_until are evicted (0 = no size-based eviction)
 
-  log_debug("Starting global cache cleanup. Current count: %d, Current size: %l", global_cache_array.count, global_cache_array.current_size);
+  log_debug_full("Starting global cache cleanup. Current count: %d, Current size: %l", global_cache_array.count, global_cache_array.current_size);
 
+  // Pass 1: expired entries (not in use) will be removed anyway, so only the others count against the limit.
+  for (size_t i = 0; i < global_cache_array.count; ++i) {
+    cache_entry_t* entry = global_cache_array.entries + i;
+    if (entry->timestamp < now && entry->use_counter == 0) continue;
+    live_size += entry->size;
+    if (entry->use_counter == 0) candidates_len++;
+  }
+
+  // Still over the limit: evict the least recently used entries. The array is in insertion order, so
+  // evicting by position would keep the oldest entries until they expire and drop every new one.
+  // We free down to 90% of the limit, otherwise a full cache would run this cleanup on every insert.
+  if (live_size > max_size && candidates_len) {
+    uint64_t                 target     = max_size - max_size / 10;
+    cache_evict_candidate_t* candidates = (cache_evict_candidate_t*) safe_malloc(candidates_len * sizeof(cache_evict_candidate_t));
+    size_t                   n          = 0;
+    for (size_t i = 0; i < global_cache_array.count; ++i) {
+      cache_entry_t* entry = global_cache_array.entries + i;
+      if (entry->use_counter || entry->timestamp < now) continue;
+      candidates[n++] = (cache_evict_candidate_t) {.last_used = entry->last_used, .size = entry->size};
+    }
+    qsort(candidates, n, sizeof(cache_evict_candidate_t), compare_evict_candidates);
+    for (size_t i = 0; i < n && live_size > target; ++i) {
+      live_size -= candidates[i].size;
+      evict_until = candidates[i].last_used;
+    }
+    safe_free(candidates);
+  }
+
+  // Pass 2: remove and compact
   for (size_t read_index = 0; read_index < global_cache_array.count; ++read_index) {
     cache_entry_t* entry = global_cache_array.entries + read_index;
 
-    // Determine if entry should be removed: Expired OR adding it exceeds max size (and not in use)
+    // Determine if entry should be removed: Expired OR least recently used while the cache exceeds max size (and not in use)
     // Note: This logic preserves entries currently in use (use_counter > 0) even if they are expired or push the cache over size.
-    bool should_remove = (entry->timestamp < now || (current_kept_size + entry->size > max_size)) && entry->use_counter == 0;
+    bool should_remove = (entry->timestamp < now || entry->last_used <= evict_until) && entry->use_counter == 0;
 
     if (!should_remove) {
       // Keep this entry
@@ -209,9 +239,9 @@ void c4_prover_cache_cleanup(uint64_t now, uint64_t extra_size) {
     }
     else {
       // Remove this entry
-      log_debug("Removing cache entry %b (Size: %d, Expired: %s, OverSizeLimit: %s, UseCount: %d)",
-                bytes(entry->key.bytes32, 32), entry->size, (entry->timestamp < now) ? "Yes" : "No",
-                (current_kept_size + entry->size > max_size) ? "Yes" : "No", entry->use_counter);
+      log_debug_full("Removing cache entry %b (Size: %d, Expired: %s, OverSizeLimit: %s, UseCount: %d)",
+                     bytes(entry->key.bytes32, 32), entry->size, (entry->timestamp < now) ? "Yes" : "No",
+                     (entry->last_used <= evict_until) ? "Yes" : "No", entry->use_counter);
 
       // Free the associated value if a free function exists
       if (entry->free && entry->value)
@@ -255,7 +285,7 @@ static bool add_entry_to_global_cache(cache_entry_t* entry_to_add) {
       // Keep the old array, but cannot add the new entry
       return false;
     }
-    log_debug("Reallocated global cache array from %d to %d entries", (uint32_t) global_cache_array.capacity, (uint32_t) new_capacity);
+    log_debug_full("Reallocated global cache array from %d to %d entries", (uint32_t) global_cache_array.capacity, (uint32_t) new_capacity);
     global_cache_array.entries  = new_entries;
     global_cache_array.capacity = new_capacity;
   }
@@ -270,9 +300,10 @@ static bool add_entry_to_global_cache(cache_entry_t* entry_to_add) {
   cache_entry_t* global_entry = &global_cache_array.entries[global_cache_array.count];
 
   // Reset fields specific to linked list or local context
-  global_entry->next              = NULL;  // Not used in array
-  global_entry->from_global_cache = false; // Not used for entries originating in global cache
-  global_entry->use_counter       = 0;     // Reset use counter when added to global cache
+  global_entry->next              = NULL;                 // Not used in array
+  global_entry->from_global_cache = false;                // Not used for entries originating in global cache
+  global_entry->use_counter       = 0;                    // Reset use counter when added to global cache
+  global_entry->last_used         = ++global_cache_clock; // a new entry counts as recently used
 
   // Convert relative duration to absolute expiry timestamp
   global_entry->timestamp = current_ms() + duration_ms;
@@ -281,7 +312,7 @@ static bool add_entry_to_global_cache(cache_entry_t* entry_to_add) {
   global_cache_array.count++;
   global_cache_array.current_size += global_entry->size; // Use global_entry->size
 
-  log_debug("Added cache entry %b to global cache", bytes(global_entry->key.bytes32, 32));
+  log_debug_full("Added cache entry %b to global cache", bytes(global_entry->key.bytes32, 32));
 
   return true;
 }
@@ -303,15 +334,35 @@ static cache_entry_t* find_global_cache_entry(bytes32_t key) {
   return NULL; // Not found
 }
 
+/**
+ * Finds the global entry a local copy was taken from. Unlike `find_global_cache_entry` this also
+ * returns invalidated entries (`timestamp == 0`): a request may still hold a reference to an entry
+ * that was invalidated in the meantime, and that reference has to be released as well. Since the key
+ * may exist more than once then (invalidated + fresh entry), the shared value pointer identifies it.
+ *
+ * @param key cache key of the local copy
+ * @param value value pointer shared between the local copy and its global source
+ * @return pointer to the entry in the global array, or NULL
+ */
+static cache_entry_t* find_global_cache_source(bytes32_t key, const void* value) {
+  prover_cache_key_t key_aligned;
+  memcpy(key_aligned.bytes32, key, 32);
+  for (size_t i = 0; i < global_cache_array.count; ++i) {
+    cache_entry_t* entry = &global_cache_array.entries[i];
+    if (entry->value == value && CACHE_KEY_MATCH(entry, key_aligned)) return entry;
+  }
+  return NULL; // Not found
+}
+
 // Invalidate a specific entry in the global cache by setting its timestamp to 0
 void c4_prover_cache_invalidate(bytes32_t key) {
   cache_entry_t* entry = find_global_cache_entry(key);
   if (entry) {
-    log_debug("Invalidating global cache entry %b", bytes(key, 32));
+    log_debug_full("Invalidating global cache entry %b", bytes(key, 32));
     entry->timestamp = 0; // Mark as immediately expired/invalid
   }
   else {
-    log_debug("Attempted to invalidate key %b, but it was not found in global cache.", bytes(key, 32));
+    log_debug_full("Attempted to invalidate key %b, but it was not found in global cache.", bytes(key, 32));
   }
 }
 
@@ -322,7 +373,9 @@ prover_ctx_t* c4_prover_create(char* method, char* params, chain_id_t chain_id, 
   prover_ctx_t* ctx = (prover_ctx_t*) safe_calloc(1, sizeof(prover_ctx_t));
   ctx->chain_id     = chain_id;
   ctx->flags        = flags;
-  ctx->version      = c4_version_number(1, 1, 27); // this is the default since it allows full support.
+  // A local prover is checked by the verifier of this same build, so it speaks
+  // this build's client version. The HTTP server replaces it with the caller's version.
+  ctx->version = c4_current_version_number();
 
   // Input validation
   if (!method) {
@@ -399,7 +452,7 @@ void c4_prover_free(prover_ctx_t* ctx) {
       if (add_entry_to_global_cache(current_local_entry)) {
         // Success: Ownership of value transferred to global cache.
         // We only need to free the local cache entry *structure*.
-        log_debug("Moved cache entry %b to global cache", bytes(current_local_entry->key.bytes32, 32));
+        log_debug_full("Moved cache entry %b to global cache", bytes(current_local_entry->key.bytes32, 32));
       }
       else {
         // Failed to add (e.g., allocation failure). Must free the value now.
@@ -415,7 +468,8 @@ void c4_prover_free(prover_ctx_t* ctx) {
       if (current_local_entry->from_global_cache) {
         // This was copied from global, decrement the counter on the source.
         // Re-find the global entry by key before decrementing for safety against realloc.
-        cache_entry_t* global_src = find_global_cache_entry(current_local_entry->key.bytes32);
+        // The source is matched by key and value, so a reference to an entry which was invalidated meanwhile is released too.
+        cache_entry_t* global_src = find_global_cache_source(current_local_entry->key.bytes32, current_local_entry->value);
         if (global_src && global_src->use_counter > 0) // Prevent underflow
           global_src->use_counter--;
         else

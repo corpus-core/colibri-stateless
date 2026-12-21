@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -138,6 +138,11 @@ void c4_header_cache_put(chain_id_t chain_id, uint64_t block_number, const uint8
   if (el_body) {
     entry->el_body       = *el_body;
     entry->el_body.bytes = bytes_dup(el_body->bytes);
+  }
+  else {
+    // The previous body was freed above. Without this clear the slot keeps the
+    // freed pointer, and the next header-only put frees it again.
+    entry->el_body = (ssz_ob_t) {0};
   }
   CACHE_UNLOCK();
 }

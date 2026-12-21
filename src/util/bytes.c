@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -36,6 +36,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#include <malloc.h>
+#endif
 // --- Macros and Constants ---
 
 // Macro for iterating over bytes in a bytes_t structure
@@ -69,6 +72,40 @@ void* safe_malloc(size_t size) {
     SAFE_ALLOC_ERROR_EXIT("malloc", size_info, strerror(errno));
   }
   return ptr;
+}
+
+void* safe_aligned_alloc(size_t alignment, size_t size) {
+  // The returned address has to be the base of the allocation. An interior
+  // pointer from an over-allocated malloc block is reported as a possible leak
+  // when the caller keeps it until process exit.
+  if (alignment < sizeof(void*) || (alignment & (alignment - 1)) != 0) alignment = sizeof(void*);
+  if (size == 0) size = 1;
+  char size_info[SIZE_INFO_BUFFER_SIZE];
+#if defined(_MSC_VER)
+  void* ptr = _aligned_malloc(size, alignment);
+  if (!ptr) {
+    sbprintf(size_info, "size %l alignment %l", (uint64_t) size, (uint64_t) alignment);
+    SAFE_ALLOC_ERROR_EXIT("aligned_alloc", size_info, strerror(errno));
+  }
+  return ptr;
+#else
+  void* ptr = NULL;
+  int   rc  = posix_memalign(&ptr, alignment, size);
+  if (rc != 0) {
+    sbprintf(size_info, "size %l alignment %l", (uint64_t) size, (uint64_t) alignment);
+    SAFE_ALLOC_ERROR_EXIT("aligned_alloc", size_info, strerror(rc));
+  }
+  return ptr;
+#endif
+}
+
+void safe_aligned_free(void* ptr) {
+  if (!ptr) return;
+#if defined(_MSC_VER)
+  _aligned_free(ptr);
+#else
+  free(ptr);
+#endif
 }
 
 void* safe_calloc(size_t num, size_t size) {
@@ -290,20 +327,23 @@ static inline int hexchar_to_int(char c) {
 }
 
 int hex_to_bytes(const char* hexstring, int len, bytes_t buffer) {
+  if (!hexstring || !buffer.data || len < -1) return -1;
   size_t hex_len = len == -1 ? strlen(hexstring) : (size_t) len;
-  if (!hexstring || !buffer.data) return -1;
 
-  // Handle odd-length hex strings by padding with leading zero
-  int dst_offset = hex_len % 2;
   // Skip optional "0x" prefix
-  int src_offset = (hexstring[0] == '0' && hexstring[1] == 'x') ? 2 : 0;
+  size_t src_offset = (hex_len >= 2 && hexstring[0] == '0' && hexstring[1] == 'x') ? 2 : 0;
+  // Handle odd-length hex strings by padding with leading zero
+  size_t dst_offset = (hex_len - src_offset) % 2;
+
+  // Validate buffer has enough space for the conversion before anything is written.
+  if ((size_t) buffer.len < (hex_len - src_offset + 1) / 2) return -1;
 
   // Handle leading nibble for odd-length strings
-  if (dst_offset) buffer.data[0] = hexchar_to_int(hexstring[src_offset++]);
-
-  // Validate buffer has enough space for the conversion
-  if ((hex_len - src_offset) % 2 || (buffer.len - dst_offset) < (hex_len - src_offset) / 2)
-    return -1;
+  if (dst_offset) {
+    int nibble = hexchar_to_int(hexstring[src_offset++]);
+    if (nibble == -1) return -1;
+    buffer.data[0] = (uint8_t) nibble;
+  }
 
   // Convert pairs of hex characters to bytes
   for (size_t i = src_offset; i < hex_len; i += 2) {
@@ -439,13 +479,16 @@ static inline void buffer_add_hex_chars(buffer_t* buffer, bytes_t data) {
 }
 
 bytes_t bytes_dup(bytes_t data) {
-  bytes_t result = {.data = safe_malloc(data.len), .len = data.len};
-  if (!result.data && data.len > 0) {
+  // One extra byte holds a NUL terminator, so text copies (e.g. JSON responses) can be read as
+  // C strings without reading past the end. It is not counted in `len`.
+  bytes_t result = {.data = safe_malloc((size_t) data.len + 1), .len = data.len};
+  if (!result.data) {
     // This case should not be reached since safe_malloc exits on failure,
     // but kept for completeness in case safe_malloc behavior changes.
     return NULL_BYTES; // Indicate failure if malloc fails
   }
-  memcpy(result.data, data.data, data.len);
+  if (data.len) memcpy(result.data, data.data, data.len);
+  result.data[data.len] = 0;
   return result;
 }
 
@@ -744,6 +787,16 @@ bool bytes_eq(bytes_t a, bytes_t b) {
   if (a.data == NULL && b.data == NULL && a.len == 0 && b.len == 0) return true;
   if (!a.data || !b.data) return false;
   return memcmp(a.data, b.data, a.len) == 0;
+}
+
+bool bytes_contains(bytes_t data, const char* needle) {
+  if (!data.data || !needle || data.len == 0) return false;
+  size_t n = strlen(needle);
+  if (n == 0 || n > data.len) return false;
+  for (size_t i = 0; i + n <= data.len; i++) {
+    if (memcmp(data.data + i, needle, n) == 0) return true;
+  }
+  return false;
 }
 uint64_t bytes_as_le(bytes_t data) {
   uint64_t result = 0;

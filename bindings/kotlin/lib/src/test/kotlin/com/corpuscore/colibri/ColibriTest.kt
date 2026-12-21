@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -27,8 +27,8 @@ package com.corpuscore.colibri
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.json.JSONArray
-import org.junit.Assert.*
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.api.Assumptions
@@ -225,7 +225,7 @@ class ColibriTest {
         // No mocking needed for this one
         val colibri = Colibri()
         val support = colibri.getMethodSupport("eth_getTransactionByHash")
-        assertEquals("eth_getTransactionByHash should be PROOFABLE", MethodType.PROOFABLE, support)
+        assertEquals(MethodType.PROOFABLE, support, "eth_getTransactionByHash should be PROOFABLE")
     }
 
     // --- Dynamic Tests from Test Data ---
@@ -233,8 +233,40 @@ class ColibriTest {
     @Test
     fun `run proof tests from test data`() {
         val testDirs = getTestDataDirectories()
-        assertTrue("Should find test data directories", testDirs.isNotEmpty())
+        assertTrue(testDirs.isNotEmpty(), "Should find test data directories")
         println("Found ${testDirs.size} test directories - individual results will be reported in parameterized tests")
+    }
+
+    // The "latest" freshness bound is computed from the verifier's clock, so a fixed clock
+    // decides it: long before the recorded block the proof is fresh, long after it too old.
+    @Test
+    fun `latest freshness follows the fixed time`() = runBlocking {
+        val testDir = File(testDataBaseDir, "eth_call1")
+        val testConf = JSONObject(File(testDir, "test.json").readText())
+        val method = testConf.getString("method")
+        val paramsJson = testConf.getJSONArray("params")
+        val params = Array<Any?>(paramsJson.length()) { i -> convertJsonToJava(paramsJson.get(i)) }
+
+        Colibri.resetCaches()
+        Colibri.registerStorage(InMemoryStorage(testDir))
+        val colibri = Colibri(
+            chainId = testConf.optBigInteger("chain_id", BigInteger.ONE),
+            requestHandler = createMockRequestHandler(testDir),
+            provers = emptyArray(),
+            useAccesslist = testConf.optBoolean("use_accesslist", true),
+            maxLatestAgeSeconds = 60L,
+            skipForkSchedule = true
+        )
+        val proof = colibri.getProof(method, params)
+        try {
+            Colibri.setFixedTime(1_640_995_200L)
+            assertEquals(convertJsonToJava(testConf.get("expected_result")), colibri.verifyProof(proof, method, params))
+            Colibri.setFixedTime(4_000_000_000L)
+            val error = assertThrows(Exception::class.java) { runBlocking { colibri.verifyProof(proof, method, params) } }
+            assertTrue(error.message?.contains("too old") == true, "unexpected error: ${error.message}")
+        } finally {
+            Colibri.setFixedTime(0L)
+        }
     }
 
     @ParameterizedTest(name = "proof test: {0}")
@@ -293,7 +325,11 @@ class ColibriTest {
             includeCode = testConf.optBoolean("include_code", false),
             useAccesslist = testConf.optBoolean("use_accesslist", true),
             privacyMode = if (pap) PrivacyMode.BASIC else PrivacyMode.NONE,
-            maxLatestAgeSeconds = 0L
+            maxLatestAgeSeconds = 0L,
+            // Recorded fixtures do not ship a mock for the Beacon-API
+            // fork-schedule endpoint; skip the refresh so the harness only
+            // needs the request/response pairs it already stores.
+            skipForkSchedule = true
         )
 
         if (trusted_blockhash != null) {
@@ -305,57 +341,20 @@ class ColibriTest {
             result = colibri.rpc(method, params)
         } else {
             val proof = colibri.getProof(method, params)
-            assertTrue("Proof should not be empty for ${testDir.name}", proof.isNotEmpty())
+            assertTrue(proof.isNotEmpty(), "Proof should not be empty for ${testDir.name}")
             result = colibri.verifyProof(proof, method, params)
         }
 //        println("Verification result: $result")
 
         // Compare result with expected_result (needs careful comparison of Any? and org.json)
         // Convert expected result from org.json to Kotlin types for comparison
-        var expectedResult: Any? = convertJsonToJava(expectedResultJson) // Make it var
+        val expectedResult: Any? = convertJsonToJava(expectedResultJson)
 //        println("Original Expected result: $expectedResult")
-
-        // --- Adjustment for eth_getBlockByNumber(true) ---
-        // If the method is eth_getBlockByNumber and the second param is true,
-        // the current core implementation seems to return only tx hashes.
-        // Adjust the expected result to match this behavior for the test to pass.
-        if (method == "eth_getBlockByNumber" && params.size > 1 && params.getOrNull(1) == true) {
-             if (expectedResult is MutableMap<*, *> && expectedResult.containsKey("transactions")) {
-//                 println("Adjusting expected result for eth_getBlockByNumber(true) to compare only tx hashes.")
-                 val expectedTxs = expectedResult["transactions"] as? List<*>
-                 if (expectedTxs != null && expectedTxs.all { it is Map<*, *> }) {
-                     @Suppress("UNCHECKED_CAST")
-                     val expectedTxObjects = expectedTxs as List<Map<String, Any?>>
-                     val expectedTxHashes = expectedTxObjects.mapNotNull { it["hash"] as? String }
-
-                     // Ensure expectedResult is mutable map of String keys
-                     if (expectedResult is MutableMap<*, *>) {
-                        @Suppress("UNCHECKED_CAST")
-                        val mutableExpectedResult = expectedResult as MutableMap<String, Any?>
-                        mutableExpectedResult["transactions"] = expectedTxHashes
-//                        println("Adjusted Expected result: $expectedResult")
-                     } else {
-//                         println("Warning: Could not mutate expectedResult directly.")
-                         // Attempt to create a mutable copy if possible
-                         try {
-                              @Suppress("UNCHECKED_CAST")
-                              val mutableCopy = (expectedResult as Map<String, Any?>).toMutableMap()
-                              mutableCopy["transactions"] = expectedTxHashes
-                              expectedResult = mutableCopy // Reassign to the modified copy
-//                              println("Adjusted Expected result (from copy): $expectedResult")
-                         } catch (e: Exception) {
-                              println("Error creating mutable copy for adjustment: ${e.message}")
-                         }
-                     }
-                 }
-             }
-        }
-        // --- End Adjustment ---
 
          // Use proper deep comparison for maps/lists if necessary
          // Basic assertEquals might work for simple types
          // Consider a dedicated deep comparison library if results are complex
-        assertEquals("Result mismatch for ${testDir.name}", expectedResult, result)
+        assertEquals(expectedResult, result, "Result mismatch for ${testDir.name}")
         println("--- Test Passed: ${testDir.name} ---")
     }
 

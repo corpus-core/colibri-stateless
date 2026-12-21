@@ -12,7 +12,7 @@ This directory contains the core C implementation of Colibri Stateless. All modu
 | OP-Stack | `chains/op/` | OP-Stack chain module (preconfs, ZSTD). See [chains/op/AGENTS.md](chains/op/AGENTS.md) |
 | Utilities | `util/` | SSZ, bytes, state machine, crypto, JSON, logging. See [util/AGENTS.md](util/AGENTS.md) |
 | Server | `server/` | HTTP prover server (libuv/llhttp). See [server/AGENTS.md](server/AGENTS.md) |
-| CLI | `cli/` | Command-line tools (prover, verifier, ssz) |
+| CLI | `cli/` | Command-line tools (prover, verifier, ssz). See [cli/AGENTS.md](cli/AGENTS.md) |
 | Host API | `api/` | Public C FFI (`colibri.h`) and unified RPC context (`colibri_common.h`) |
 
 ## Dependency Graph
@@ -47,6 +47,10 @@ When changing or adding code under `src/`, follow these documentation rules:
 - **Specification-aligned comments are protected** — Many existing comments also document protocol or product specification (GitBook), including section markers `// :`, `// ::`, `// :::` and prose tied to the Colibri spec. **Do not change that wording** (rephrase, delete, or “fix” spec claims) **without explicit prior agreement** on the exact text to change. Implementation-only edits belong in separate comments or in `@param`/`@return` lines that describe code behavior, not spec policy.
 - **Comments are additive only** — You may extend missing or thin documentation. **Never remove factual information** from existing comments (no shortening, “cleanup”, or replacing a detailed `//` / bullet list with a shorter summary unless **every** former fact is preserved verbatim in the same comment block). Reformatting (`//` → `///<`, adding `@param`) is allowed only when the new text is a **superset** of the old.
 
+## Untrusted input
+
+Data from the host, a remote prover, RPC / Beacon API nodes and storage is untrusted. Validate it with `ssz_is_valid()` or `json_validate()` / `CHECK_JSON()` before the first read, keep `req->validated` consistent with the response buffer, and keep every buffer that may be parsed as JSON NUL-terminated. [input_validation.md](input_validation.md) documents the rules and lists every place where input is validated; update it when you add a request, a storage key or an API entry point.
+
 For project-wide comment style and doc generation, see the **Comments** and **Documentation Generation** sections in the root [AGENTS.md](../AGENTS.md).
 
 ## Chain Module Registration
@@ -71,24 +75,26 @@ The generated headers collect all registered modules and create dispatcher funct
 
 ## CLI Tools
 
+Full agent docs: [cli/AGENTS.md](cli/AGENTS.md).
+
 | Tool | Source | Purpose |
 |------|--------|---------|
 | `colibri-prover` | `cli/prover.c` | Generate proofs: `colibri-prover -o proof.ssz eth_getBlockByNumber latest false` |
-| `colibri-verifier` | `cli/verifier.c` | Verify proofs: `colibri-verifier -s sync.ssz proof.ssz` |
-| `colibri-ssz` | `cli/ssz.c` | Convert SSZ to JSON: `colibri-ssz -t signedblock proof.ssz` |
+| `colibri-verifier` | `cli/verifier.c` | Verify proofs (file or remote/local/hybrid): `colibri-verifier -i proof.ssz eth_getBlockByNumber latest false` |
+| `colibri-ssz` | `cli/ssz.c` | Convert SSZ to JSON: `colibri-ssz -o out.json proof.ssz` |
 
-All tools read `c4_config.json` (or `C4_CONFIG` env var) for RPC/Beacon API endpoint configuration. Support `-c <chain_id>` for chain selection.
+All tools read `c4_config.json` (or `C4_CONFIG` env var) for RPC/Beacon API endpoint configuration, then fall back to generated chain defaults. Support `-c` for chain selection.
 
 <!-- AUTO:SRC_MODULE_INDEX:START -->
 
 ### Source Modules (auto-generated)
 
 - `api/` -- 2 .c, 2 .h files
-- `chains/` -- 102 .c, 50 .h files
+- `chains/` -- 123 .c, 65 .h files
 - `cli/` -- 3 .c, 2 .h files
 - `prover/` -- 1 .c, 1 .h files
 - `server/` -- 21 .c, 5 .h files
-- `util/` -- 13 .c, 14 .h files
+- `util/` -- 14 .c, 14 .h files
 - `verifier/` -- 1 .c, 1 .h files
 
 <!-- AUTO:SRC_MODULE_INDEX:END -->

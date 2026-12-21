@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -37,7 +37,6 @@
 #include "sync_committee.h"
 #include "verify.h"
 #include <string.h>
-#include <time.h>
 
 #define PAP_TX_CACHE_STALE_THRESHOLD_S 12
 
@@ -84,9 +83,9 @@ static c4_status_t fetch_tx_cache_from_server(verify_ctx_t* ctx) {
   }
 
   if (incremental)
-    pap_tx_cache_merge_from_ssz(ctx->chain_id, response);
+    pap_tx_cache_merge_from_ssz(ctx->chain_id, response, c4_verify_now_ms(ctx) / 1000);
   else
-    pap_tx_cache_populate_from_ssz(ctx->chain_id, response);
+    pap_tx_cache_populate_from_ssz(ctx->chain_id, response, c4_verify_now_ms(ctx) / 1000);
 
   if (!pap_tx_cache_is_loaded(ctx->chain_id) && response.len > 0)
     THROW_ERROR("PAP: failed to populate tx cache from server data");
@@ -173,7 +172,7 @@ static bool get_tx_index_and_block(verify_ctx_t* ctx, bytes32_t requested_hash, 
   if (ensure_tx_cache(ctx) != C4_SUCCESS) return false;
 
   if (!pap_tx_cache_get(ctx->chain_id, requested_hash, block_number, tx_index)) {
-    if (pap_tx_cache_is_pending(ctx->chain_id, requested_hash)) {
+    if (pap_tx_cache_is_pending(ctx->chain_id, requested_hash, c4_verify_now_ms(ctx) / 1000)) {
 
       // if it is a pending tx and we can't fetch updates from the prover -> return null
       if (!(ctx->flags & VERIFY_FLAG_REMOTE_PROVER)) {
@@ -191,14 +190,16 @@ static bool get_tx_index_and_block(verify_ctx_t* ctx, bytes32_t requested_hash, 
       }
 
       // we found it, so it is no longer pending
-      pap_tx_cache_remove_pending(ctx->chain_id, requested_hash);
+      pap_tx_cache_remove_pending(ctx->chain_id, requested_hash, c4_verify_now_ms(ctx) / 1000);
     }
     else {
-      uint64_t now  = (uint64_t) time(NULL);
+      uint64_t now  = c4_verify_now_ms(ctx) / 1000;
       uint64_t last = pap_tx_cache_last_updated(ctx->chain_id);
+      // last == 0 means the in-memory snapshot was restored from storage and
+      // has not been fetched from the prover in this session.
       if ((ctx->flags & VERIFY_FLAG_REMOTE_PROVER) &&
-          last > 0 && now >= last &&
-          now - last >= PAP_TX_CACHE_STALE_THRESHOLD_S) {
+          now >= last &&
+          (last == 0 || now - last >= PAP_TX_CACHE_STALE_THRESHOLD_S)) {
         if (fetch_tx_cache_from_server(ctx) != C4_SUCCESS) return false;
         if (pap_tx_cache_get(ctx->chain_id, requested_hash, block_number, tx_index))
           return true;
@@ -216,7 +217,7 @@ static bool get_tx_index_and_block(verify_ctx_t* ctx, bytes32_t requested_hash, 
     }
   }
   else
-    pap_tx_cache_remove_pending(ctx->chain_id, requested_hash);
+    pap_tx_cache_remove_pending(ctx->chain_id, requested_hash, c4_verify_now_ms(ctx) / 1000);
   return true;
 }
 
@@ -266,6 +267,11 @@ static bool pap_tx_receipt(verify_ctx_t* ctx) {
     bytes_t raw_receipt = ssz_at(receipts, i).bytes;
     if (!c4_write_receipt_data_from_raw(ctx, &builder, raw_tx, raw_receipt, el_block_hash, blk_num, i,
                                         base_fee, excess_blob_gas, block_ts,
+#ifdef CHAIN_ARB
+                                        c4_arb_header_l1_block_number(el_header),
+#else
+                                        0,
+#endif
                                         &prev_cumulative, &next_log_index))
       RETURN_VERIFY_ERROR(ctx, "invalid receipt data from RLP!");
   }
@@ -330,7 +336,7 @@ static bool pap_handle_send_tx(verify_ctx_t* ctx) {
     buffer_t  hbuf    = stack_buffer(tx_hash);
     bytes_t   h       = json_as_bytes(result, &hbuf);
     if (h.len == 32)
-      pap_tx_cache_add_pending(ctx->chain_id, tx_hash);
+      pap_tx_cache_add_pending(ctx->chain_id, tx_hash, c4_verify_now_ms(ctx) / 1000);
   }
 
   ctx->data    = (ssz_ob_t) {.def = &ssz_json_def, .bytes = bytes((uint8_t*) result.start, result.len)};

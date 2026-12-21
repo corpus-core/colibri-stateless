@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -50,6 +50,9 @@ extern "C" {
 #define SSZ_BITS_PER_CHUNK  256                  /**< Bits per Merkle chunk (32 * 8) */
 #define SSZ_MAX_UINT_SIZE   32                   /**< Maximum size for uint types in bytes */
 #define SSZ_MAX_BYTES       (1024 * 1024 * 1024) /**< Maximum SSZ object size (1GB) to prevent integer overflows */
+#ifndef SSZ_MAX_NESTING
+#define SSZ_MAX_NESTING 32 /**< Maximum nesting of objects `ssz_is_valid` follows; the deepest object of the test suite has 10 levels */
+#endif
 
 /** Maximum serialized size for progressive bit lists (EIP-7916 defines no capacity),
  * chosen so the bit length always fits into 32 bits without wrapping. */
@@ -543,6 +546,15 @@ bool ssz_is_dynamic(const ssz_def_t* def);
 bool ssz_is_type(ssz_ob_t* ob, const ssz_def_t* def);
 
 /**
+ * Checks if an SSZ object matches a given type definition by name.
+ *
+ * @param ob the SSZ object to check
+ * @param name the name of the type
+ * @return true if the object matches the type, false otherwise
+ */
+bool ssz_is(ssz_ob_t ob, const char* name);
+
+/**
  * Validates an SSZ object according to SSZ specification rules.
  *
  * This is the first line of defense for untrusted data. It checks:
@@ -556,6 +568,8 @@ bool ssz_is_type(ssz_ob_t* ob, const ssz_def_t* def);
  * - For bit lists/vectors: length is correct
  *
  * If recursive=true, recursively validates all nested objects.
+ * Type definitions may refer to themselves, so the nesting of an object is not bounded by
+ * its type. Objects nested deeper than `SSZ_MAX_NESTING` levels are invalid.
  *
  * IMPORTANT: All user/network data MUST be validated with this function before use.
  * After validation, no further safety checks are performed.
@@ -588,7 +602,7 @@ extern const ssz_def_t ssz_uint256_def;         // Uint<256> of length 32
 extern const ssz_def_t ssz_bytes32;             // Vector<uint8> of length 32
 extern const ssz_def_t ssz_secp256k1_signature; // Vector<uint8> of length 65
 extern const ssz_def_t ssz_bls_pubky;           // Vector<uint8> of length 48
-extern const ssz_def_t ssz_bytes_list;          // List<uint8> displayed as hex in JSON
+extern const ssz_def_t ssz_bytes_list;          // ByteList[262144], displayed as hex in JSON
 extern const ssz_def_t ssz_string_def;          // List<uint8> displayed as string in JSON
 extern const ssz_def_t ssz_json_def;            // List<uint8> displayed as raw json
 extern const ssz_def_t ssz_none;                // special value for none in uions.

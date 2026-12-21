@@ -5,14 +5,15 @@
 //! bytes each). All bindings implement the same three-callback interface
 //! (`get` / `set` / `del`); in Rust this maps to the [`Storage`] trait
 //! plus a static bridge that hands the callbacks over to the C core via
-//! [`c4_set_storage_config`](crate::ffi::c4_set_storage_config).
+//! `c4_set_storage_config`.
 //!
 //! # Example: in-memory storage
 //!
 //! ```no_run
+//! # #[cfg(feature = "http")]
+//! # async fn run() -> Result<(), colibri_stateless::ColibriError> {
 //! use colibri_stateless::{Colibri, ColibriConfig, MemoryStorage, MAINNET};
 //!
-//! # async fn run() -> Result<(), colibri_stateless::ColibriError> {
 //! let client = Colibri::builder(MAINNET)
 //!     .storage(MemoryStorage::default())
 //!     .build();

@@ -180,7 +180,9 @@ static void read_on_fstat(uv_fs_t* req) {
   ctx->to_read     = (ctx->f->limit == 0 || ctx->f->limit > avail) ? avail : ctx->f->limit;
   // allocate buffer
   if (ctx->to_read > 0) {
-    ctx->f->data = bytes((uint8_t*) safe_calloc(1, ctx->to_read), (uint32_t) ctx->to_read);
+    // One extra zeroed byte keeps the content NUL-terminated (not counted in `len`), since file
+    // contents may be used as request responses and parsed as JSON.
+    ctx->f->data = bytes((uint8_t*) safe_calloc(1, ctx->to_read + 1), (uint32_t) ctx->to_read);
     // start first read
     uv_buf_t buf       = uv_buf_init((char*) ctx->f->data.data, (unsigned int) ctx->to_read);
     ctx->read_req.data = ctx;

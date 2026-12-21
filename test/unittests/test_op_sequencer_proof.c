@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  * SPDX-License-Identifier: MIT
  *
  * Tests for ETH_EL_PROOF_UNION index 2 (sequencerProof) and the OP verify hook.
@@ -335,11 +335,15 @@ void test_block_proof_union_index_2_is_sequencer(void) {
   const ssz_def_t* block = ssz_get_def(proof, "elProof");
   TEST_ASSERT_NOT_NULL(block);
   TEST_ASSERT_EQUAL_INT(SSZ_TYPE_UNION, block->type);
-  TEST_ASSERT_EQUAL_INT(4, block->def.container.len);
+  // The selectors are part of the wire format: new variants are appended, never inserted.
+  TEST_ASSERT_EQUAL_INT(7, block->def.container.len);
   TEST_ASSERT_EQUAL_STRING("blockHash", block->def.container.elements[0].name);
   TEST_ASSERT_EQUAL_STRING("clProof", block->def.container.elements[1].name);
   TEST_ASSERT_EQUAL_STRING("sequencerProof", block->def.container.elements[2].name);
   TEST_ASSERT_EQUAL_STRING("witnessProof", block->def.container.elements[3].name);
+  TEST_ASSERT_EQUAL_STRING("eezL1Proof", block->def.container.elements[4].name);
+  TEST_ASSERT_EQUAL_STRING("eip2935", block->def.container.elements[5].name);
+  TEST_ASSERT_EQUAL_STRING("arbFeedProof", block->def.container.elements[6].name);
 }
 
 void test_verify_block_without_hook_rejects_unknown_variant(void) {
@@ -777,8 +781,8 @@ void test_verify_block_proof_op_rejects_nonempty_withdrawals(void) {
   ssz_builder_t body_b = ssz_builder_for_type(ETH_SSZ_EL_BLOCK_CONTENT);
   ssz_add_bytes(&body_b, "transactions", ssz_get(&el.body, "transactions").bytes);
 
-  ssz_builder_t wds = ssz_builder_for_def(ssz_get_def(body_b.def, "withdrawals"));
-  ssz_builder_t w   = ssz_builder_for_def(&DENEP_WITHDRAWAL_CONTAINER);
+  ssz_builder_t wds      = ssz_builder_for_def(ssz_get_def(body_b.def, "withdrawals"));
+  ssz_builder_t w        = ssz_builder_for_def(&DENEP_WITHDRAWAL_CONTAINER);
   uint8_t       addr[20] = {0};
   ssz_add_uint64(&w, 0);
   ssz_add_uint64(&w, 0);
@@ -924,6 +928,40 @@ void test_op_method_type_pending_unproofable(void) {
                         c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_getBlockByNumber", json_parse("[\"0x2a\",false]"), 0));
   TEST_ASSERT_EQUAL_INT(METHOD_LOCAL,
                         c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_chainId", json_parse("[]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_UNPROOFABLE,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_getLogs", json_parse("[{\"fromBlock\":\"latest\",\"toBlock\":\"pending\"}]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_UNPROOFABLE,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_estimateGas", json_parse("[{},\"latest\"]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_PROOFABLE,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_getBlockReceipts", json_parse("[\"latest\"]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_PROOFABLE,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_blobBaseFee", json_parse("[]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_PROOFABLE,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_maxPriorityFeePerGas", json_parse("[]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_LOCAL,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "net_version", json_parse("[]"), 0));
+  TEST_ASSERT_EQUAL_INT(METHOD_LOCAL,
+                        c4_get_method_type(C4_CHAIN_OP_MAINNET, "eth_estimateGas", json_parse("[{},\"latest\"]"), VERIFY_FLAG_PAP));
+  TEST_ASSERT_EQUAL_INT(METHOD_UNDEFINED,
+                        c4_op_get_method_type(C4_CHAIN_MAINNET, "eth_chainId", json_parse("[]"), 0));
+}
+
+void test_op_verify_rejects_other_chains_and_applies_sync_first(void) {
+  verify_ctx_t ctx = {.chain_id = C4_CHAIN_MAINNET, .method = "eth_chainId"};
+  TEST_ASSERT_FALSE(c4_op_verify(&ctx));
+
+  static const ssz_def_t zk_sync = {.name = "ZKSyncData", .type = SSZ_TYPE_CONTAINER};
+  uint8_t                byte    = 0;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.chain_id        = C4_CHAIN_OP_MAINNET;
+  ctx.method          = "eth_chainId";
+  ctx.sync_data.def   = &zk_sync;
+  ctx.sync_data.bytes = bytes(&byte, 1);
+  TEST_ASSERT_TRUE(c4_op_verify(&ctx));
+  TEST_ASSERT_FALSE(ctx.success);
+  TEST_ASSERT_NOT_NULL(ctx.state.error);
+  TEST_ASSERT_EQUAL_STRING("sync data requires a chain spec", ctx.state.error);
+  c4_state_free(&ctx.state);
 }
 
 int main(void) {
@@ -962,6 +1000,7 @@ int main(void) {
   RUN_TEST(test_op_add_sequencer_proof_requires_payload);
   RUN_TEST(test_op_add_sequencer_proof_writes_union_index_2);
   RUN_TEST(test_op_method_type_pending_unproofable);
+  RUN_TEST(test_op_verify_rejects_other_chains_and_applies_sync_first);
   return UNITY_END();
 }
 

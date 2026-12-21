@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -27,6 +27,10 @@
 #include "eth_account.h"
 #include "eth_verify.h"
 #include "logger.h"
+#ifdef PAP
+#include "pap_req.h"
+#include "sync_committee.h"
+#endif
 #include "plugin.h"
 #include "state.h"
 #include "state_overrides.h"
@@ -47,9 +51,11 @@ static bool eth_get_call_block_context_from_header_data(bytes_t el_header, eth_c
 
   bytes_t coinbase = eth_el_header_get(el_header, EL_FEE_RECIPIENT);
   if (coinbase.data && coinbase.len >= 20) memcpy(out->coinbase, coinbase.data, 20);
-  memcpy(out->prev_randao, eth_el_header_get(el_header, EL_PREV_RANDAO).data, 32); // not available in ETH_BLOCK_HEADER_DATA
+  bytes_t prev_randao = eth_el_header_get(el_header, EL_PREV_RANDAO); // not available in ETH_BLOCK_HEADER_DATA
+  if (prev_randao.data && prev_randao.len == 32) memcpy(out->prev_randao, prev_randao.data, 32);
+  // baseFeePerGas is a minimal big-endian RLP integer, right-align it in the uint256
   bytes_t base_fee = eth_el_header_get(el_header, EL_BASE_FEE_PER_GAS);
-  if (base_fee.data && base_fee.len >= 32) memcpy(out->base_fee_per_gas, base_fee.data, 32);
+  if (base_fee.data && base_fee.len <= 32) memcpy(out->base_fee_per_gas + 32 - base_fee.len, base_fee.data, base_fee.len);
   keccak(el_header, out->block_hash);
 
   return true;
@@ -60,12 +66,16 @@ bool eth_get_call_block_context_from_proof(verify_ctx_t* ctx, eth_call_block_con
   if (!call_ctx) return false;
   if (!call_ctx->el_header.data) {
     if (ctx->proof.def && ctx->proof.def->type != SSZ_TYPE_NONE) {
-      if (c4_verify_block(ctx, ssz_get(&ctx->proof, "elProof"), &call_ctx->el_header, &call_ctx->el_block_hash) != C4_SUCCESS) return false;
+      if (c4_verify_block(ctx, ssz_get(&ctx->proof, "elProof"), &call_ctx->el_header, call_ctx->el_block_hash) != C4_SUCCESS) return false;
     }
     else
       return false;
   }
   return eth_get_call_block_context_from_header_data(call_ctx->el_header, out);
+}
+
+void call_mark_storage_miss(evmone_context_t* ctx) {
+  for (evmone_context_t* frame = ctx; frame; frame = frame->parent) frame->storage_miss = true;
 }
 
 call_account_t* call_account_find(evmone_context_t* ctx, const address_t address) {
@@ -132,7 +142,7 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
     bprintf(&buf, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getProof\",\"params\":[\"0x%x\",[\"0x%x\"],\"latest\"]}", bytes((uint8_t*) address, 20), bytes((uint8_t*) key, 32));
   else
     bprintf(&buf, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getStorageAt\",\"params\":[\"0x%x\",\"0x%x\",\"latest\"]}", bytes((uint8_t*) address, 20), bytes((uint8_t*) key, 32));
-  keccak(buf.data, req_id);
+  c4_chain_request_id(req_id, ctx->ctx->chain_id, buf.data);
 
   data_request_t* req = c4_state_get_data_request_by_id(&ctx->ctx->state, req_id);
   if (req && req->response.data) {
@@ -145,7 +155,7 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
       // the retry budget, instead of treating the missing `result` as zero.
       if (eth_is_oblivious_unavailable(response)) {
         if (c4_state_retry_after(req, eth_oblivious_retry_delay(req->chain_id, req->retry_count), ETH_OBLIVIOUS_MAX_RETRIES))
-          ctx->storage_miss = true;
+          call_mark_storage_miss(ctx);
         else
           c4_state_add_error(&ctx->ctx->state, "oblivious node did not provide the proof within the retry budget");
         return;
@@ -165,8 +175,10 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
       }
       json_t proof_item = json_get(json_at(json_get(proof_result, "storageProof"), 0), "value");
       if (proof_item.type == JSON_TYPE_STRING) {
-        buffer_t val_buf = stack_buffer(val);
-        bytes_t  b       = json_as_bytes(proof_item, &val_buf);
+        // decode into a separate buffer: short quantities must be right-aligned into a zeroed `val`
+        bytes32_t raw     = {0};
+        buffer_t  val_buf = stack_buffer(raw);
+        bytes_t   b       = json_as_bytes(proof_item, &val_buf);
         if (b.len <= 32) memcpy(val + (32 - b.len), b.data, b.len);
       }
       // Feed the adaptive learner. The oblivious flag confirms the request
@@ -183,8 +195,10 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
         req->validated = true;
       }
       if (val_json.type == JSON_TYPE_STRING) {
-        buffer_t val_buf = stack_buffer(val);
-        bytes_t  b       = json_as_bytes(val_json, &val_buf);
+        // decode into a separate buffer: short values must be right-aligned into a zeroed `val`
+        bytes32_t raw     = {0};
+        buffer_t  val_buf = stack_buffer(raw);
+        bytes_t   b       = json_as_bytes(val_json, &val_buf);
         if (b.len <= 32) memcpy(val + (32 - b.len), b.data, b.len);
       }
     }
@@ -197,6 +211,7 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
     memcpy(s->post_value, val, 32);
     s->source    = STORAGE_SRC_RPC;
     s->accessed  = true;
+    s->warm      = true;
     s->next      = acc->storage;
     acc->storage = s;
     return;
@@ -206,7 +221,7 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
     // A transport-level error against the oblivious node may also be transient
     // (node still warming up). Retry the same node with delay before failing.
     if (is_oblivious && c4_state_retry_after(req, eth_oblivious_retry_delay(req->chain_id, req->retry_count), ETH_OBLIVIOUS_MAX_RETRIES)) {
-      ctx->storage_miss = true;
+      call_mark_storage_miss(ctx);
       return;
     }
 #endif
@@ -223,7 +238,7 @@ void call_account_lazy_fetch_storage(evmone_context_t* ctx, const address_t addr
     new_req->payload        = bytes_dup(buf.data);
     memcpy(new_req->id, req_id, 32);
     c4_state_add_request(&ctx->ctx->state, new_req);
-    ctx->storage_miss = true;
+    call_mark_storage_miss(ctx);
   }
 }
 
@@ -240,8 +255,8 @@ bytes_t call_account_get_code(evmone_context_t* ctx, const address_t address) {
 
   if (!acc) {
     if (ctx->pap_mode) {
-      acc               = call_account_get_or_create(ctx, address);
-      ctx->storage_miss = true;
+      acc = call_account_get_or_create(ctx, address);
+      call_mark_storage_miss(ctx);
       return eth_fetch_account_code(ctx->ctx, acc) == C4_SUCCESS ? acc->code : NULL_BYTES;
     }
 
@@ -354,6 +369,26 @@ void free_keccak_entries(keccak_entry_t* entries) {
   }
 }
 
+void free_jumpdest_sets(jumpdest_set_t* sets) {
+  while (sets) {
+    jumpdest_set_t* next = sets->next;
+    safe_free(sets->bits);
+    safe_free(sets);
+    sets = next;
+  }
+}
+
+uint32_t c4_eth_sim_flags_from_args(json_t args) {
+  if (json_len(args) <= 3) return 0;
+  json_t cfg = json_at(args, 3);
+  if (cfg.type != JSON_TYPE_OBJECT) return 0;
+
+  uint32_t flags = 0;
+  if (json_as_bool(json_get(cfg, "positions"))) flags |= EVM_SIM_POSITIONS;
+  if (json_as_bool(json_get(cfg, "state_values"))) flags |= EVM_SIM_STATE_VALUES;
+  return flags;
+}
+
 void free_trace_entries(trace_entry_t* entries) {
   while (entries) {
     trace_entry_t* next = entries->next;
@@ -461,6 +496,7 @@ void context_apply(evmone_context_t* ctx) {
         memcpy(ps->post_value, s->post_value, 32);
         ps->modified = memcmp(ps->src_value, ps->post_value, 32) != 0;
         ps->accessed |= s->accessed;
+        ps->warm |= s->warm;
       }
       else {
         call_storage_t* ns  = safe_calloc(1, sizeof(call_storage_t));
@@ -483,7 +519,108 @@ void context_apply(evmone_context_t* ctx) {
   }
 }
 
+void context_keep_reads(evmone_context_t* ctx) {
+  if (!ctx->parent) return;
+  evmone_context_t* root = ctx->parent;
+  while (root->parent) root = root->parent;
+
+  for (call_account_t* acc = ctx->accounts; acc; acc = acc->next) {
+    // the nearest ancestor holding the account is where later lookups will find the slot;
+    // if no ancestor knows it, keep the read on the root so it is still verified
+    call_account_t* target = NULL;
+    for (call_storage_t* s = acc->storage; s; s = s->next) {
+      if (!s->accessed) continue;
+      if (!target) target = call_account_find(ctx->parent, acc->address);
+      if (!target) target = call_account_list_get_or_create(&root->accounts, acc->address);
+      call_storage_t* ts = call_storage_find(target, s->key);
+      if (ts) {
+        ts->accessed = true;
+        continue;
+      }
+      ts = safe_calloc(1, sizeof(call_storage_t));
+      memcpy(ts->key, s->key, 32);
+      memcpy(ts->src_value, s->src_value, 32);
+      memcpy(ts->post_value, s->src_value, 32);
+      ts->source      = s->source;
+      ts->verified_at = s->verified_at;
+      ts->accessed    = true;
+      ts->next        = target->storage;
+      target->storage = ts;
+    }
+  }
+}
+
 // :: Context initialization
+
+/**
+ * Populates the block fields of an EVM context from an RLP execution header.
+ *
+ * @param out EVM context to populate; `has_block_context` is set on success
+ * @param header RLP-encoded execution header, or empty to leave the defaults
+ */
+static void apply_block_header(evmone_context_t* out, bytes_t header) {
+  eth_call_block_context_t bctx = {0};
+  if (!eth_get_call_block_context_from_header_data(header, &bctx)) return;
+  out->block_number    = bctx.block_number;
+  out->timestamp       = bctx.timestamp;
+  out->block_gas_limit = bctx.gas_limit;
+  memcpy(out->block_coinbase, bctx.coinbase, 20);
+  memcpy(out->block_prev_randao, bctx.prev_randao, 32);
+  memcpy(out->block_base_fee, bctx.base_fee_per_gas, 32);
+  memcpy(out->block_hash, bctx.block_hash, 32);
+  // blob_base_fee can be derived from excess_blob_gas (EIP-4844); for now leave zero
+  (void) bctx.excess_blob_gas;
+  out->has_block_context = true;
+}
+
+void call_lazy_fetch_block_header(evmone_context_t* root) {
+  if (root->block_header_requested || !root->evm) return;
+#ifdef PAP
+  verify_ctx_t* ctx      = root->ctx;
+  json_t        block_id = json_at(ctx->args, 1);
+  char          tmp[120];
+  buffer_t      params = stack_buffer(tmp);
+  if (block_id.type != JSON_TYPE_STRING) block_id = json_parse("\"latest\"");
+  bprintf(&params, "[%J]", block_id);
+
+  // the block tag was validated as `block` by the caller, so it fits into `tmp`
+  root->block_header_requested = true; // evaluate the response only once per run
+  ssz_ob_t    response         = {0};
+  c4_status_t status           = pap_request_proof(ctx, "eth_getBlockHeader", (const char*) params.data.data, &response);
+  if (status == C4_PENDING) root->storage_miss = true;
+  if (status == C4_ERROR && !ctx->state.error) c4_state_add_error(&ctx->state, "eth_getBlockHeader request has no response");
+  if (status != C4_SUCCESS) return;
+
+  ssz_ob_t block_proof = ssz_get(&response, "proof");
+  if (!ssz_is_type(&block_proof, eth_ssz_verification_type(ETH_SSZ_VERIFY_BLOCK_PROOF))) {
+    c4_state_add_error(&ctx->state, "eth_getBlockHeader response has unexpected proof type");
+    return;
+  }
+
+  // sync data and block verification may need further requests (e.g. validators)
+  bytes_t   header     = {0};
+  bytes32_t block_hash = {0};
+  ctx->sync_data       = ssz_get(&response, "sync_data");
+  status               = c4_update_from_sync_data(ctx);
+  if (status == C4_SUCCESS) status = c4_verify_block(ctx, ssz_get(&block_proof, "elProof"), &header, block_hash);
+  if (status == C4_PENDING) root->storage_miss = true;
+  if (status != C4_SUCCESS) return;
+
+  // a concrete block number (quoted "0x" + up to 16 nibbles) must match the verified header
+  uint64_t number       = eth_el_header_get_uint64(header, EL_BLOCK_NUMBER);
+  bool     is_block_num = block_id.len > 3 && block_id.len <= 20 && block_id.start[1] == '0' && block_id.start[2] == 'x';
+  if (is_block_num && number != json_as_uint64(block_id)) {
+    c4_state_add_error(&ctx->state, "eth_getBlockHeader returned a different block than requested");
+    return;
+  }
+  if (!eth_check_latest_freshness(ctx, eth_json_is_latest(block_id), true, eth_el_header_get_uint64(header, EL_TIMESTAMP))) return;
+
+  root->evm->block_header = header;
+  apply_block_header(root, header);
+#else
+  c4_state_add_error(&root->ctx->state, "missing block header for the call block context");
+#endif
+}
 
 void init_evmone_context(evmone_context_t* out, verify_ctx_t* ctx, evm_call_ctx_t* evm, void* executor, bool capture_events) {
   memset(out, 0, sizeof(*out));
@@ -494,20 +631,17 @@ void init_evmone_context(evmone_context_t* out, verify_ctx_t* ctx, evm_call_ctx_
   out->block_gas_limit = 300000000; // max limit
   out->capture_events  = capture_events;
   out->pap_mode        = evm->pap_mode;
+  out->evm             = evm;
+  evm->block_ctx_used  = false;
 
-  // extract EVM block context from the verified RLP EL header (via ETH_EL_PROOF_UNION)
-  eth_call_block_context_t bctx = {0};
-  if (eth_get_call_block_context_from_proof(ctx, &bctx)) {
-    out->block_number    = bctx.block_number;
-    out->timestamp       = bctx.timestamp;
-    out->block_gas_limit = bctx.gas_limit;
-    memcpy(out->block_coinbase, bctx.coinbase, 20);
-    memcpy(out->block_prev_randao, bctx.prev_randao, 32);
-    memcpy(out->block_base_fee, bctx.base_fee_per_gas, 32);
-    memcpy(out->block_hash, bctx.block_hash, 32);
-    // blob_base_fee can be derived from excess_blob_gas (EIP-4844); for now leave zero
-    (void) bctx.excess_blob_gas;
+  // use the verified RLP EL header (via ETH_EL_PROOF_UNION) if none is known yet
+  if (!evm->block_header.data) {
+    eth_call_block_context_t bctx     = {0};
+    evm_call_ctx_t*          call_ctx = (evm_call_ctx_t*) ctx->user_data;
+    if (eth_get_call_block_context_from_proof(ctx, &bctx) && call_ctx && call_ctx->el_header.data)
+      evm->block_header = call_ctx->el_header;
   }
+  apply_block_header(out, evm->block_header);
 }
 
 // :: EVM call context lifecycle
@@ -519,6 +653,8 @@ void evm_call_ctx_free(evm_call_ctx_t* evm) {
   evm->logs = NULL;
   free_keccak_entries(evm->keccak_entries);
   evm->keccak_entries = NULL;
+  free_jumpdest_sets(evm->positions);
+  evm->positions = NULL;
   free_trace_entries(evm->traces);
   evm->traces = NULL;
   call_account_free_list(evm->accounts);

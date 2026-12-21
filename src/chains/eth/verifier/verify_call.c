@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -86,6 +86,14 @@ static call_account_t* call_accounts_from_ssz(ssz_ob_t ssz_accounts) {
       memcpy(ca->code_hash, EMPTY_HASH, 32);
       memcpy(ca->storage_root, EMPTY_ROOT_HASH, 32);
     }
+
+    // Pre-simulation snapshot: `src_balance` / `src_nonce` back the
+    // `previousValue` fields in the SSZ `stateChanges` output. Initialising
+    // them here (rather than relying on `call_account_reset_accessed`) keeps
+    // the invariant even for accounts that are materialised without going
+    // through the reset path.
+    memcpy(ca->src_balance, ca->balance, 32);
+    ca->src_nonce = ca->nonce;
 
     // The SSZ "code" field is a union: either a byte list (full contract
     // code) or a boolean "code_used" flag (false = no code, true = code
@@ -216,7 +224,7 @@ static bool match_simulate_result(verify_ctx_t* ctx, evm_call_ctx_t* evm) {
   // The revert bytes are already in `evm->call_result` and are carried as
   // the call output for callers that want to decode them.
   bool     evm_success       = ctx->state.error == NULL && !evm->reverted;
-  ssz_ob_t simulation_result = eth_build_simulation_result_ssz(evm->call_result, evm->logs, evm_success, evm->gas_used, NULL, evm->accounts, evm->keccak_entries, evm->traces);
+  ssz_ob_t simulation_result = eth_build_simulation_result_ssz(evm->call_result, evm->logs, evm_success, evm->gas_used, NULL, evm->accounts, evm->keccak_entries, evm->traces, evm->sim_flags, evm->positions);
 
   if (ctx->data.def == NULL || ctx->data.def->type == SSZ_TYPE_NONE) {
     ctx->data = simulation_result;
@@ -431,10 +439,27 @@ static c4_status_t call_apply_authorization_list(verify_ctx_t* ctx, call_account
 // would find no block context. The actual freshness logic lives in
 // `eth_check_latest_freshness` so all block-tag methods share one error path.
 static bool verify_call_freshness(verify_ctx_t* ctx, verify_ctx_t* proof_ctx) {
-  bool                     is_latest = eth_json_is_latest(json_at(ctx->args, 1));
+  json_t                   block_id  = json_at(ctx->args, 1);
+  bool                     is_latest = block_id.type == JSON_TYPE_NOT_FOUND || eth_json_is_latest(block_id); // the block defaults to latest
   eth_call_block_context_t bctx      = {0};
   bool                     has_ts    = eth_get_call_block_context_from_proof(proof_ctx, &bctx);
   return eth_check_latest_freshness(ctx, is_latest, has_ts, bctx.timestamp);
+}
+
+/**
+ * Checks that the verified block of a call proof is the block of the request.
+ *
+ * The block identifier of a call is optional and defaults to `latest`, which matches
+ * every verified block (its age is checked by `verify_call_freshness`).
+ *
+ * @param ctx verification context holding the arguments (error sink)
+ * @param evm call context holding the verified header and its hash
+ * @return `true` if the call ran on the requested block
+ */
+static bool verify_call_block(verify_ctx_t* ctx, evm_call_ctx_t* evm) {
+  json_t block_id = json_at(ctx->args, 1);
+  if (block_id.type == JSON_TYPE_NOT_FOUND) return true;
+  return eth_check_requested_block(ctx, block_id, evm->el_header, evm->el_block_hash);
 }
 
 // shared helper: resolve codes, apply state overrides and EIP-7702 authorization list
@@ -456,34 +481,20 @@ static c4_status_t run_evm_call(verify_ctx_t* ctx, evm_call_ctx_t* evm, bool cap
   return status;
 }
 
-// shared helper: match the EVM result against the expected value
-static bool match_evm_result(verify_ctx_t* ctx, evm_call_ctx_t* evm, bool is_simulate, bool is_estimate) {
-  bool match = is_simulate   ? match_simulate_result(ctx, evm)
-               : is_estimate ? match_estimate_result(ctx, evm)
-                             : match_call_result(ctx, evm);
-  if (!match) RETURN_VERIFY_ERROR(ctx, is_simulate ? "Simulation result mismatch" : "Call result mismatch");
-  return true;
-}
-
-bool verify_evm_call(verify_ctx_t* ctx, evm_call_ctx_t* evm) {
-  bool is_simulate = ctx->method && strcmp(ctx->method, "colibri_simulateTransaction") == 0;
-  bool is_estimate = ctx->method && strcmp(ctx->method, "eth_estimateGas") == 0;
-
-  CHECK_JSON_VERIFY(ctx->args, "[{to:address,data:bytes,gas?:hexuint,value?:hexuint,gasPrice?:hexuint,from?:address},block?,{*:{balance?:hexuint,code?:bytes,state?:{*:bytes32},stateDiff?:{*:bytes32}}}?]", "Invalid transaction");
-
-  ssz_ob_t ssz_accounts = (ctx->proof.def && ctx->proof.def->type != SSZ_TYPE_NONE) ? ssz_get(&ctx->proof, "accounts") : (ssz_ob_t) {0};
-
-  if (!evm->accounts && ssz_accounts.def)
-    evm->accounts = call_accounts_from_ssz(ssz_accounts);
-
-  if (!prepare_evm_call(ctx, evm, true)) return false;
-  if (run_evm_call(ctx, evm, is_simulate) != C4_SUCCESS) return false;
-  if (!match_evm_result(ctx, evm, is_simulate, is_estimate)) return false;
-  if (!c4_eth_verify_accounts(ctx, ssz_accounts, evm->state_root)) RETURN_VERIFY_ERROR(ctx, "Failed to verify accounts");
-  return true;
-}
-
 // :: PAP Phase C + D helpers
+
+/**
+ * Checks whether an account has storage slots that were read but not yet verified.
+ *
+ * @param ac the account to check
+ * @return `true` if at least one accessed slot has `verified_at == 0`
+ */
+static bool has_unverified_storage(call_account_t* ac) {
+  for (call_storage_t* s = ac->storage; s; s = s->next) {
+    if (s->accessed && s->verified_at == 0) return true;
+  }
+  return false;
+}
 
 static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_accounts, bytes_t response, bool* values_changed) {
   verify_ctx_t    proof_ctx  = {0};
@@ -495,14 +506,16 @@ static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_ac
   // policy flags (VERIFY_FLAG_SKIP_WSP_CHECK, VERIFY_FLAG_HYBRID, VERIFY_FLAG_OBLIVIOUS, …)
   // behave consistently across both contexts. VERIFY_FLAG_FREE_DATA must be masked out:
   // proof_ctx.data points into the prover response (owned by the data_request_t), so
-  // c4_verify_free_data must not free it. VERIFY_FLAG_SYNC_REINIT_TRIED is a transient
-  // internal guard scoped to a single verification context; the inner sub-proof must be
-  // allowed its own one-time sync-state recovery, so it is masked out as well.
-  verify_flags_t inner_flags = ctx->flags & ~(VERIFY_FLAG_FREE_DATA | VERIFY_FLAG_SYNC_REINIT_TRIED);
+  // c4_verify_free_data must not free it. VERIFY_FLAG_SYNC_REINIT_TRIED and
+  // VERIFY_FLAG_INNER_BLOCK are transient guards scoped to one verification; the inner
+  // sub-proof applies the finalized-tag check and its own sync-state recovery.
+  verify_flags_t inner_flags = ctx->flags & ~(VERIFY_FLAG_FREE_DATA | VERIFY_FLAG_SYNC_REINIT_TRIED | VERIFY_FLAG_INNER_BLOCK);
   if (c4_verify_init(&proof_ctx, response, "eth_call", ctx->args, ctx->chain_id, inner_flags) != C4_SUCCESS) {
     if (proof_ctx.state.error) c4_state_add_error(&ctx->state, proof_ctx.state.error);
     goto cleanup;
   }
+  // The sub-proof is part of this verification and runs at its time.
+  proof_ctx.now_ms = c4_verify_now_ms(ctx);
 
   if (!ssz_is_type(&proof_ctx.proof, eth_ssz_verification_type(ETH_SSZ_VERIFY_CALL_PROOF))) {
     c4_state_add_error(&ctx->state, "proofCall response has unexpected proof type");
@@ -521,8 +534,8 @@ static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_ac
   // light-client validators are in storage when c4_verify_header runs. Pending
   // WSP and validator requests must live on `ctx` because the host fulfils
   // against that list (same reason pap_tx applies sync_data before c4_verify_block).
-  ctx->sync_data          = proof_ctx.sync_data;
-  c4_status_t sd_status   = c4_update_from_sync_data(ctx);
+  ctx->sync_data        = proof_ctx.sync_data;
+  c4_status_t sd_status = c4_update_from_sync_data(ctx);
   if (sd_status == C4_PENDING) goto cleanup;
   if (sd_status != C4_SUCCESS) goto cleanup;
 
@@ -540,12 +553,27 @@ static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_ac
     goto cleanup;
   }
 
+  // the storage has to be proven against the block the call was requested for
+  if (!verify_call_block(ctx, evm)) goto cleanup;
+
   // Freshness gate for PAP: in PAP mode there is no usable proof when
   // verify_call_proof first runs, so the direct-path gate skips it. The call
   // proof arrives here via colibri_proofCall and has just been Merkle-verified
   // above (`evm->el_header` is populated). Timestamp is read from that header
   // via the outer ctx's user_data; args / min_ts / errors also live there.
   if (!verify_call_freshness(ctx, ctx)) goto cleanup;
+
+  // The EVM may have run with the header of another block than the one the storage
+  // was proven against. In that case switch to the proven header and repeat the run
+  // when the block context was actually read.
+  {
+    bytes32_t used_hash = {0};
+    if (evm->block_header.data) keccak(evm->block_header, used_hash);
+    if (!evm->block_header.data || memcmp(used_hash, evm->el_block_hash, 32) != 0) {
+      if (evm->block_ctx_used) *values_changed = true;
+      evm->block_header = evm->el_header;
+    }
+  }
 
   // Proof is valid, so we check the values for changes
   ssz_ob_t accounts     = ssz_get(&proof_ctx.proof, "accounts");
@@ -587,6 +615,14 @@ static bool pap_verify_proof_response(verify_ctx_t* ctx, call_account_t* call_ac
     }
   }
 
+  // every requested storage key must be covered by the proof, otherwise unverified RPC values would pass
+  for (call_account_t* a = call_accounts; a; a = a->next) {
+    if (has_unverified_storage(a)) {
+      c4_state_add_error(&ctx->state, "proofCall does not cover all requested storage keys");
+      goto cleanup;
+    }
+  }
+
   result = true;
 
 cleanup:
@@ -597,13 +633,6 @@ cleanup:
   c4_state_take_requests(&ctx->state, &proof_ctx.state);
   c4_verify_free_data(&proof_ctx);
   return result;
-}
-
-static bool has_unverified_storage(call_account_t* ac) {
-  for (call_storage_t* s = ac->storage; s; s = s->next) {
-    if (s->accessed && s->verified_at == 0) return true;
-  }
-  return false;
 }
 
 static bool proof_call(verify_ctx_t* ctx, evm_call_ctx_t* evm) {
@@ -703,6 +732,7 @@ static bool verify_call_result_and_finish(verify_ctx_t* ctx, evm_call_ctx_t* evm
         s->source      = STORAGE_SRC_NONE;
         s->modified    = false;
         s->accessed    = false;
+        s->warm        = false;
       }
       eth_call_account_cache_save(ctx, ac->address, ac);
     }
@@ -725,14 +755,28 @@ bool verify_call_proof(verify_ctx_t* ctx) {
     if (!(success && !evm->evm_done)) return success;
   }
 
-  CHECK_JSON_VERIFY(ctx->args, "[{to:address,data:bytes,gas?:hexuint,value?:hexuint,gasPrice?:hexuint,from?:address},block,{*:{balance?:hexuint,code?:bytes,state?:{*:bytes32},stateDiff?:{*:bytes32}}}]", "Invalid transaction");
+  if (is_simulate)
+    CHECK_JSON_VERIFY(ctx->args, C4_SIMULATE_TX_PARAMS, "Invalid transaction");
+  else
+    CHECK_JSON_VERIFY(ctx->args, "[{to:address,data:bytes,gas?:hexuint,value?:hexuint,gasPrice?:hexuint,from?:address},block,{*:{balance?:hexuint,code?:bytes,state?:{*:bytes32},stateDiff?:{*:bytes32}}}]", "Invalid transaction");
+  evm->sim_flags = is_simulate ? c4_eth_sim_flags_from_args(ctx->args) : 0;
 
+  // Without a proof the call would run on an empty state. Only PAP may start without one,
+  // because it fetches and verifies the state itself.
+  if (!has_proof && !is_pap) RETURN_VERIFY_ERROR(ctx, "missing call proof");
   if (has_proof && !verify_call_freshness(ctx, ctx)) return false;
 
   if (!evm->accounts && has_proof) {
     ssz_ob_t accounts = ssz_get(&ctx->proof, "accounts");
     if (!c4_eth_verify_accounts(ctx, accounts, evm->state_root)) return false;
     if (c4_verify_block(ctx, ssz_get(&ctx->proof, "elProof"), &evm->el_header, evm->el_block_hash) != C4_SUCCESS) return false;
+
+    // The account proofs only prove that the accounts are part of *some* state. They are
+    // the state of the verified block only if their root is the state root of its header.
+    bytes_t header_state_root = eth_el_header_get(evm->el_header, EL_STATE_ROOT);
+    if (!header_state_root.data || header_state_root.len != 32 || memcmp(header_state_root.data, evm->state_root, 32) != 0)
+      RETURN_VERIFY_ERROR(ctx, "State root mismatch between accounts and execution header");
+    if (!verify_call_block(ctx, evm)) return false;
     evm->accounts = call_accounts_from_ssz(accounts);
   }
   if (!prepare_evm_call(ctx, evm, has_overrides)) return false;

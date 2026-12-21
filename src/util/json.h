@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -55,6 +55,25 @@ typedef struct json_t {
   size_t      len;   ///< Length of JSON value including delimiters
   json_type_t type;  ///< Type of JSON value
 } json_t;
+
+/**
+ * View a null-terminated JSON fragment as a `json_t`.
+ *
+ * `content` is the raw token, including its delimiters (`"0x…"`, `[…]`, `{…}`).
+ * The length is `strlen(content)`, so the fragment must be null-terminated and
+ * must not contain an interior `'\0'`. `content` is evaluated twice.
+ *
+ * ```c
+ * sbprintf(address, "\"0x%x\"", bytes(addr, 20));
+ * eth_get_proof(ctx, AS_JSON(address, JSON_TYPE_STRING), key, proof, block);
+ * ```
+ *
+ * @param content null-terminated JSON fragment
+ * @param json_type type of that fragment (`JSON_TYPE_STRING`, `JSON_TYPE_ARRAY`, ...)
+ * @return `json_t` view over `content`; does not allocate
+ */
+#define AS_JSON(content, json_type) \
+  ((json_t) {.start = (content), .len = strlen((content)), .type = (json_type)})
 
 /**
  * Iterator state for json_next_value function (internal use).
@@ -126,6 +145,19 @@ char* json_new_string(json_t parent) RETURNS_NONNULL;
  * @return bytes_t with converted data or NULL_BYTES on error
  */
 bytes_t json_as_bytes(json_t value, buffer_t* buffer) NONNULL_FOR((2));
+
+/**
+ * Reads a hex string of at most 32 bytes into a 32-byte big-endian word.
+ *
+ * A shorter value is left-padded with zeros, so a quantity (`"0x1e76"`) and a full word
+ * (`"0x00…1e76"`) give the same result. Anything that is not a hex string of 1 to 32 bytes
+ * is rejected and leaves `out` all zero.
+ *
+ * @param value JSON string token with a `0x`-prefixed hex value
+ * @param out receives the 32-byte word (a `bytes32_t`)
+ * @return `true` if the value was a hex string of at most 32 bytes
+ */
+bool json_as_bytes32(json_t value, uint8_t out[32]);
 
 /**
  * Convert JSON value to byte array. Handles hex strings and numbers.
@@ -226,7 +258,9 @@ json_t json_dup(json_t json);
  *    - "hexuint"   : hex-encoded unsigned integer (no leading zeros, max 32 bytes)
  *    - "hex32"     : hex string with max 32 bytes length
  *    - "uint"      : JSON number (integer)
- *    - "suint"     : JSON string (integer) like "1234567890"
+ *    - "suint"     : JSON string (integer) like "1234567890" (type-only check, content not validated)
+ *    - "suint64"   : JSON string of decimal digits that fits into a uint64 (e.g. Beacon-API epochs).
+ *                    Rejects non-digits, negatives, and any value above `UINT64_MAX` (18446744073709551615).
  *    - "bool"      : JSON boolean (true/false)
  *    - "null"      : JSON null (useful in alternations, e.g. topics wildcards)
  *    - "block"     : block identifier (hex uint or "latest", "safe", "finalized")
@@ -278,6 +312,8 @@ json_t json_dup(json_t json);
  *     printf("Validation error: %s\n", err);
  *     free((void*)err);
  *   }
+ *
+ * A NULL `def` is not dereferenced. It returns an allocated error string.
  */
 const char* json_validate(json_t value, const char* def, const char* error_prefix);
 
@@ -290,7 +326,7 @@ const char* json_validate(json_t value, const char* def, const char* error_prefi
  * this performance use-case.
  *
  * @param value JSON value to validate
- * @param def schema definition string
+ * @param def schema definition string. NULL returns an allocated error, same as `json_validate`
  * @param error_prefix prefix for error messages
  * @return NULL on success, dynamically allocated error message on failure
  */

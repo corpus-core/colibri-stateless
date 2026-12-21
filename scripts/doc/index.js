@@ -14,11 +14,23 @@ const doc_files = [
     "chains/eth/verifier/verify_local.c",
 
     "chains/op/verifier/op_verify.c",
+    "chains/op/kona_bridge/README.md",
+
+    "chains/eez/verifier/eez_verify.c",
 
     "chains/eth/threat_model.md",
     "chains/eth/pap.md",
+    "chains/eth/tsa.md",
     "chains/eth/benchmark.md",
+    "limits.md",
+    "input_validation.md",
     "chains/eth/server/PERIOD_STORE.md",
+
+    // adding a new chain (CMake helpers, runtime hooks, EXTRA_CHAIN)
+    "chains/adding_a_chain.md",
+    "chains/arb/doc.md",
+
+    "util/chains.c",
 
     // cli
     "cli/prover.c",
@@ -28,6 +40,7 @@ const doc_files = [
     // bindings
     "../bindings/dart/doc.md",
     "../bindings/emscripten/doc.md",
+    "../bindings/emscripten/packages/explainer/doc.md",
     "../bindings/kotlin/doc.md",
     "../bindings/swift/doc.md",
     "../bindings/python/doc.md",
@@ -44,13 +57,15 @@ const doc_files = [
     // api
     "verifier/verify.h",
     "prover/prover.h",
+    "prover/prover_flags.h", // the prover flags, documented on the prover.h page
     "util/bytes.h",
     "util/ssz.h",
     "util/crypto.h",
     "util/state.h",
+    "util/plugin.h",
     "api/colibri.h",
     "server/API.md",
-
+    "server/benchmarks.md",
 ]
 
 // the folders where to replace the links

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -28,9 +28,21 @@
 extern "C" {
 #endif
 
+#ifdef PROVER
 #include "prover.h"
+#endif
 #include "verify.h"
 #include <stdbool.h>
+#include <stdint.h>
+
+#ifndef PROVER
+// Built without the prover (`PROVER=OFF`): the RPC context only verifies
+// proofs fetched from a remote prover and never creates a prover context.
+// The types keep the layout of `c4_rpc_ctx_t` the same in both builds.
+// The flags sent to a remote prover are the prover's own (`prover_flags.h` has no dependencies).
+#include "../prover/prover_flags.h"
+typedef struct c4_prover_ctx_s prover_ctx_t; ///< opaque; always NULL without the prover
+#endif
 
 /* ── Standalone checkpoint setter (chain-global, not per-context) ── */
 
@@ -39,6 +51,8 @@ extern "C" {
  *
  * Parses a hex checkpoint string and stores it globally for the chain.
  * This must be called before verification if the host has a known checkpoint.
+ * For an L2 that settles on L1 (EEZ, Arbitrum One) the checkpoint is stored for the L1 chain
+ * (`c4_get_l1_chain_id_for_l2(chain_id)`).
  *
  * @param chain_id target chain ID
  * @param checkpoint_hex hex string with "0x" prefix (66 chars total, e.g. "0xabcd...")
@@ -61,14 +75,30 @@ void c4_set_checkpoint(chain_id_t chain_id, const char* checkpoint_hex);
 void c4_reset_caches(void);
 
 /**
+ * Registers a chain configuration at runtime from a JSON blob.
+ *
+ * The JSON must be an object with a `"chain_type"` selector plus the fields
+ * required by that chain-type's registration handler. See
+ * [`colibri.h`](colibri.h) for the full schema and examples; the shared
+ * declaration is mirrored here so Emscripten / Node.js bindings can call
+ * `c4_configure_chain` without pulling in the public ABI header.
+ *
+ * @param conf JSON object as C string
+ * @return `NULL` on success; otherwise a dynamically allocated error message
+ *         the caller must free with `free()`.
+ */
+char* c4_configure_chain(const char* conf);
+
+/**
  * RPC context phases for the unified execution flow.
  */
 typedef enum {
-  RPC_PHASE_INIT,      ///< Initial phase: method type not yet determined
-  RPC_PHASE_PROVING,   ///< Prover is active, waiting for proof
-  RPC_PHASE_VERIFYING, ///< Verifier is active, verifying proof
-  RPC_PHASE_RPC,       ///< Forwarding an unproofable request as data_request_t
-  RPC_PHASE_DONE       ///< Terminal: result or error available
+  RPC_PHASE_INIT,          ///< Initial phase: method type not yet determined
+  RPC_PHASE_FORK_SCHEDULE, ///< Awaiting Beacon-API `/eth/v1/config/fork_schedule` response before INIT proceeds
+  RPC_PHASE_PROVING,       ///< Prover is active, waiting for proof
+  RPC_PHASE_VERIFYING,     ///< Verifier is active, verifying proof
+  RPC_PHASE_RPC,           ///< Forwarding an unproofable request as data_request_t
+  RPC_PHASE_DONE           ///< Terminal: result or error available
 } c4_rpc_phase_t;
 
 /**
@@ -76,7 +106,7 @@ typedef enum {
  * by the verifier (e.g. PAP proofCall). Only one is active at a time.
  */
 typedef struct {
-  data_request_t* request; ///< borrowed pointer into verifier.state.requests
+  data_request_t* request; ///< borrowed pointer into verifier.state.requests, or into prover->state.requests while the main prover runs
   prover_ctx_t*   ctx;     ///< owned prover context
 } request_prover_t;
 
@@ -84,7 +114,7 @@ typedef struct {
  * Prover mode controlling how proofs are generated and verified.
  */
 typedef enum {
-  C4_PROVER_MODE_LOCAL        = 0, ///< proof built locally (requires Beacon API + execution client)
+  C4_PROVER_MODE_LOCAL        = 0, ///< proof built locally (requires Beacon API + execution client); no remote prover is used, a proof of another chain the prover needs (L1 proof of an L2 that settles on L1) is built locally as well
   C4_PROVER_MODE_REMOTE       = 1, ///< proof fetched entirely from remote prover server
   C4_PROVER_MODE_HYBRID       = 2, ///< header proof from remote server, execution data from RPC provider
   C4_PROVER_MODE_PROXY        = 3, ///< like remote; client sends RPC/Beacon URLs in proof request (prover server)
@@ -119,7 +149,7 @@ typedef struct {
   char* proxy_rpc_urls;
   char* proxy_beacon_urls;
 
-  request_prover_t* request_prover; ///< active local prover for a verifier-emitted PROVER request (NULL if idle)
+  request_prover_t* request_prover; ///< active local prover for a verifier-emitted PROVER request (NULL if idle); while the proof is built locally also for a PROVER request of the main prover (proof of another chain, e.g. the L1 proof an EEZ rollup needs; not in hybrid and light-client mode)
 
   /**
    * Snapshot of `client_state` taken once in `RPC_PHASE_INIT` (owned).
@@ -149,10 +179,36 @@ typedef struct {
    * disables the freshness check.
    */
   uint64_t min_latest_block_ts;
+
+  /**
+   * Maximum age of the block of a `"latest"` request in seconds, relative to `now_ms` (`0`
+   * disables). Forwarded to `verify_ctx_t.max_latest_age`; the verifier computes the bound
+   * `now_ms / 1000 - max_latest_age` when it checks, so it does not matter whether the age
+   * or the time is set first.
+   */
+  uint64_t max_latest_age;
+
+  /**
+   * "Now" of this request (Unix milliseconds): read once from `c4_now_ms` by
+   * `c4_rpc_ctx_create`, or set by the host with `c4_rpc_ctx_set_now_ms`. Every time
+   * comparison of the request uses it: the fork-schedule TTL, the batch poster's age in a
+   * prover request, and, forwarded to `verify_ctx_t.now_ms`, all checks of the verifier. A
+   * slow answer is therefore still checked against the time the request started.
+   */
+  uint64_t now_ms;
 } c4_rpc_ctx_t;
 
 /**
  * Creates a new unified RPC context.
+ *
+ * In a build without the prover (`PROVER=OFF`) only `C4_PROVER_MODE_REMOTE` and
+ * `C4_PROVER_MODE_PROXY` are accepted: a context in another mode ends with an error on
+ * its first step, and a failed remote proof ends the context with an error instead of
+ * falling back to a local proof.
+ *
+ * In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` in `verify_flags` gives a
+ * remote or proxy context the same behaviour: a failed remote proof ends it with
+ * `remote proof failed (no local proving): <error>`.
  *
  * @param method RPC method name (e.g. "eth_getBalance"). Copied internally.
  * @param params JSON array string of params. Copied internally.
@@ -212,13 +268,38 @@ void c4_rpc_ctx_set_proxy_urls(c4_rpc_ctx_t* ctx, const char* rpc_urls, const ch
  * for `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction`
  * when the request uses the `"latest"` block tag. `ts == 0` disables
  * the check. Bindings typically compute `ts = now - max_age_seconds`
- * from the platform wallclock; `colibri_common` itself never reads the
+ * from the platform wallclock; this function itself never reads the
  * clock so the same code path works on WASM and embedded targets.
+ * `c4_rpc_ctx_set_max_latest_age` sets a bound relative to the request's time instead.
  *
  * @param ctx the RPC context
  * @param ts lower bound as Unix timestamp (seconds), or `0` to disable
  */
 void c4_rpc_ctx_set_min_latest_block_ts(c4_rpc_ctx_t* ctx, uint64_t ts);
+
+/**
+ * Sets the maximum age of the block of a `"latest"` request, relative to the request's
+ * time (`ctx->now_ms`). The verifier checks `block.timestamp >= now_ms / 1000 - max_age_seconds`;
+ * with `c4_rpc_ctx_set_min_latest_block_ts` set as well, the stricter bound applies. A request
+ * time before `C4_CLOCK_MIN_PLAUSIBLE_S` (a clock that was never set) fails the check instead
+ * of accepting every block. `0` disables it.
+ *
+ * @param ctx the RPC context
+ * @param max_age_seconds the maximum age in seconds, or `0` to disable the check
+ */
+void c4_rpc_ctx_set_max_latest_age(c4_rpc_ctx_t* ctx, uint64_t max_age_seconds);
+
+/**
+ * Sets the time of this request (Unix milliseconds), replacing the value `c4_rpc_ctx_create`
+ * read from `c4_now_ms`. A host that replays recorded traffic sets the time of the recording
+ * per request, without touching the process-wide clock (`c4_set_fixed_time`), so contexts
+ * with different times can run side by side. Set it before the first `c4_rpc_ctx_execute`.
+ * `0` keeps the current value.
+ *
+ * @param ctx the RPC context
+ * @param now_ms the request's time in Unix milliseconds
+ */
+void c4_rpc_ctx_set_now_ms(c4_rpc_ctx_t* ctx, uint64_t now_ms);
 
 /**
  * Frees the RPC context and all owned resources.
@@ -308,6 +389,22 @@ char* c4i_build_prover_json_status(c4_status_t status, c4_state_t* state,
 char* c4i_build_verifier_json_status(c4_status_t status, c4_state_t* state,
                                      ssz_ob_t result, bool reverted,
                                      bool req_ptr_as_string);
+
+/**
+ * Decodes a proof (an SSZ `C4Request`) into JSON, without verifying it, once
+ * it is checked as an SSZ object of the type its header names. Shared by
+ * `c4_decode_proof()` (the C FFI) and the WASM binding's `c4w_decode_proof`,
+ * which links `api` but not `api_ffi`.
+ *
+ * The answer is a JSON status object, as `c4_decode_proof()` documents it:
+ * `{"result": <proof>}` or `{"error": "<message>"}`. Its error carries the
+ * message `ssz_is_valid` reported, so the bindings can raise a meaningful
+ * exception. Earlier versions returned NULL for both errors.
+ *
+ * @param proof the proof bytes
+ * @return heap-allocated JSON status string (caller must `free()`), never NULL
+ */
+char* c4i_decode_proof(bytes_t proof);
 
 #ifdef __cplusplus
 }

@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -34,6 +34,10 @@ import type { DataRequest } from './types.js';
 function createRuntime(c4w: C4W): C4Runtime {
     return {
         kind: 'wasm',
+
+        getL1ChainId(chainId) {
+            return c4w._c4w_get_l1_chain_id_for_l2(chainId);
+        },
 
         getMethodType(chainId, method, paramsJson, flags) {
             const free_buffers: number[] = [];
@@ -72,7 +76,7 @@ function createRuntime(c4w: C4W): C4Runtime {
             c4w._c4w_free_proof_ctx(ctx as number);
         },
 
-        createVerifyCtx(proof, method, argsJson, chainId, trustedCheckpoint, witnessKeys, flags, minLatestBlockTs) {
+        createVerifyCtx(proof, method, argsJson, chainId, trustedCheckpoint, witnessKeys, flags, maxLatestAgeSeconds) {
             const free_buffers: number[] = [];
             const ctx = c4w._c4w_create_verify_ctx(
                 copy_to_c(proof, c4w, free_buffers),
@@ -83,7 +87,7 @@ function createRuntime(c4w: C4W): C4Runtime {
                 trustedCheckpoint ? as_char_ptr(trustedCheckpoint, c4w, free_buffers) : 0,
                 witnessKeys ? as_char_ptr(witnessKeys, c4w, free_buffers) : 0,
                 flags,
-                minLatestBlockTs
+                maxLatestAgeSeconds
             );
             free_buffers.forEach(ptr => c4w._free(ptr));
             return ctx;
@@ -135,8 +139,8 @@ function createRuntime(c4w: C4W): C4Runtime {
             free_buffers.forEach(ptr => c4w._free(ptr));
         },
 
-        rpcCtxSetMinLatestBlockTs(ctx: CtxHandle, ts: bigint) {
-            c4w._c4w_rpc_ctx_set_min_latest_block_ts(ctx as number, ts);
+        rpcCtxSetMaxLatestAge(ctx: CtxHandle, maxLatestAgeSeconds: bigint) {
+            c4w._c4w_rpc_ctx_set_max_latest_age(ctx as number, maxLatestAgeSeconds);
         },
 
         setCheckpoint(chainId: bigint, checkpoint: string) {
@@ -147,6 +151,23 @@ function createRuntime(c4w: C4W): C4Runtime {
 
         resetCaches() {
             c4w._c4w_reset_caches();
+        },
+
+        setFixedTime(unixSeconds: bigint) {
+            c4w._c4w_set_fixed_time(unixSeconds);
+        },
+
+        configureChain(confJson: string): string | null {
+            const free_buffers: number[] = [];
+            const conf_ptr = as_char_ptr(confJson, c4w, free_buffers);
+            // c4_configure_chain returns `NULL` on success or a heap pointer
+            // to a strdup'd error string; read-then-free keeps the WASM heap clean.
+            const err_ptr = c4w._c4w_configure_chain(conf_ptr);
+            free_buffers.forEach(ptr => c4w._free(ptr));
+            if (!err_ptr) return null;
+            const msg = c4w.UTF8ToString(err_ptr);
+            c4w._free(err_ptr);
+            return msg;
         },
 
         reqSetResponse(req: DataRequest, data: Uint8Array, nodeIndex: number) {
@@ -165,8 +186,11 @@ function createRuntime(c4w: C4W): C4Runtime {
             const ptr = copy_to_c(proof, c4w, free_buffers);
             const resultPtr = c4w._c4w_decode_proof(ptr, proof.length);
             free_buffers.forEach(p => c4w._free(p));
-            if (!resultPtr) throw new Error('Unknown proof format');
-            return as_json(resultPtr, c4w, true);
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            const status = as_json(resultPtr, c4w, true);
+            if (!status) throw new Error('Invalid proof: no decoder answer');
+            if (status.error) throw new Error(status.error);
+            return status.result;
         },
 
         registerStorage(storage: Storage) {

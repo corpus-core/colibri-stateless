@@ -26,6 +26,9 @@ const colibriDir = dirname(colibriDist);
 export default defineConfig({
     resolve: {
         alias: {
+            // `/chains` must come first so Vite matches it before the bare
+            // top-level alias (aliases are tried in insertion order).
+            '@corpus-core/colibri-stateless/chains': resolve(colibriDir, 'chains.js'),
             '@corpus-core/colibri-stateless': colibriDist,
         },
     },
@@ -39,6 +42,16 @@ export default defineConfig({
     },
     server: {
         port: 5173,
+        // Recorded traces are served by the playground host under /traces.
+        // The dev server does not have that directory, so proxy it to the
+        // public playground while keeping the browser request same-origin.
+        proxy: {
+            '/traces': {
+                target: 'https://playground.colibri-proof.tech',
+                changeOrigin: true,
+                secure: true,
+            },
+        },
         fs: {
             // The colibri bundle lives outside the playground package, and the
             // debug build additionally serves its sibling c4w.wasm / DWARF file.

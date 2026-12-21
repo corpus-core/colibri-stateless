@@ -10,7 +10,7 @@
 //! [py]: https://github.com/corpus-core/colibri-stateless/blob/dev/bindings/python/src/colibri/client.py
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::join_all;
@@ -18,15 +18,16 @@ use reqwest::Client as HttpClient;
 use serde_json::Value as JsonValue;
 
 use super::helpers::get_current_version_number;
+use super::pending::{PendingRequest, Step};
+#[cfg(feature = "prover")]
 use super::prover::Prover;
-use super::request::{set_error as req_set_error, set_response as req_set_response};
-use super::rpc::{set_checkpoint, RpcCtx};
+use super::rpc::{set_checkpoint, RpcCtx, VERIFY_FLAG_NO_LOCAL_FALLBACK};
 use super::verifier::Verifier;
 use crate::storage::{register_storage, FileStorage, MemoryStorage, Storage};
 use crate::types::{
     default_beacon_apis, default_checkpointz, default_eth_rpcs, default_provers, ColibriError,
     DataRequest, Encoding, HttpMethod, PrivacyMode, ProverMode, RequestType, RevertError, RpcError,
-    Status, MAINNET,
+    MAINNET,
 };
 
 /// Configuration for a [`Colibri`] client -- endpoint lists, prover
@@ -37,6 +38,8 @@ pub struct ColibriConfig {
     pub chain_id: u64,
     pub provers: Vec<String>,
     pub eth_rpcs: Vec<String>,
+    /// Execution RPCs for the L1 of an L2. Empty uses the built-in defaults.
+    pub l1_eth_rpcs: Vec<String>,
     pub beacon_apis: Vec<String>,
     pub checkpointz: Vec<String>,
     pub oblivious_nodes: Vec<String>,
@@ -48,9 +51,26 @@ pub struct ColibriConfig {
     pub prover_mode: Option<ProverMode>,
     pub checkpoint_witness_keys: Option<String>,
     pub skip_wsp_check: bool,
+    /// If true, the client skips the automatic Beacon-API
+    /// `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+    /// `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 << 13`).
+    /// Intended for recorded-fixture tests whose mock data does not include a
+    /// fork-schedule response. Production clients should leave this off so
+    /// new fork activation epochs are picked up from the Beacon node even when
+    /// the local release is not up to date.
+    pub skip_fork_schedule: bool,
+    /// Never replace a failed remote proof by a local one
+    /// (`VERIFY_FLAG_NO_LOCAL_FALLBACK`, bit `1 << 14`). With it, a request
+    /// whose remote prover fails ends with an error instead of being
+    /// proven locally from the configured RPC and Beacon endpoints, which
+    /// would widen who receives the request. Without the `prover` feature
+    /// this is always the case, whatever the value here.
+    pub no_local_fallback: bool,
     pub logs_completeness: bool,
     /// Upper bound (in seconds) on the age of a `"latest"`-anchored
-    /// proof accepted by the verifier. `0` disables the check.
+    /// proof accepted by the verifier. `0` disables the check. The bound
+    /// (`now - max_latest_age_seconds`) is computed from the verifier's clock
+    /// (`set_fixed_time`, or the system clock) when a request starts.
     pub max_latest_age_seconds: u64,
     /// Overall HTTP request timeout.
     pub request_timeout: Duration,
@@ -63,6 +83,7 @@ impl ColibriConfig {
             chain_id,
             provers: default_provers(chain_id),
             eth_rpcs: default_eth_rpcs(chain_id),
+            l1_eth_rpcs: Vec::new(),
             beacon_apis: default_beacon_apis(chain_id),
             checkpointz: default_checkpointz(chain_id),
             oblivious_nodes: Vec::new(),
@@ -74,6 +95,8 @@ impl ColibriConfig {
             prover_mode: None,
             checkpoint_witness_keys: None,
             skip_wsp_check: false,
+            skip_fork_schedule: false,
+            no_local_fallback: false,
             logs_completeness: false,
             max_latest_age_seconds: 60,
             request_timeout: Duration::from_secs(30),
@@ -115,18 +138,16 @@ impl ColibriConfig {
         if self.logs_completeness {
             flags |= 1 << 9;
         }
-        flags
-    }
-
-    fn min_latest_block_ts(&self) -> u64 {
-        if self.max_latest_age_seconds == 0 {
-            return 0;
+        if self.zk_proof {
+            flags |= 1 << 12;
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        now.saturating_sub(self.max_latest_age_seconds)
+        if self.skip_fork_schedule {
+            flags |= 1 << 13;
+        }
+        if self.no_local_fallback {
+            flags |= VERIFY_FLAG_NO_LOCAL_FALLBACK;
+        }
+        flags
     }
 }
 
@@ -136,8 +157,8 @@ impl ColibriConfig {
 /// `c4_req_set_error` calls.
 #[async_trait]
 pub trait RequestHandler: Send + Sync {
-    /// Serve the given request. Returning `Err` triggers
-    /// `c4_req_set_error(req_ptr, ...)`.
+    /// Serve the given request. Returning `Err` answers the request with
+    /// the error ([`PendingRequest::set_error`]).
     async fn handle(&self, request: &DataRequest) -> Result<Vec<u8>, ColibriError>;
 }
 
@@ -168,6 +189,11 @@ impl ColibriBuilder {
     /// Execution-layer JSON-RPC endpoints.
     pub fn eth_rpcs(mut self, urls: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.config.eth_rpcs = urls.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Execution RPCs for the L1 of an L2. Empty keeps the built-in defaults.
+    pub fn l1_eth_rpcs(mut self, urls: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.config.l1_eth_rpcs = urls.into_iter().map(Into::into).collect();
         self
     }
     /// Beacon-chain REST endpoints.
@@ -229,6 +255,24 @@ impl ColibriBuilder {
     /// hard-coded checkpoint).
     pub fn skip_wsp_check(mut self, skip: bool) -> Self {
         self.config.skip_wsp_check = skip;
+        self
+    }
+    /// Skip the automatic Beacon-API `/eth/v1/config/fork_schedule`
+    /// refresh. Intended for recorded-fixture tests whose mock data
+    /// does not include a fork-schedule response. Production clients
+    /// should leave this off so new fork activation epochs are picked
+    /// up from the Beacon node even when the local release is not up
+    /// to date.
+    pub fn skip_fork_schedule(mut self, skip: bool) -> Self {
+        self.config.skip_fork_schedule = skip;
+        self
+    }
+    /// Never replace a failed remote proof by a local one: the request
+    /// then ends with an error instead of being proven locally from the
+    /// configured RPC and Beacon endpoints. Always so without the `prover`
+    /// feature.
+    pub fn no_local_fallback(mut self, no_fallback: bool) -> Self {
+        self.config.no_local_fallback = no_fallback;
         self
     }
     /// Enable log-completeness proofs for `eth_getLogs`.
@@ -382,17 +426,17 @@ impl Colibri {
         if let Some(keys) = self.config.checkpoint_witness_keys.as_deref() {
             ctx.set_witness_keys(keys)?;
         }
-        ctx.set_min_latest_block_ts(self.config.min_latest_block_ts());
+        // `now - max_latest_age_seconds` on the verifier's clock, fixed for the request.
+        ctx.set_max_latest_age(self.config.max_latest_age_seconds);
 
         loop {
-            let raw = ctx.execute_json_status()?;
-            match Status::parse(&raw)? {
-                Status::Pending { requests } => {
-                    self.handle_requests(&requests, true).await;
+            match ctx.execute()? {
+                Step::Pending { requests } => {
+                    self.handle_requests(requests, true).await;
                 }
-                Status::Success { result } => return Ok(result.unwrap_or(JsonValue::Null)),
-                Status::Revert { data } => return Err(RevertError { data }.into()),
-                Status::Error { message } => {
+                Step::Success { result } => return Ok(result.unwrap_or(JsonValue::Null)),
+                Step::Revert { data } => return Err(RevertError { data }.into()),
+                Step::Error { message } => {
                     return Err(RpcError::new(message).into());
                 }
             }
@@ -400,7 +444,9 @@ impl Colibri {
     }
 
     /// Generate a proof for `method(params)` and return the raw proof
-    /// bytes. Skips verification -- use [`verify_proof`] afterwards.
+    /// bytes. Skips verification -- use [`verify_proof`](Self::verify_proof) afterwards.
+    /// Needs the `prover` feature.
+    #[cfg(feature = "prover")]
     pub async fn create_proof(
         &self,
         method: &str,
@@ -415,16 +461,21 @@ impl Colibri {
         )?;
 
         loop {
-            let raw = prover.execute_json_status()?;
-            match Status::parse(&raw)? {
-                Status::Pending { requests } => {
-                    self.handle_requests(&requests, false).await;
+            // The step borrows `prover`; it ends with this statement, so the
+            // proof can be read afterwards.
+            let done = match prover.execute()? {
+                Step::Pending { requests } => {
+                    self.handle_requests(requests, false).await;
+                    false
                 }
-                Status::Success { .. } => return prover.get_proof(),
-                Status::Revert { data } => return Err(RevertError { data }.into()),
-                Status::Error { message } => {
+                Step::Success { .. } => true,
+                Step::Revert { data } => return Err(RevertError { data }.into()),
+                Step::Error { message } => {
                     return Err(crate::types::ProofError::Generation(message).into());
                 }
+            };
+            if done {
+                return prover.get_proof();
             }
         }
     }
@@ -446,17 +497,16 @@ impl Colibri {
             self.config.trusted_checkpoint.as_deref(),
             self.config.verify_flags(),
         )?;
-        verifier.set_min_latest_block_ts(self.config.min_latest_block_ts());
+        verifier.set_max_latest_age(self.config.max_latest_age_seconds);
 
         loop {
-            let raw = verifier.execute_json_status()?;
-            match Status::parse(&raw)? {
-                Status::Pending { requests } => {
-                    self.handle_requests(&requests, true).await;
+            match verifier.execute()? {
+                Step::Pending { requests } => {
+                    self.handle_requests(requests, true).await;
                 }
-                Status::Success { result } => return Ok(result.unwrap_or(JsonValue::Null)),
-                Status::Revert { data } => return Err(RevertError { data }.into()),
-                Status::Error { message } => {
+                Step::Success { result } => return Ok(result.unwrap_or(JsonValue::Null)),
+                Step::Revert { data } => return Err(RevertError { data }.into()),
+                Step::Error { message } => {
                     return Err(crate::types::VerificationError::Failed(message).into());
                 }
             }
@@ -467,56 +517,75 @@ impl Colibri {
     // Request handling.
     // ------------------------------------------------------------------
 
-    async fn handle_requests(&self, requests: &[DataRequest], use_prover_fallback: bool) {
+    async fn handle_requests(&self, requests: Vec<PendingRequest<'_>>, use_prover_fallback: bool) {
         let futs = requests
-            .iter()
+            .into_iter()
             .map(|req| self.handle_single_request(req, use_prover_fallback));
-        // Errors here have already been forwarded to the C core via
-        // `c4_req_set_error`; the outer `join_all` swallows them.
+        // Every request is answered inside its future, with a response
+        // or an error.
         join_all(futs).await;
     }
 
-    async fn handle_single_request(&self, req: &DataRequest, use_prover_fallback: bool) {
+    async fn handle_single_request(&self, req: PendingRequest<'_>, use_prover_fallback: bool) {
         // Respect the delay hint used by e.g. oblivious-node retries.
         if req.delay > 0 {
             tokio::time::sleep(Duration::from_millis(req.delay as u64)).await;
         }
 
         // Injected mock handler wins -- used by the testing module.
-        //
-        // Safety: `req.req_ptr` originates from a `pending` status
-        // returned by the very context we are still executing (see
-        // `Colibri::rpc` / `create_proof` / `verify_proof`). It stays
-        // valid until the next `execute_json_status` call, which is
-        // strictly after this fanout completes.
         if let Some(handler) = self.request_handler.as_ref() {
-            match handler.handle(req).await {
-                Ok(bytes) => unsafe { req_set_response(req.req_ptr, &bytes, 0) },
-                Err(err) => unsafe {
-                    let _ = req_set_error(req.req_ptr, &err.to_string(), 0);
-                },
+            match handler.handle(&req).await {
+                Ok(bytes) => req.set_response(&bytes, 0),
+                Err(err) => req.set_error(&err.to_string(), 0),
             }
             return;
         }
 
-        let servers = self.pick_servers(req, use_prover_fallback);
+        let servers = self.pick_servers(&req, use_prover_fallback);
         if servers.is_empty() {
-            unsafe {
-                let _ = req_set_error(
-                    req.req_ptr,
-                    &format!("no servers configured for {:?}", req.request_type),
-                    0,
-                );
-            }
+            let message = if req.request_type == RequestType::EthRpc {
+                format!("no RPC configured for chain_id {}", req.chain_id)
+            } else {
+                format!("no servers configured for {:?}", req.request_type)
+            };
+            req.set_error(&message, 0);
             return;
         }
 
-        match self.execute_http(req, &servers).await {
-            Ok((bytes, node_index)) => unsafe { req_set_response(req.req_ptr, &bytes, node_index) },
-            Err(err) => unsafe {
-                let _ = req_set_error(req.req_ptr, &err.to_string(), 0);
-            },
+        match self.execute_http(&req, &servers).await {
+            Ok((bytes, node_index)) => req.set_response(&bytes, node_index),
+            Err(err) => req.set_error(&err.to_string(), 0),
         }
+    }
+
+    /// RPC list for one ETH-RPC request.
+    ///
+    /// The configured chain keeps `eth_rpcs`. A request for the L1 of a
+    /// different chain uses `l1_eth_rpcs`, or the built-in defaults for the
+    /// chain id returned by the C library. Any other chain, and chain id 0,
+    /// yields an empty list so the caller reports the missing configuration.
+    fn eth_rpc_servers(&self, req: &DataRequest) -> Vec<String> {
+        let want = req.chain_id;
+        if want == 0 {
+            return Vec::new();
+        }
+        if want == self.config.chain_id {
+            if is_get_proof(req) && !self.config.oblivious_nodes.is_empty() {
+                return self.config.oblivious_nodes.clone();
+            }
+            return self.config.eth_rpcs.clone();
+        }
+        let l1 = unsafe { crate::ffi::c4_get_l1_chain_id_for_l2(self.config.chain_id) };
+        if want == l1 {
+            if !self.config.l1_eth_rpcs.is_empty() {
+                return self.config.l1_eth_rpcs.clone();
+            }
+            let defaults = default_eth_rpcs(l1);
+            if !defaults.is_empty() {
+                return defaults;
+            }
+        }
+        Vec::new()
     }
 
     fn pick_servers(&self, req: &DataRequest, use_prover_fallback: bool) -> Vec<String> {
@@ -534,13 +603,7 @@ impl Colibri {
                     self.config.beacon_apis.clone()
                 }
             }
-            RequestType::EthRpc => {
-                if is_get_proof(req) && !self.config.oblivious_nodes.is_empty() {
-                    self.config.oblivious_nodes.clone()
-                } else {
-                    self.config.eth_rpcs.clone()
-                }
-            }
+            RequestType::EthRpc => self.eth_rpc_servers(req),
             // `intern`, `cache`, `rest_api` -- fall back to the generic
             // eth_rpc list; the C core does not normally emit these to
             // the host.
@@ -640,4 +703,28 @@ fn is_get_proof(req: &DataRequest) -> bool {
         req.payload.as_ref().and_then(|p| p.get("method")),
         Some(JsonValue::String(m)) if m == "eth_getProof"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    // `Colibri`'s futures hold pending requests across awaits; they must
+    // stay `Send` so callers can spawn them on a multi-threaded runtime.
+    #[test]
+    fn client_futures_are_send() {
+        // Built by hand: `ColibriBuilder::build` registers a global storage.
+        let client = Colibri {
+            config: ColibriConfig::new(MAINNET),
+            http: HttpClient::new(),
+            request_handler: None,
+        };
+        let params = JsonValue::Array(Vec::new());
+        assert_send(&client.rpc("eth_blockNumber", &params));
+        #[cfg(feature = "prover")]
+        assert_send(&client.create_proof("eth_blockNumber", &params));
+        assert_send(&client.verify_proof(&[], "eth_blockNumber", &params));
+    }
 }

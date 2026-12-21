@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -50,8 +50,13 @@
 
 typedef pre_result_t (*precompile_func_t)(bytes_t input, buffer_t* output, uint64_t* gas_used, uint64_t gas_limit);
 
-/** Number of classic low-byte precompile slots (`address[19]` in `0x01..PRECOMPILE_FN_COUNT`). */
-#define PRECOMPILE_FN_COUNT 20 // Updated count based on new array size (0x13 + 1)
+/**
+ * Number of classic low-byte precompile slots (`address[19]` in `0x01..PRECOMPILE_FN_COUNT`).
+ * Derived from `precompile_fn` so the bound can never exceed the table: a hand-written count
+ * of 20 against 17 entries (0x01..0x11) once let a CALL to 0x12..0x14 load a function pointer
+ * from beyond the table and jump to it.
+ */
+#define PRECOMPILE_FN_COUNT ((int) (sizeof(precompile_fn) / sizeof(precompile_fn[0])))
 #define data_word_size(x)   ((x + 31) / 32)
 
 #ifdef PRECOMPILED_BN128
@@ -305,6 +310,9 @@ const precompile_func_t precompile_fn[] = {
     pre_bls12_map_fp_to_g1,  // 0x10
     pre_bls12_map_fp2_to_g2, // 0x11
 };
+// Compile-time guard: precompile_fn must cover exactly 0x01..0x11. `_Static_assert` at file
+// scope is rejected by MSVC's C frontend, so this uses the typedef-negative-size trick.
+typedef char precompile_fn_size_check[(sizeof(precompile_fn) / sizeof(precompile_fn[0]) == 0x11) ? 1 : -1];
 
 bool eth_is_precompile_address(const uint8_t* address) {
   if (!bytes_all_zero(bytes(address, 18))) return false;

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -124,6 +124,8 @@ class Colibri(
     // from defaultProvers/defaultEthRpcs/defaultBeaconApis/defaultCheckpointz are used.
     var provers: Array<String> = emptyArray(),
     var ethRpcs: Array<String> = emptyArray(),
+    /** Execution RPCs for the L1 of an L2. Empty uses the built-in defaults for that L1. */
+    var ethRpcsL1: Array<String> = emptyArray(),
     var beaconApis: Array<String> = emptyArray(),
     var checkpointz: Array<String> = emptyArray(),
     var obliviousNodes: Array<String> = emptyArray(), // TEE RPC endpoints for eth_getProof
@@ -144,6 +146,16 @@ class Colibri(
      */
     var skipWspCheck: Boolean = false,
     /**
+     * If true, the client skips the automatic Beacon-API
+     * `/eth/v1/config/fork_schedule` refresh that overlays the built-in
+     * `fork_epochs` table (`VERIFY_FLAG_SKIP_FORK_SCHEDULE`, bit `1 shl 13`).
+     * Intended for recorded-fixture tests whose mock data does not include a
+     * fork-schedule response. Production clients should leave this off so
+     * new fork activation epochs are picked up from the Beacon node even when
+     * the local release is not up to date. Default: false.
+     */
+    var skipForkSchedule: Boolean = false,
+    /**
      * If true, `eth_getLogs` produces and requires a completeness proof over the requested
      * block range (prover flag `1 shl 12`, verify flag `1 shl 9`), guaranteeing that no
      * matching log was omitted. Default: false.
@@ -152,8 +164,9 @@ class Colibri(
     /**
      * Maximum age (in seconds) accepted for a proof whose request uses the
      * `"latest"` block tag. The verifier compares `block.timestamp` from the
-     * proof against `System.currentTimeMillis() / 1000 - maxLatestAgeSeconds`;
-     * older proofs are rejected with `"proof for latest too old"`. Set to `0`
+     * proof against `System.currentTimeMillis() / 1000 - maxLatestAgeSeconds`
+     * (`now` is the verifier's clock, [Colibri.setFixedTime] or the system
+     * clock, read once when the request starts); older proofs are rejected with `"proof for latest too old"`. Set to `0`
      * to disable the check (e.g. when working with proof formats that lack a
      * block context). Currently active for `eth_call`, `eth_estimateGas`, and
      * `colibri_simulateTransaction`. Default: 60 (~5 Ethereum slots).
@@ -192,6 +205,44 @@ class Colibri(
             com.corpuscore.colibri.c4.c4_reset_caches()
         }
 
+        /**
+         * Fixes the clock the verifier reads, in Unix seconds; `0` (the default)
+         * goes back to the system clock. Every clock read of the verifier follows
+         * it: the PAP transaction cache, the fork-schedule cache, the Arbitrum
+         * batch poster's age and the `"latest"` freshness bound
+         * (`maxLatestAgeSeconds`). A host that replays recorded traffic, or a
+         * test, sets it to the time the traffic was recorded, so the same input
+         * gives the same requests and results. It is process-wide: set it
+         * before requests run.
+         *
+         * @param unixSeconds the fixed time, or `0` for the system clock
+         */
+        fun setFixedTime(unixSeconds: Long) {
+            require(unixSeconds >= 0L) { "unixSeconds must not be negative" }
+            com.corpuscore.colibri.c4.c4_set_fixed_time(java.math.BigInteger.valueOf(unixSeconds))
+        }
+
+        /**
+         * Decodes a proof (an SSZ `C4Request`) into JSON without verifying it.
+         * The bytes are checked as an SSZ object of the type the proof's header
+         * names before they are decoded.
+         *
+         * @param proof the proof bytes
+         * @return the decoded proof, with the `C4Request` fields (`version`, `data`, `proof`, `sync_data`)
+         * @throws ColibriException with the C core's reason when the header names no known
+         *   proof type (`Unknown proof format: ...`) or the bytes are not a valid object of
+         *   that type (`Invalid proof: ...`)
+         */
+        fun decodeProof(proof: ByteArray): JSONObject {
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            val status = JSONObject(
+                com.corpuscore.colibri.c4.c4_decode_proof(proof)
+                    ?: throw ColibriException("c4_decode_proof returned NULL")
+            )
+            if (status.has("error")) throw ColibriException(status.getString("error"))
+            return status.getJSONObject("result")
+        }
+
         /** Default prover URLs for supported chains. */
         fun defaultProvers(chainId: BigInteger): Array<String> = DefaultChains.defaultProvers(chainId)
 
@@ -220,26 +271,52 @@ class Colibri(
         return (if (pap) 2L else 0L) or
                 (if (obliviousNodes.isNotEmpty()) (1L shl 6) else 0L) or
                 (if (skipWspCheck) (1L shl 7) else 0L) or
-                (if (logsCompleteness) (1L shl 9) else 0L)
+                (if (logsCompleteness) (1L shl 9) else 0L) or
+                (if (zkProof) (1L shl 12) else 0L) or
+                (if (skipForkSchedule) (1L shl 13) else 0L)
     }
 
     /**
-     * Computes the lower bound for `block.timestamp` accepted on `"latest"`
-     * proofs as `now - maxLatestAgeSeconds`. Returns `0` when the host
-     * disables the check (`maxLatestAgeSeconds <= 0`). The wallclock is
-     * read here in the binding so the C/JNI core stays clock-free.
+     * The maximum age of the block of a `"latest"` proof, in seconds. The
+     * lower bound for `block.timestamp` (`now - maxLatestAgeSeconds`) is
+     * computed by the C core from the verifier's clock (the time fixed with
+     * [Colibri.setFixedTime], or the system clock), once per request, so a
+     * slow answer is still checked against the time the request started.
+     * Returns `0` when the host disables the check (`maxLatestAgeSeconds <= 0`).
      */
-    private fun getMinLatestBlockTs(): java.math.BigInteger {
-        if (maxLatestAgeSeconds <= 0L) return java.math.BigInteger.ZERO
-        val now = System.currentTimeMillis() / 1000L
-        val lower = now - maxLatestAgeSeconds
-        return java.math.BigInteger.valueOf(if (lower > 0L) lower else 0L)
-    }
+    private fun getMaxLatestAge(): java.math.BigInteger =
+        java.math.BigInteger.valueOf(if (maxLatestAgeSeconds > 0L) maxLatestAgeSeconds else 0L)
 
     private fun effectiveProvers(): Array<String> = if (provers.isEmpty()) defaultProvers(chainId) else provers
     private fun effectiveEthRpcs(): Array<String> = if (ethRpcs.isEmpty()) defaultEthRpcs(chainId) else ethRpcs
     private fun effectiveBeaconApis(): Array<String> = if (beaconApis.isEmpty()) defaultBeaconApis(chainId) else beaconApis
     private fun effectiveCheckpointz(): Array<String> = if (checkpointz.isEmpty()) defaultCheckpointz(chainId) else checkpointz
+
+    /**
+     * RPC list for one ETH-RPC request.
+     *
+     * The configured chain keeps [ethRpcs]. A request for the L1 of a different
+     * chain uses [ethRpcsL1], or the built-in defaults for the chain id returned
+     * by [c4_get_l1_chain_id_for_l2]. Any other chain, and chain id 0, is an error.
+     */
+    private fun ethRpcServers(request: JSONObject): Array<String> {
+        val want = request.optLong("chain_id", 0L).toBigInteger()
+        if (want == BigInteger.ZERO) {
+            throw IllegalArgumentException("chain_id was not set on the eth_rpc request")
+        }
+        if (want == chainId) {
+            if (request.optJSONObject("payload")?.optString("method") == "eth_getProof" && obliviousNodes.isNotEmpty())
+                return obliviousNodes
+            return effectiveEthRpcs()
+        }
+        val l1 = com.corpuscore.colibri.c4.c4_get_l1_chain_id_for_l2(chainId)
+        if (want == l1) {
+            if (ethRpcsL1.isNotEmpty()) return ethRpcsL1
+            val defaults = defaultEthRpcs(l1)
+            if (defaults.isNotEmpty()) return defaults
+        }
+        throw IllegalArgumentException("no RPC configured for chain_id $want")
+    }
 
     private fun serversForRequest(request: JSONObject, useProverFallback: Boolean = false): Array<String> {
         val type = request.optString("type", "eth_rpc")
@@ -250,12 +327,7 @@ class Colibri(
                 if (useProverFallback && effProvers.isNotEmpty()) effProvers else effectiveBeaconApis()
             }
             "prover" -> effectiveProvers()
-            else -> {
-                if (request.optJSONObject("payload")?.optString("method") == "eth_getProof" && obliviousNodes.isNotEmpty())
-                    obliviousNodes
-                else
-                    effectiveEthRpcs()
-            }
+            else -> ethRpcServers(request)
         }
     }
 
@@ -388,6 +460,7 @@ class Colibri(
         }
         is Array<*> -> "[${arg.joinToString(",") { formatArg(it) }}]"  // Handle nested arrays (pass nulls as "null")
         is List<*> -> "[${arg.joinToString(",") { formatArg(it) }}]" // Also handle Lists
+        is Boolean -> arg.toString() // JSON true/false; the C validator rejects quoted booleans
         null -> "null" // Represent null explicitly in JSON
         // Handle Map type by converting to JSON object string
         is Map<*, *> -> {
@@ -463,9 +536,11 @@ class Colibri(
                                  try {
                                      fetchRequest(serversForRequest(request), request)
                                  } catch (e: Exception) {
-                                     // Log error during fetchRequest and potentially set error on C side if possible/needed
                                      println("Error handling pending request $i: ${e.message}")
-                                     // Optionally rethrow or mark request as failed via c4_req_set_error if fetchRequest doesn't
+                                     val reqPtr = request.optLong("req_ptr", 0L)
+                                     if (reqPtr != 0L) {
+                                         com.corpuscore.colibri.c4.c4_req_set_error(reqPtr, e.message ?: "request failed", 0)
+                                     }
                                  }
                             }
                         }
@@ -569,7 +644,7 @@ class Colibri(
             val ctx = com.corpuscore.colibri.c4.c4_verify_create_ctx(proof, method, jsonArgs, chainId, trustedCheckpointStr, getVerifyFlags())
                  ?: throw ColibriException("Failed to create verifier context for method $method")
 
-            com.corpuscore.colibri.c4.c4_verify_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+            com.corpuscore.colibri.c4.c4_verify_set_max_latest_age(ctx, getMaxLatestAge())
 
             // Add iteration limit to prevent infinite loops
             val maxIterations = 50
@@ -630,7 +705,10 @@ class Colibri(
                                      fetchRequest(serversForRequest(request, useProverFallback = true), request)
                                  } catch (e: Exception) {
                                      println("Error handling pending request $i: ${e.message}")
-                                     // Consider setting error on C side via c4_req_set_error
+                                     val reqPtr = request.optLong("req_ptr", 0L)
+                                     if (reqPtr != 0L) {
+                                         com.corpuscore.colibri.c4.c4_req_set_error(reqPtr, e.message ?: "request failed", 0)
+                                     }
                                  }
                             }
                         }
@@ -678,7 +756,7 @@ class Colibri(
             if (!witnessKeys.isNullOrEmpty()) {
                 com.corpuscore.colibri.c4.c4_rpc_set_witness_keys(ctx, witnessKeys)
             }
-            com.corpuscore.colibri.c4.c4_rpc_set_min_latest_block_ts(ctx, getMinLatestBlockTs())
+            com.corpuscore.colibri.c4.c4_rpc_set_max_latest_age(ctx, getMaxLatestAge())
 
             val maxIterations = 50
             var iteration = 0
@@ -721,6 +799,10 @@ class Colibri(
                                     fetchRequest(serversForRequest(request, useProverFallback = true), request)
                                 } catch (e: Exception) {
                                     println("Error handling pending request $i: ${e.message}")
+                                    val reqPtr = request.optLong("req_ptr", 0L)
+                                    if (reqPtr != 0L) {
+                                        com.corpuscore.colibri.c4.c4_req_set_error(reqPtr, e.message ?: "request failed", 0)
+                                    }
                                 }
                             }
                         }

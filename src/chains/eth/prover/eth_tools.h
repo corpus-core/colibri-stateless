@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -76,12 +76,13 @@ c4_status_t c4_eth_get_tx_proof(prover_ctx_t* ctx, bytes32_t block_hash, ssz_ob_
  * @param ctx prover context
  * @param block_hash execution block hash
  * @param block_receipts JSON array from `eth_getBlockReceipts` or equivalent
+ * @param receipt_count number of receipts in `block_receipts` (equals the transaction count of the block); only used for compute-unit accounting, so callers can pass the count they already know instead of scanning the JSON
  * @param tx_index transaction index within the block
  * @param receipt receives the matching receipt JSON element
  * @param receipt_proof output SSZ receipt proof object
  * @return `C4_PENDING`, `C4_SUCCESS`, or `C4_ERROR`
  */
-c4_status_t c4_eth_get_receipt_proof(prover_ctx_t* ctx, bytes32_t block_hash, json_t block_receipts, uint32_t tx_index, json_t* receipt, ssz_ob_t* receipt_proof);
+c4_status_t c4_eth_get_receipt_proof(prover_ctx_t* ctx, bytes32_t block_hash, json_t block_receipts, uint32_t receipt_count, uint32_t tx_index, json_t* receipt, ssz_ob_t* receipt_proof);
 
 /**
  * Materializes account/storage proofs from an access-list or trace JSON object.
@@ -107,6 +108,58 @@ c4_status_t c4_get_eth_proofs(prover_ctx_t* ctx, json_t trace, uint64_t block_nu
  * @param historic_block_proof historic sync / header proof state (may be partially filled)
  */
 void eth_add_block_proof(prover_ctx_t* ctx, ssz_builder_t* builder, eth_block_t* block_data, blockroot_proof_t* historic_block_proof);
+
+/**
+ * Fills the first three fields of an `EthAccountProof` builder (`accountProof`, `address`,
+ * `storageProof`) from the result of `eth_getProof`. The caller adds `elProof` afterwards.
+ *
+ * @param account builder of an `EthAccountProof` container
+ * @param eth_proof result object of `eth_getProof`
+ * @param address 20-byte address of the proven account
+ */
+void eth_add_account_proof_fields(ssz_builder_t* account, json_t eth_proof, bytes_t address);
+
+/**
+ * Fetches the proof of the EIP-2935 history slot of a block from the state of a newer block.
+ *
+ * EIP-2935 keeps the hashes of the last 8191 blocks in the storage of the history contract.
+ * Arbitrum keeps 393168. The slot is `block_number % eth_eip2935_history_window(ctx->chain_id)`.
+ * The proof is an `eth_getProof` of that contract for the slot of `block_number`, taken at
+ * `newer_block_number`. Only the shape of the answer is checked here (exactly one storage
+ * proof, and it is about the requested slot); the Merkle proof is not verified: the caller
+ * decides whether the block lies in the history window, and the verifier checks the proof
+ * against the newer block.
+ *
+ * @param ctx prover context
+ * @param block_number number of the block whose hash is read
+ * @param newer_block_number number of the block whose state holds the hash
+ * @param history_proof receives the result object of `eth_getProof` (borrowed from the prover state)
+ * @param block_hash receives the stored hash, all zero if the contract holds none for the slot
+ * @return `C4_SUCCESS`, `C4_PENDING`, or `C4_ERROR`
+ */
+c4_status_t c4_eth_get_eip2935_proof(prover_ctx_t* ctx, uint64_t block_number, uint64_t newer_block_number, json_t* history_proof, bytes32_t block_hash);
+
+/**
+ * Writes the `eip2935` variant of `ETH_EL_PROOF_UNION` into the `elProof` field of `builder`.
+ *
+ * ```
+ * elProof: eip2935 {
+ *   elHeader: el_header                 // the older block
+ *   account: {                          // history contract in the state of the newer block
+ *     accountProof, address, storageProof,
+ *     elProof: newer_block_proof        // any other variant of ETH_EL_PROOF_UNION
+ *   }
+ * }
+ * ```
+ *
+ * When to use this variant is the decision of the chain module that calls the function.
+ *
+ * @param builder parent proof builder with an `elProof` union field
+ * @param el_header RLP header of the older block
+ * @param history_proof result of `c4_eth_get_eip2935_proof`
+ * @param newer_block_proof builder of the selected `ETH_EL_PROOF_UNION` variant that proves the newer block; consumed
+ */
+void c4_eth_add_eip2935_proof(ssz_builder_t* builder, bytes_t el_header, json_t history_proof, ssz_builder_t newer_block_proof);
 
 /**
  * Returns true if the verifier is expected to already hold `block_data`'s EL header
@@ -141,6 +194,34 @@ typedef c4_status_t (*c4_get_el_block_extra_fn)(prover_ctx_t* ctx, json_t block,
  * @param get handler for `c4_beacon_get_block_for_eth`, or NULL
  */
 void c4_register_block_proof_prover(chain_type_t chain_type, c4_add_block_proof_extra_fn add, c4_get_el_block_extra_fn get);
+
+/**
+ * Builds chain-specific `sync_data` before the Ethereum light-client sync.
+ *
+ * Return `C4_SUCCESS` with `builder->def` unset to leave the Ethereum path in
+ * charge. A set `builder->def`, `C4_PENDING` or `C4_ERROR` ends sync generation.
+ *
+ * @param ctx prover context
+ * @param builder sync-data builder, empty on entry
+ * @return `C4_SUCCESS`, `C4_PENDING`, or `C4_ERROR`
+ */
+typedef c4_status_t (*c4_sync_data_fn)(prover_ctx_t* ctx, ssz_builder_t* builder);
+
+/**
+ * Registers the sync-data hook for a chain type. Idempotent.
+ *
+ * @param chain_type chain type that owns the hook
+ * @param fn hook, or NULL to clear
+ */
+void c4_register_sync_data_prover(chain_type_t chain_type, c4_sync_data_fn fn);
+
+/**
+ * Returns the registered sync-data hook, or NULL.
+ *
+ * @param chain_type chain type registered with `c4_register_sync_data_prover`
+ * @return sync-data hook, or NULL
+ */
+c4_sync_data_fn c4_sync_data_prover_fn(chain_type_t chain_type);
 
 /**
  * Returns the registered `add` hook for `chain_type`, or NULL.

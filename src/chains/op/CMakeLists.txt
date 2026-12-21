@@ -1,4 +1,4 @@
-# Copyright (c) 2025 corpus.core
+# Copyright (c) 2025,2026 corpus.core GmbH
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of
 # this software and associated documentation files (the "Software"), to deal in
@@ -27,7 +27,8 @@ endif()
 
 
 
-if (EVMLIGHT OR EVMONE)
+# Same rule as in src/chains/eth: the EVM defines only apply together with ETH_CALL.
+if (ETH_CALL AND (EVMLIGHT OR EVMONE))
     if (EVMONE) 
        add_definitions(-DEVMONE)
     else()
@@ -74,6 +75,8 @@ add_verifier(
   VERIFY c4_op_verify
   METHOD_TYPE c4_op_get_method_type
   INIT_RPC_CTX op_init_rpc_ctx
+  REGISTER_CHAIN c4_op_register_chain
+  CHAIN_TYPE C4_CHAIN_TYPE_OP
 )
 
 
@@ -88,7 +91,7 @@ add_prover(
 
 
 # Determine dependencies based on available bridges
-set(OP_SERVER_DEPENDS op_prover)
+set(OP_SERVER_DEPENDS op_prover eth_server_handler)
 
 # Create server handler with correct dependencies
 add_server_handler(

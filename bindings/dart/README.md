@@ -8,8 +8,8 @@ Current package versions:
 
 | Package | Version |
 |---------|---------|
-| [`colibri_stateless`](pubspec.yaml) | **0.2.0** |
-| [`colibri_flutter`](flutter/colibri_flutter/pubspec.yaml) | **0.2.1** |
+| [`colibri_stateless`](pubspec.yaml) | **3.0.3** (Colibri / npm) |
+| [`colibri_flutter`](flutter/colibri_flutter/pubspec.yaml) | **3.0.3** (same) |
 
 **Verify Ethereum RPC data cryptographically — without running a full node.**
 
@@ -70,6 +70,7 @@ final colibri = Colibri(
 - Multi-chain configuration with sensible defaults
 - Flutter plugin (`colibri_flutter`) with bundled Android/iOS/desktop binaries
 - **Local `eth_call` proofs** – `useAccesslist: true` (default) uses `eth_createAccessList`; set `false` for legacy `debug_traceCall`
+- **L1 execution RPCs** – optional `ethRpcsL1` for requests that target the L1 of the configured chain. Empty uses the built-in defaults. Only an EEZ L2 such as RollupX has an L1 that differs from the chain itself (Ethereum mainnet). Requests for the configured chain keep using `ethRpcs`.
 - **Privacy-preserving `eth_call`** – `proverMode: hybrid`, `privacyMode: basic`, `obliviousNodes` (default empty; e.g. `https://rpc.safe-node.com/`, API key for testing). Setting `obliviousNodes` auto-enables PAP. TEE/ORAM: [Oblivious Labs](https://www.obliviouslabs.com/).
 
 You can also set the library path via `COLIBRI_DART_LIBRARY`.
@@ -169,25 +170,29 @@ export C4_BUILD_DIR=/path/to/cmake/build
 
 ## Publishing (pub.dev)
 
-Package version is synced with the repository root. The canonical version is in the repo root file **`VERSION`** (same as used for releases). To update the Dart/Flutter package versions from it:
+Package version matches the **Colibri release version** used for npm (`@corpus-core/colibri-stateless`): `C4_VERSION` / `COLIBRI_VERSION`, or the exact git tag on `HEAD` (e.g. `v3.0.0` → `3.0.0`). Same source as the emscripten CI publish step.
+
+Sync checked-in pubspecs (nearest tag if not on an exact tag):
 
 ```bash
 ./scripts/sync_version.sh
+./scripts/sync_version.sh --exact   # require tag or C4_VERSION
 ```
 
-Then publish **colibri_stateless** (from a copy that excludes the Flutter plugin, so the package stays small):
+Publish **colibri_stateless** (temp copy excludes the Flutter plugin; version applied in the copy):
 
 ```bash
-./scripts/publish_colibri_stateless.sh --dry-run   # check
-./scripts/publish_colibri_stateless.sh             # publish
+# on a release tag, or: export C4_VERSION=3.0.0
+./scripts/publish_colibri_stateless.sh --dry-run
+./scripts/publish_colibri_stateless.sh
 ```
 
-To publish **colibri_flutter** (builds native binaries, then publishes):
+Publish **colibri_flutter** (builds natives, then publishes at the same Colibri version; depends on `colibri_stateless: ^<version>`):
 
 ```bash
 cd flutter/colibri_flutter
-./scripts/publish_colibri_flutter.sh --dry-run   # build + check
-./scripts/publish_colibri_flutter.sh             # build + publish
+./scripts/publish_colibri_flutter.sh --dry-run
+./scripts/publish_colibri_flutter.sh
 ```
 
 This script builds the Android `.so` files (requires `ANDROID_NDK_HOME`) and the iOS XCFramework (requires macOS + Xcode), then runs `dart pub publish`. The binaries are **not** checked into git; they are built on demand before each publish.
@@ -211,6 +216,22 @@ dart pub publish
 You will be prompted to log in with a Google account (first time: create publisher or link account at [pub.dev](https://pub.dev)).
 
 Recommended: publish from a clean git state and after running `dart test`.
+
+### CI (automated on release tags)
+
+Pushing a tag `vX.Y.Z` runs the `publish-pubdev` job in [`.github/workflows/bindings-dart.yml`](../../.github/workflows/bindings-dart.yml) as part of the main CI pipeline. It starts after the Dart and Flutter tests, builds Flutter natives, then publishes `colibri_stateless` and `colibri_flutter` via [OIDC automated publishing](https://dart.dev/tools/pub/automated-publishing) (no `PUB_TOKEN` / long-lived secrets). Only exact `vX.Y.Z` tags are published (prerelease tags like `v1.2.3-rc.1` are not).
+
+One-time setup on pub.dev (Admin → Automated publishing → GitHub Actions) for **both** packages:
+
+| Setting | Value |
+|---------|--------|
+| Packages | `colibri_stateless` **and** `colibri_flutter` |
+| Repository | `corpus-core/colibri-stateless` |
+| Tag pattern | `v{{version}}` (lockstep versions) |
+| Trigger | Enable publishing from `push` events |
+| Auth | OIDC (`id-token: write` in the workflow) |
+
+Automated publishing only works after each package has been published at least once manually. Same-version re-publish is impossible on pub.dev — if Flutter fails after Dart succeeded, publish Flutter manually for that version or cut a new patch tag.
 
 ## Documentation
 

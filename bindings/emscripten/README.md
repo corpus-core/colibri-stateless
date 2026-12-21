@@ -236,7 +236,7 @@ The constructor of the colibri client accepts a configuration-object, which may 
      new Colibri({ beacon_apis: [ 'https://lodestar-mainnet.chainsafe.io' ]})
      ```
 - `checkpointz` - urls for checkpoint servers (Checkpointz or Beacon API)    
-    An array of server endpoints for fetching finalized checkpoint data and weak subjectivity validation. Supports both dedicated Checkpointz servers and standard Beacon API nodes, as the verifier uses the Beacon-API-compatible endpoint `/eth/v1/beacon/states/head/finality_checkpoints`. These servers provide finalized beacon block roots used for secure initialization and periodic validation. Multiple URLs enable automatic fallback. Defaults to public Checkpointz servers for mainnet, but you can also use your own Beacon node for maximum trust.
+    An array of server endpoints for fetching finalized checkpoint data and weak subjectivity validation. Supports both dedicated Checkpointz servers and standard Beacon API nodes, as the verifier uses the Beacon-API-compatible endpoint `/eth/v1/beacon/states/head/finality_checkpoints`. These servers provide finalized beacon block roots used for secure initialization and periodic validation. Multiple URLs enable automatic fallback. Defaults to public Checkpointz servers for mainnet, but you can also use your own Beacon node for maximum trust. When all `checkpointz` servers fail, the `beacon_apis` are tried next; the `prover` is never asked, because the checkpoint is the anchor that vouches for the prover's data.
      ```js
      // Using public Checkpointz servers (default)
      new Colibri({ checkpointz: [ 'https://sync-mainnet.beaconcha.in', 'https://beaconstate.info' ]})
@@ -251,6 +251,15 @@ The constructor of the colibri client accepts a configuration-object, which may 
         "https://nameless-sly-reel.quiknode.pro/<APIKEY>/",
         "https://eth-mainnet.g.alchemy.com/v2/<APIKEY>",
         "https://rpc.ankr.com/eth/<APIKEY>" ]})
+     ```
+- `l1Rpcs` - optional execution RPCs for the L1 of the configured chain
+    Requests whose `chain_id` is the L1 returned by `c4_get_l1_chain_id_for_l2` are sent to this list when that L1 differs from `chainId`. The function maps an EEZ L2 such as RollupX to the L1 it settles on (Ethereum mainnet, `1`) and every other chain to itself. Omit the list, or pass an empty array, to use the built-in default execution RPCs for that L1. Requests for the configured chain keep using `rpcs`, including when `chainId` is already `1`. Any other chain id is an error.
+     ```js
+     new Colibri({
+       chainId: 8453,
+       rpcs: ["https://mainnet.base.org"],
+       l1Rpcs: ["https://eth-mainnet.g.alchemy.com/v2/<APIKEY>"]
+     })
      ```
 - `prover` - urls for remote prover
     an array of endpoints for remote prover. This allows to generate the proof in the backend, where caches can speed up the process.
@@ -402,6 +411,74 @@ The constructor of the colibri client accepts a configuration-object, which may 
     })
     ```
 
+- `chain_configs` - optional array of runtime chain registrations forwarded to the C core's `c4_configure_chain` entry point.
+
+    Lets you add L1 / L2 chains that are not baked into the Colibri core at compile time — e.g. a custom Ethereum-fork L1 reusing the same stack as mainnet, or a private OP / Arbitrum / EEZ rollup. Each entry needs a `chain_type` selector (one of the canonical strings `"ethereum"`, `"op"`, `"eez"`, `"arbitrum"`, or the numeric `C4_CHAIN_TYPE_*` constant) plus the fields required by the corresponding handler.
+
+    Registration happens **lazily on the first request** (`rpc()`, `createProof()`, `verifyProof()`, `getMethodSupport()`) and is deduplicated across every `C4Client` instance that lives in the same process — the C core rejects a re-registration of the same `chain_id`, so client-side deduplication avoids a spurious "chain_id is already registered" error when you construct multiple clients with the same config.
+
+    The per-handler payload schema is documented centrally under [Adding a chain › Registering chain configs at runtime](../../src/chains/adding_a_chain.md#registering-chain-configs-at-runtime); the TypeScript shape is `ChainRegistration` in [`src/types.ts`](./src/types.ts).
+
+    **Ethereum-fork L1 (custom chain):**
+    ```ts
+    new Colibri({
+      chainId: 42,
+      rpcs: ["https://rpc.my-chain.net"],
+      beacon_apis: ["https://beacon.my-chain.net"],
+      chain_configs: [{
+        chain_type: "ethereum",
+        chain_id:   42,
+        genesis_validators_root: "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+        fork_epochs:   [0, 0, 0, 0, 0, 0, 1536],
+        fork_versions: [
+          "0x00000000", "0x01000000", "0x02000000", "0x03000000",
+          "0x04000000", "0x05000000", "0x06000000", "0x07000000"
+        ]
+      }]
+    })
+    ```
+
+    **Private OP rollup:**
+    ```ts
+    new Colibri({
+      chainId: 42069,
+      rpcs: ["https://rpc.my-op-rollup.net"],
+      chain_configs: [{
+        chain_type: "op",
+        chain_id:   42069,
+        sequencer_address: "0x1234567890abcdef1234567890abcdef12345678"
+      }]
+    })
+    ```
+
+    **Custom EEZ rollup:**
+    ```ts
+    new Colibri({
+      chainId: 7777,
+      rpcs: ["https://rpc.my-eez.net"],
+      chain_configs: [{
+        chain_type: "eez",
+        chain_id:   7777,
+        rollup_id:  1,
+        proxy:      "0x1234567890abcdef1234567890abcdef12345678"
+      }]
+    })
+    ```
+
+    **Additional Arbitrum rollup:**
+    ```ts
+    new Colibri({
+      chainId: 888001,
+      rpcs: ["https://rpc.my-arb.net"],
+      chain_configs: [{
+        chain_type: "arbitrum",
+        chain_id:   888001,
+        sequencer_inbox: "0x1234567890abcdef1234567890abcdef12345678"
+      }]
+    })
+    ```
+
+    Multiple registrations (e.g. for an L2 plus its custom L1) are supported by passing several entries in the array. Built-in chain ids (mainnet, sepolia, Base, Arbitrum One, …) always take precedence and cannot be shadowed through `chain_configs`.
 
 
 ## Building

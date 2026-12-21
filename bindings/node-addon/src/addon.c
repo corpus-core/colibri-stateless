@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -358,6 +358,17 @@ static napi_value register_storage(napi_env env, napi_callback_info info) {
 
 /* ── method type ─────────────────────────────────────────────────────── */
 
+// getL1ChainId(chainId) -> bigint
+static napi_value get_l1_chain_id(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  uint64_t chain_id = 0;
+  if (!get_u64(env, argv[0], &chain_id)) return NULL;
+  uint64_t l1 = (uint64_t) c4_get_l1_chain_id_for_l2((chain_id_t) chain_id);
+  napi_value result;
+  NAPI_CALL(env, napi_create_bigint_uint64(env, l1, &result));
+  return result;
+}
+
 // getMethodType(chainId, method, paramsJson | null, flags) -> number
 static napi_value get_method_type(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 4);
@@ -451,14 +462,14 @@ static napi_value free_prover_ctx(napi_env env, napi_callback_info info) {
 
 /* ── verify API ──────────────────────────────────────────────────────── */
 
-// createVerifyCtx(proof, method, argsJson, chainId, checkpoint|null, witnessKeys|null, flags, minLatestBlockTs) -> handle
+// createVerifyCtx(proof, method, argsJson, chainId, checkpoint|null, witnessKeys|null, flags, maxLatestAge) -> handle
 static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 8);
-  bytes_t  proof               = {0};
-  uint64_t chain_id            = 0;
-  uint32_t flags               = 0;
-  uint64_t min_latest_block_ts = 0;
-  bool     ok                  = true;
+  bytes_t  proof          = {0};
+  uint64_t chain_id       = 0;
+  uint32_t flags          = 0;
+  uint64_t max_latest_age = 0;
+  bool     ok             = true;
 
   if (!get_bytes_view(env, argv[0], &proof)) return NULL;
   char* method = get_string(env, argv[1], &ok);
@@ -475,7 +486,7 @@ static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   if (!ok) goto cleanup_fail;
   witness = get_opt_string(env, argv[5], &ok);
   if (!ok) goto cleanup_fail;
-  if (!get_u32(env, argv[6], &flags) || !get_u64(env, argv[7], &min_latest_block_ts)) goto cleanup_fail;
+  if (!get_u32(env, argv[6], &flags) || !get_u64(env, argv[7], &max_latest_age)) goto cleanup_fail;
 
   if (!*method) {
     napi_throw_error(env, NULL, "method cannot be empty");
@@ -502,7 +513,8 @@ static napi_value create_verify_ctx(napi_env env, napi_callback_info info) {
   // method is now owned by the verify ctx (freed in free_ctx)
 
   c4i_verify_set_witness_keys(&ctx->verify, witness);
-  ctx->verify.min_latest_block_ts = min_latest_block_ts;
+  // Relative to the verification's time (`now_ms`, read once by `c4_verify_init`).
+  ctx->verify.max_latest_age = max_latest_age;
 
   safe_free(checkpoint);
   safe_free(witness);
@@ -617,14 +629,14 @@ static napi_value rpc_ctx_set_proxy_urls(napi_env env, napi_callback_info info) 
   return NULL;
 }
 
-// rpcCtxSetMinLatestBlockTs(handle, ts) -> void
-static napi_value rpc_ctx_set_min_latest_block_ts(napi_env env, napi_callback_info info) {
+// rpcCtxSetMaxLatestAge(handle, seconds) -> void
+static napi_value rpc_ctx_set_max_latest_age(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 2);
   ctx_handle_t* handle = unwrap_handle(env, argv[0], HANDLE_RPC);
   if (!handle) return NULL;
-  uint64_t ts = 0;
-  if (!get_u64(env, argv[1], &ts)) return NULL;
-  c4_rpc_ctx_set_min_latest_block_ts((c4_rpc_ctx_t*) handle->ptr, ts);
+  uint64_t max_latest_age = 0;
+  if (!get_u64(env, argv[1], &max_latest_age)) return NULL;
+  c4_rpc_ctx_set_max_latest_age((c4_rpc_ctx_t*) handle->ptr, max_latest_age);
   return NULL;
 }
 
@@ -656,7 +668,13 @@ static napi_value req_set_response(napi_env env, napi_callback_info info) {
   // (mirrors `copy_to_c` in the WASM binding). The request owns the copy.
   uint8_t* copy = safe_malloc(data.len + 1);
   if (data.len) memcpy(copy, data.data, data.len);
-  copy[data.len]           = 0;
+  copy[data.len] = 0;
+  // Same rules as c4_req_set_response(): replace (not leak) an earlier response and
+  // drop its validation state, since the new data has not been validated yet.
+  if (req->response.data) safe_free(req->response.data);
+  req->validated           = false;
+  req->result_len          = 0;
+  req->result_src          = NULL;
   req->response            = bytes(copy, data.len);
   req->response_node_index = (uint16_t) node_index;
   return NULL;
@@ -696,6 +714,15 @@ static napi_value set_checkpoint(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+// setFixedTime(unixSeconds) -> void
+static napi_value set_fixed_time(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  uint64_t unix_seconds = 0;
+  if (!get_u64(env, argv[0], &unix_seconds)) return NULL;
+  c4_set_fixed_time(unix_seconds);
+  return NULL;
+}
+
 // resetCaches() -> void
 static napi_value reset_caches(napi_env env, napi_callback_info info) {
   (void) env;
@@ -704,18 +731,29 @@ static napi_value reset_caches(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-// decodeProof(data: Uint8Array) -> JSON string | null
+// configureChain(conf) -> string | null
+// Returns the error message (as JS string) on failure; otherwise null.
+static napi_value configure_chain(napi_env env, napi_callback_info info) {
+  GET_ARGS(env, info, 1);
+  bool  ok   = true;
+  char* conf = get_string(env, argv[0], &ok);
+  if (!ok) return NULL;
+  char* err = c4_configure_chain(conf);
+  safe_free(conf);
+  // make_owned_string returns napi null when passed NULL and frees the
+  // allocation on success; both paths are fine because the malloc'd string
+  // from c4_configure_chain uses the same allocator as safe_free (`free`).
+  return make_owned_string(env, err);
+}
+
+// decodeProof(data: Uint8Array) -> JSON status string: {"result": <proof>} or {"error": "<message>"}
+// The proof comes from outside (a prover), so it is checked before the JSON encoder
+// walks it: see `c4i_decode_proof`, shared with the C API and the WASM binding.
 static napi_value decode_proof(napi_env env, napi_callback_info info) {
   GET_ARGS(env, info, 1);
   bytes_t data = {0};
   if (!get_bytes_view(env, argv[0], &data)) return NULL;
-  const ssz_def_t* def = c4_get_req_type_from_req(data);
-  if (!def) {
-    napi_value result;
-    NAPI_CALL(env, napi_get_null(env, &result));
-    return result;
-  }
-  return make_owned_string(env, bprintf(NULL, "%Z", (ssz_ob_t) {.def = def, .bytes = data}));
+  return make_owned_string(env, c4i_decode_proof(data));
 }
 
 // version() -> number
@@ -734,6 +772,7 @@ static napi_value init(napi_env env, napi_value exports) {
     napi_callback fn;
   } functions[] = {
       {"getMethodType", get_method_type},
+      {"getL1ChainId", get_l1_chain_id},
       {"createProverCtx", create_prover_ctx},
       {"executeProverCtx", execute_prover_ctx},
       {"getProof", get_proof},
@@ -746,11 +785,13 @@ static napi_value init(napi_env env, napi_value exports) {
       {"freeRpcCtx", free_rpc_ctx},
       {"rpcCtxSetWitnessKeys", rpc_ctx_set_witness_keys},
       {"rpcCtxSetProxyUrls", rpc_ctx_set_proxy_urls},
-      {"rpcCtxSetMinLatestBlockTs", rpc_ctx_set_min_latest_block_ts},
+      {"rpcCtxSetMaxLatestAge", rpc_ctx_set_max_latest_age},
       {"reqSetResponse", req_set_response},
       {"reqSetError", req_set_error},
       {"setCheckpoint", set_checkpoint},
+      {"setFixedTime", set_fixed_time},
       {"resetCaches", reset_caches},
+      {"configureChain", configure_chain},
       {"decodeProof", decode_proof},
       {"registerStorage", register_storage},
       {"version", version},

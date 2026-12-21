@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -40,6 +40,7 @@ import { module_dir } from './wasm.js';
 
 type NativeBinding = {
     getMethodType(chainId: bigint, method: string, paramsJson: string | null, flags: number): number;
+    getL1ChainId(chainId: bigint): bigint;
 
     createProverCtx(method: string, argsJson: string, chainId: bigint, flags: number): unknown;
     executeProverCtx(ctx: unknown): string;
@@ -48,7 +49,7 @@ type NativeBinding = {
 
     createVerifyCtx(proof: Uint8Array, method: string, argsJson: string, chainId: bigint,
         trustedCheckpoint: string | null, witnessKeys: string | null,
-        flags: number, minLatestBlockTs: bigint): unknown;
+        flags: number, maxLatestAgeSeconds: bigint): unknown;
     verifyProof(ctx: unknown): string;
     freeVerifyCtx(ctx: unknown): void;
 
@@ -57,14 +58,16 @@ type NativeBinding = {
     freeRpcCtx(ctx: unknown): void;
     rpcCtxSetWitnessKeys(ctx: unknown, keys: string | null): void;
     rpcCtxSetProxyUrls(ctx: unknown, rpcUrls: string | null, beaconUrls: string | null): void;
-    rpcCtxSetMinLatestBlockTs(ctx: unknown, ts: bigint): void;
+    rpcCtxSetMaxLatestAge(ctx: unknown, maxLatestAgeSeconds: bigint): void;
+    setFixedTime(unixSeconds: bigint): void;
 
     reqSetResponse(reqPtr: string, data: Uint8Array, nodeIndex: number): void;
     reqSetError(reqPtr: string, error: string, nodeIndex: number): void;
 
     setCheckpoint(chainId: bigint, checkpoint: string | null): void;
     resetCaches(): void;
-    decodeProof(data: Uint8Array): string | null;
+    configureChain(conf: string): string | null;
+    decodeProof(data: Uint8Array): string;
     registerStorage(storage: Storage): void;
     version(): number;
 };
@@ -99,6 +102,7 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
         kind: 'native',
 
         getMethodType: binding.getMethodType,
+        getL1ChainId: (chainId) => binding.getL1ChainId(chainId),
 
         createProverCtx: binding.createProverCtx,
         executeProverCtx(ctx: CtxHandle): RuntimeStatus {
@@ -119,10 +123,12 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
         freeRpcCtx: binding.freeRpcCtx,
         rpcCtxSetProxyUrls: binding.rpcCtxSetProxyUrls,
         rpcCtxSetWitnessKeys: binding.rpcCtxSetWitnessKeys,
-        rpcCtxSetMinLatestBlockTs: binding.rpcCtxSetMinLatestBlockTs,
+        rpcCtxSetMaxLatestAge: binding.rpcCtxSetMaxLatestAge,
 
         setCheckpoint: binding.setCheckpoint,
         resetCaches: binding.resetCaches,
+        setFixedTime: binding.setFixedTime,
+        configureChain: binding.configureChain,
 
         reqSetResponse: (req: DataRequest, data: Uint8Array, nodeIndex: number) =>
             binding.reqSetResponse(String(req.req_ptr), data, nodeIndex),
@@ -130,9 +136,10 @@ function createNativeRuntime(binding: NativeBinding): C4Runtime {
             binding.reqSetError(String(req.req_ptr), error, nodeIndex),
 
         decodeProof(proof: Uint8Array): any {
-            const json = binding.decodeProof(proof);
-            if (!json) throw new Error('Unknown proof format');
-            return JSON.parse(json);
+            // `{"result": <proof>}` or `{"error": "<why the proof was rejected>"}`
+            const status = JSON.parse(binding.decodeProof(proof));
+            if (status.error) throw new Error(status.error);
+            return status.result;
         },
 
         registerStorage: binding.registerStorage,

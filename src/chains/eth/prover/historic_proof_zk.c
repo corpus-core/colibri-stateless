@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -21,9 +21,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "../server/period_store_files.h"
 #include "beacon_types.h"
 #include "historic_proof.h"
+#include "period_store_paths.h"
 #include "prover.h"
 #include <stdlib.h>
 #include <string.h>

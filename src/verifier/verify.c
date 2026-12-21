@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -23,6 +23,7 @@
 
 #include "verify.h"
 #include "../util/json.h"
+#include "../util/plugin.h"
 #include "../util/ssz.h"
 #include VERIFIERS_PATH
 #include <stdlib.h>
@@ -62,7 +63,7 @@ c4_status_t c4_verify_init(verify_ctx_t* ctx, bytes_t request_bytes, char* metho
     if (method_type == METHOD_UNDEFINED)
       THROW_ERROR("method not known");
     else if (method_type == METHOD_NOT_SUPPORTED)
-      THROW_ERROR("method not supported");
+      THROW_ERROR_WITH("method %s not supported (not implemented or disabled at build time)", method);
     else if (method_type == METHOD_PROOFABLE)
       THROW_ERROR("missing proof!");
     INIT_EMPTY_SSZ_OBJ(ctx->data);
@@ -82,8 +83,19 @@ c4_status_t c4_verify_init(verify_ctx_t* ctx, bytes_t request_bytes, char* metho
   ctx->chain_id = chain_id;
   ctx->method   = method;
   ctx->args     = args;
-  ctx->flags    = flags;
+  // The one clock read of this verification: every time comparison uses `ctx->now_ms`.
+  ctx->now_ms = c4_now_ms();
+  // The data of a request is a view into the request. Ownership is only taken by the verifier
+  // when it builds the result itself, so FREE_DATA is never accepted from the host.
+  // INNER_BLOCK is set only while `c4_verify_block` is on the stack; a host bit must not
+  // suppress the finalized-tag check.
+  ctx->flags = flags & ~((verify_flags_t) (VERIFY_FLAG_FREE_DATA | VERIFY_FLAG_INNER_BLOCK));
   return C4_SUCCESS;
+}
+
+uint64_t c4_verify_now_ms(verify_ctx_t* ctx) {
+  if (!ctx->now_ms) ctx->now_ms = c4_now_ms();
+  return ctx->now_ms;
 }
 
 c4_status_t c4_verify_from_bytes(verify_ctx_t* ctx, bytes_t request_bytes, char* method, json_t args, chain_id_t chain_id) {

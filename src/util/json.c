@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -420,6 +420,17 @@ bytes_t json_as_bytes(json_t value, buffer_t* buffer) {
   return buffer->data;
 }
 
+bool json_as_bytes32(json_t value, uint8_t out[32]) {
+  uint8_t  word[32] = {0};
+  buffer_t word_buf = stack_buffer(word);
+  memset(out, 0, 32);
+  if (value.type != JSON_TYPE_STRING) return false;
+  bytes_t raw = json_as_bytes(value, &word_buf);
+  if (!raw.data || !raw.len || raw.len > 32) return false;
+  memcpy(out + 32 - raw.len, raw.data, raw.len);
+  return true;
+}
+
 bool json_as_bool(json_t value) {
   return value.type == JSON_TYPE_BOOLEAN && value.start && value.start[0] == 't';
 }
@@ -439,8 +450,12 @@ char* json_new_string(json_t parent) {
 }
 
 bool json_equal_string(json_t value, const char* str) {
+  // JSON strings store the opening/closing quotes in `value.start` / `value.len`,
+  // so the comparable payload is `value.start + 1` with length `value.len - 2`.
+  // The caller passes the plain, unquoted C literal.
   if (!str || !value.start) return false;
-  int len = strlen(str);
-  if (len < 2) return false; // Prevent underflow
-  return value.type == JSON_TYPE_STRING && value.len == len - 2 && memcmp(value.start + 1, str, value.len - 2) == 0;
+  if (value.type != JSON_TYPE_STRING || value.len < 2) return false;
+  size_t inner = (size_t) value.len - 2;
+  size_t len   = strlen(str);
+  return inner == len && memcmp(value.start + 1, str, inner) == 0;
 }

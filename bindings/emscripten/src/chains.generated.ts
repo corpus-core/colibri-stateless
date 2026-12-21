@@ -104,4 +104,140 @@ export const default_config: {
     ],
     pollingInterval: 12000,
   },
+  '696991': { // rollupx
+    alias: ["rollupx","0xaa29f"],
+    rpcs: [
+      "https://rollupx.colibri-proof.tech/execution",
+      "https://rollupx.eez.dev/rpc/l2",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://rollupx.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 2000,
+  },
+  '42161': { // arbitrum
+    alias: ["arbitrum","arb1","0xa4b1"],
+    rpcs: [
+      "https://arbitrum.colibri-proof.tech/execution",
+      "https://arb1.arbitrum.io/rpc",
+      "https://arbitrum-one-rpc.publicnode.com",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://arbitrum.colibri-proof.tech"],
+    checkpointz: [
+      "https://sync-mainnet.beaconcha.in",
+      "https://mainnet.checkpoint.sigp.io",
+    ],
+    pollingInterval: 1000,
+  },
+  '8453': { // base
+    alias: ["base","0x2105"],
+    rpcs: [
+      "https://base.colibri-proof.tech/execution",
+      "https://mainnet.base.org",
+      "https://base-rpc.publicnode.com",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://base.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 200,
+  },
+  '10': { // optimism
+    alias: ["optimism","op","op-mainnet","0xa"],
+    rpcs: [
+      "https://optimism.colibri-proof.tech/execution",
+      "https://mainnet.optimism.io",
+      "https://optimism-rpc.publicnode.com",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://optimism.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 2000,
+  },
+  '130': { // unichain
+    alias: ["unichain","0x82"],
+    rpcs: [
+      "https://unichain.colibri-proof.tech/execution",
+      "https://mainnet.unichain.org",
+      "https://unichain-rpc.publicnode.com",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://unichain.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 1000,
+  },
+  '7777777': { // zora
+    alias: ["zora","0x76adf1"],
+    rpcs: [
+      "https://zora.colibri-proof.tech/execution",
+      "https://rpc.zora.energy",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://zora.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 2000,
+  },
+  '57073': { // ink
+    alias: ["ink","0xdef1"],
+    rpcs: [
+      "https://ink.colibri-proof.tech/execution",
+      "https://rpc-gel.inkonchain.com",
+    ],
+    beacon_apis: [
+      "https://mainnet.colibri-proof.tech/consensus",
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+    ],
+    prover: ["https://ink.colibri-proof.tech"],
+    checkpointz: [
+      "https://gateway.tenderly.co/public/mainnet",
+      "https://ethereum-beacon-api.publicnode.com",
+      "https://mainnet.colibri-proof.tech/consensus",
+    ],
+    pollingInterval: 1000,
+  },
 };

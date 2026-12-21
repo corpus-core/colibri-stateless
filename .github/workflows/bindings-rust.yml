@@ -2,6 +2,12 @@ name: Rust CI
 
 on:
   workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       CARGO_REGISTRY_TOKEN:
         required: false
@@ -17,23 +23,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset: colibri-native-x86_64-unknown-linux-gnu.tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: colibri-native-aarch64-apple-darwin.tar.gz
-          # macos-13 was retired on 2025-12-04; macos-15-intel is the
-          # last GitHub-hosted x86_64 macOS image (until August 2027).
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: colibri-native-x86_64-apple-darwin.tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: colibri-native-x86_64-pc-windows-msvc.tar.gz
+        # Targets (asset = colibri-native-<target>.tar.gz):
+        #   ubuntu-latest  -> x86_64-unknown-linux-gnu
+        #   macos-latest   -> aarch64-apple-darwin
+        #   macos-15-intel -> x86_64-apple-darwin
+        #     (macos-13 was retired on 2025-12-04; macos-15-intel is the
+        #      last GitHub-hosted x86_64 macOS image (until August 2027).)
+        #   windows-latest -> x86_64-pc-windows-msvc
+        # Reduced (PR) runs skip both macOS targets; release assets are only
+        # uploaded from tags, which always build every target.
+        include: ${{ fromJSON(inputs.reduce_macos && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]' || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"colibri-native-x86_64-unknown-linux-gnu.tar.gz"},{"os":"macos-latest","target":"aarch64-apple-darwin","asset":"colibri-native-aarch64-apple-darwin.tar.gz"},{"os":"macos-15-intel","target":"x86_64-apple-darwin","asset":"colibri-native-x86_64-apple-darwin.tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","asset":"colibri-native-x86_64-pc-windows-msvc.tar.gz"}]') }}
 
     runs-on: ${{ matrix.os }}
+
+    # build.rs keeps its CMake tree under OUT_DIR unless told otherwise;
+    # the packaging steps below collect the archives from this directory.
+    env:
+      COLIBRI_CMAKE_BUILD_DIR: ${{ github.workspace }}/build-rust/${{ matrix.target }}
 
     steps:
       - name: Checkout Repository
@@ -157,8 +163,39 @@ jobs:
       - name: cargo build (release)
         working-directory: bindings/rust
         shell: bash
-        # CHAIN_OP=ON is set in build.rs so cargo test can verify OP-Stack fixtures.
+        # The `op` feature is on by default so cargo test can verify
+        # OP-Stack fixtures.
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: cargo build (no default features, Ethereum-only)
+        working-directory: bindings/rust
+        shell: bash
+        # Guards the `--no-default-features` link path (CHAIN_OP=OFF,
+        # PROVER=OFF: a verifier-only C core) for consumers that only
+        # verify Ethereum L1, on every target of the matrix.
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features
+
+      - name: cargo test (no default features, verifier-only)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: bindings/rust
+        shell: bash
+        # The verifier-only C core: the shared fixture suite verifies the
+        # fixtures served by a remote prover end to end (those under
+        # test/data/op_* and those that need a local proof are skipped),
+        # and remote_proof_failure checks that a failed remote proof is
+        # not proven locally. The suite runs through the `Colibri` client,
+        # so `http` stays on.
+        run: cargo test --release --target ${{ matrix.target }} --no-default-features --features http -- --test-threads=1
+
+      - name: cargo test (no default features)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: bindings/rust
+        shell: bash
+        # Everything that builds without `http`, `op` and `prover`,
+        # doctests included: the crate for hosts that do their own I/O.
+        # The shared fixture suite needs the `http` client and is skipped
+        # here; the step above runs it.
+        run: cargo test --release --target ${{ matrix.target }} --no-default-features -- --test-threads=1
 
       - name: cargo test (release)
         working-directory: bindings/rust
@@ -315,13 +352,45 @@ jobs:
           PY
           grep '^version' Cargo.toml
 
+      - name: Download All Native Archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rust-native-*
+          path: native-archives/
+          merge-multiple: true
+
+      - name: Pin native archive checksums
+        # build.rs links a downloaded release archive only if its SHA-256 matches this
+        # file. It is hashed from the very archives `publish-release-assets` uploaded,
+        # and crates.io content is immutable, so a replaced release asset is rejected.
+        run: |
+          set -euo pipefail
+          out=bindings/rust/native-checksums.txt
+          : > "$out"
+          for archive in native-archives/colibri-native-*.tar.gz; do
+            name=$(basename "$archive")
+            digest=$(sha256sum "$archive" | awk '{print $1}')
+            # Cross-check the sidecar written by the build job.
+            sidecar=$(awk '{print $1}' "$archive.sha256" | tr 'A-F' 'a-f')
+            if [ "$digest" != "$sidecar" ]; then
+              echo "SHA-256 of $name ($digest) does not match its sidecar ($sidecar)"
+              exit 1
+            fi
+            echo "$digest  $name" >> "$out"
+          done
+          test -s "$out"
+          cat "$out"
+
       - name: cargo package (dry-run)
         working-directory: bindings/rust
         env:
           # Skip the native build during `cargo package` -- the crate on
           # crates.io downloads prebuilt archives at build time.
           COLIBRI_SKIP_NATIVE: "1"
-        run: cargo package --allow-dirty --no-verify
+        run: |
+          cargo package --allow-dirty --no-verify
+          # The pinned checksums must ship in the crate, or build.rs refuses to download.
+          cargo package --allow-dirty --no-verify --list | grep -qx native-checksums.txt
 
       - name: cargo publish
         if: env.CARGO_REGISTRY_TOKEN != ''

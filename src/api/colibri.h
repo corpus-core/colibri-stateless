@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025,2026 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -32,6 +32,11 @@ typedef struct {
   uint8_t* data;
 } bytes_t;
 #define BYTES_T_DEFINED
+#endif
+
+#ifndef C4_CHAIN_ID_T_DEFINED
+#define C4_CHAIN_ID_T_DEFINED
+typedef uint64_t chain_id_t;
 #endif
 
 // : APIs
@@ -925,6 +930,10 @@ void c4_free_prover_ctx(prover_t* ctx);
  * **Memory Management**: The data is **copied** by this function. The caller retains ownership
  * of the input data and is responsible for freeing it if needed.
  *
+ * The copy is always NUL-terminated: one extra byte after `data.len` is set to `0` (not counted
+ * in the length). The host does not need to terminate the data itself, and the JSON parser
+ * cannot read past the end of the response, even if the response is invalid or truncated JSON.
+ *
  * @param req_ptr Opaque request pointer from the "req_ptr" field in the JSON status
  * @param data The response data as bytes_t (will be copied)
  * @param node_index Index of the node that provided this response (0-15, used for exclude_mask)
@@ -1004,11 +1013,17 @@ void c4_req_set_error(void* req_ptr, char* error, uint16_t node_index);
  * @param trusted_checkpoint Optional trusted checkpoint as hex string (0x-prefixed, 66 chars),
  *                           or NULL/empty string to use the default checkpoint for this chain
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF`.
  *              `VERIFY_FLAG_SKIP_WSP_CHECK` disables the Weak Subjectivity Period anchor
  *              against `checkpointz` for prover-supplied or self-fetched sync committee
  *              data. SECURITY: only safe when another trust anchor (witness signatures,
- *              hard-coded checkpoint, signed package) is in place. Use `0` for default.
+ *              hard-coded checkpoint, signed package) is in place.
+ *              `VERIFY_FLAG_ACCEPT_ZK_PROOF` allows a prover-supplied `ZKSyncData` section.
+ *              Without it the verifier rejects ZK sync data. Set it only when the host
+ *              also requested a ZK sync proof. `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              disables the automatic Beacon-API `/eth/v1/config/fork_schedule` refresh
+ *              (used by recorded-fixture tests that lack a mock response). Use `0` for default.
  * @return A new verification context pointer, or NULL if creation failed
  *
  * **Trusted Checkpoints**:
@@ -1143,13 +1158,72 @@ void c4_verify_free_ctx(void* ctx);
  * `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction` when the
  * request uses the `"latest"` block tag. Pass `0` to disable the check.
  * The host typically computes `ts = now - max_age_seconds` from the platform
- * wallclock; the C library never reads the wallclock itself so the check
- * works the same way on native, WASM, and embedded targets.
+ * wallclock. The check itself reads no clock: it compares against `ts`, so it
+ * works the same way on native, WASM, and embedded targets. To bound the age
+ * relative to the verification's time instead (read once when the context is
+ * created, see `c4_verify_set_now_ms`), use `c4_verify_set_max_latest_age`.
  *
  * @param ctx The verification context created by `c4_verify_create_ctx()`
  * @param ts Lower bound as Unix timestamp in seconds (`0` disables the check)
  */
 void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
+
+/**
+ * Sets the maximum age of the block of a `"latest"` request, relative to the verification's time.
+ *
+ * The verifier rejects a `"latest"` proof whose `block.timestamp` is older than
+ * `now - max_age_seconds`, where `now` is the time of this verification (`c4_verify_set_now_ms`;
+ * by default the verifier's clock `c4_now_ms` when the context was created). The bound is
+ * computed when the block is checked, so it does not matter whether the age or the time is set
+ * first, and a verification that takes long is still checked against the time it started.
+ * With `c4_verify_set_min_latest_block_ts` set as well, the stricter bound applies. A time
+ * before 2020 (a device clock that was never set) fails the check instead of accepting every
+ * block. `0` disables it.
+ *
+ * @param ctx The verification context created by `c4_verify_create_ctx()`
+ * @param max_age_seconds how old the block of a `"latest"` request may be, in seconds (`0` disables the check)
+ */
+void c4_verify_set_max_latest_age(void* ctx, uint64_t max_age_seconds);
+
+/**
+ * Sets the time of this verification, in Unix milliseconds.
+ *
+ * `c4_verify_create_ctx` reads the verifier's clock (`c4_now_ms`) once; every time comparison
+ * of the verification (the `"latest"` bound of `c4_verify_set_max_latest_age`, the age of the
+ * PAP transaction cache and of its pending list) uses that value, across all
+ * `C4_PENDING` rounds. A host that verifies recorded proofs sets the time of the recording per
+ * context, without changing the process-wide clock (`c4_set_fixed_time`), so verifications at
+ * different times can run side by side. Set it before the first `c4_verify_execute_json_status`.
+ * `0` keeps the current value.
+ *
+ * @param ctx The verification context created by `c4_verify_create_ctx()`
+ * @param now_ms the verification's time in Unix milliseconds
+ */
+void c4_verify_set_now_ms(void* ctx, uint64_t now_ms);
+
+/**
+ * Decodes a proof (an SSZ `C4Request`) into JSON, without verifying it.
+ *
+ * The type is read from the proof's own header, as `c4_verify_create_ctx()` reads it, and the
+ * proof is checked as an SSZ object of that type (`ssz_is_valid`, recursively) before it is
+ * encoded. The WASM binding's `c4w_decode_proof` is this function.
+ *
+ * The answer is a JSON status object, like the `*_execute_json_status` functions return:
+ *
+ * - `{"result": <proof>}`: the decoded proof, a JSON object with the `C4Request` fields
+ *   (`version`, `data`, `proof`, `sync_data`);
+ * - `{"error": "<message>"}`: the proof was rejected, either because its header names no
+ *   known proof type (`Unknown proof format: ...`) or because the bytes are not a valid SSZ
+ *   object of that type (`Invalid proof: ...`, with the message of `ssz_is_valid`).
+ *
+ * The bindings parse it and return the proof or raise an error with the message.
+ *
+ * **Memory Management**: The returned string must be freed by the caller using `free()`.
+ *
+ * @param proof the proof bytes
+ * @return the JSON status string, never NULL (formerly NULL when the proof was rejected)
+ */
+char* c4_decode_proof(bytes_t proof);
 
 /**
  * Queries whether a specific RPC method is supported and how it should be handled.
@@ -1163,7 +1237,11 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
  * @param params The method parameters as a JSON array string (e.g., `[{"to":"0x...","data":"0x..."}, "latest"]`),
  *               or NULL if not available. Used in PAP mode to check cached data availability.
  * @param flags Verify flags bitmask. Common values: `2` = `VERIFY_FLAG_PAP`,
- *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`. Use `0` for default.
+ *              `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`,
+ *              `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`;
+ *              without it ZK sync data is rejected), `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE`
+ *              (skip the Beacon-API fork-schedule refresh; recorded-fixture tests only).
+ *              Use `0` for default.
  * @return Method support type (see table below)
  *
  * **Return Values**:
@@ -1225,6 +1303,31 @@ int c4_get_method_support(uint64_t chain_id, char* method, char* params, uint32_
  */
 uint32_t c4_get_current_version_number(void);
 
+/**
+ * Returns the L1 chain id that settles `chain`.
+ *
+ * Hosts call this to pick the RPC list for a data request whose `chain_id`
+ * is not the chain the client was configured with. The HTTP body of that
+ * request is unchanged; only the chosen node list differs.
+ *
+ * EEZ (Ethereum Economic Zone) L2s have a different L1: their block hash
+ * is proven by a storage proof on that L1, so the client also issues prover,
+ * beacon and checkpoint requests with the L1 chain id. Arbitrum One uses the
+ * same L1 for the batch-poster account proof. Every other chain (L1s and
+ * OP-Stack L2s) is returned unchanged, which means no request of such
+ * a client is ever routed to an L1 list.
+ *
+ * | `chain`                  | result                    |
+ * |--------------------------|---------------------------|
+ * | RollupX (`0xaa29f`)      | Ethereum mainnet (`1`)    |
+ * | Arbitrum One (`42161`)   | Ethereum mainnet (`1`)    |
+ * | anything else            | `chain`                   |
+ *
+ * @param chain client chain id (prover, verifier, or RPC context)
+ * @return L1 chain id for an EEZ L2 or Arbitrum One, otherwise `chain` itself
+ */
+chain_id_t c4_get_l1_chain_id_for_l2(chain_id_t chain);
+
 // :: Unified RPC API
 //
 // The unified RPC API combines method type detection, proof generation (local or remote),
@@ -1257,7 +1360,13 @@ uint32_t c4_get_current_version_number(void);
  *                     `64` = `VERIFY_FLAG_OBLIVIOUS`, `128` = `VERIFY_FLAG_SKIP_WSP_CHECK`
  *                     (SECURITY: disables the Weak Subjectivity Period anchor; only safe with an
  *                     alternative trust anchor such as witness signatures or a hard-coded checkpoint),
- *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage).
+ *                     `1024` = `VERIFY_FLAG_PERSIST_HEADER_CACHE` (reload/save EL header cache from storage),
+ *                     `4096` = `VERIFY_FLAG_ACCEPT_ZK_PROOF` (allow prover-supplied `ZKSyncData`),
+ *                     `8192` = `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (skip the Beacon-API fork-schedule refresh;
+ *                     recorded-fixture tests only),
+ *                     `16384` = `VERIFY_FLAG_NO_LOCAL_FALLBACK` (a failed remote proof ends the context
+ *                     with an error instead of being replaced by a local proof from the configured RPC
+ *                     and Beacon endpoints; always so in a build without the prover).
  * @param prover_mode proof generation mode: 0 = local, 1 = remote, 2 = hybrid (header proof from server, execution data from RPC provider)
  * @return A new RPC context pointer, or NULL if creation failed
  *
@@ -1282,10 +1391,52 @@ void* c4_create_rpc_ctx(char* method, char* params, uint64_t chain_id, uint32_t 
  * Call this once before any verification if the host has a known checkpoint.
  * The checkpoint persists across all prover/verifier/RPC contexts for the chain.
  *
+ * A checkpoint is a beacon block root. For an L2 that settles on L1 (EEZ, Arbitrum One)
+ * it is stored for the L1 chain (`c4_get_l1_chain_id_for_l2(chain_id)`), whose sync
+ * committee the L2 proofs are verified against.
+ *
  * @param chain_id target chain ID
  * @param trusted_checkpoint hex string with "0x" prefix (66 chars total), or NULL (no-op)
  */
 void c4_set_checkpoint(uint64_t chain_id, const char* trusted_checkpoint);
+
+/**
+ * Fixes the verifier's clock (`c4_now_ms`), in Unix seconds; 0 (the default) uses the clock set
+ * with `c4_set_clock`, or the system clock.
+ *
+ * The clock is read once per context, when it is created (`c4_create_rpc_ctx`,
+ * `c4_verify_create_ctx`), and that time is used for every time comparison of the context: the
+ * `"latest"` bound (`c4_rpc_set_max_latest_age` / `c4_verify_set_max_latest_age`), the PAP
+ * transaction cache and its pending list, the fork-schedule cache (its 24h TTL and the time a
+ * schedule was fetched) and the Arbitrum batch poster's age. A test, or a host that replays
+ * recorded traffic, sets it to the instant the traffic was recorded, so the same input gives
+ * the same data requests and the same stored bytes.
+ *
+ * It is process-wide and affects every context created afterwards: a fixed time in the past
+ * lets the `"latest"` check accept blocks that are older than the maximum age, and keeps the
+ * caches' TTLs from ever expiring. It is meant for tests and replays: a non-zero value is
+ * logged as a warning. To give a single request its own time, use `c4_rpc_set_now_ms` /
+ * `c4_verify_set_now_ms` instead.
+ *
+ * @param unix_seconds the fixed time, or 0 for the system clock
+ */
+void c4_set_fixed_time(uint64_t unix_seconds);
+
+/**
+ * Replaces the system clock the verifier reads (`c4_now_ms`) with a clock of the host's; NULL
+ * (the default) goes back to the system clock.
+ *
+ * For a host whose time comes from elsewhere: an embedded device without a real-time clock, a
+ * sandbox, a network time the host trusts more than the device's. `clock` returns the current
+ * Unix time in milliseconds and is called with `user_data`, once per context when it is
+ * created, from the thread that creates it: with contexts on several threads it must be
+ * thread-safe. A time fixed with `c4_set_fixed_time` takes precedence. It is process-wide and
+ * not synchronized: set it once, before contexts are created.
+ *
+ * @param clock the host's clock (Unix milliseconds), or NULL for the system clock
+ * @param user_data passed to `clock` on each call
+ */
+void c4_set_clock(uint64_t (*clock)(void* user_data), void* user_data);
 
 /**
  * Clears all in-process prover and verifier caches.
@@ -1327,13 +1478,47 @@ void c4_rpc_set_proxy_urls(void* ctx, const char* rpc_urls, const char* beacon_u
  * `eth_call`, `eth_estimateGas`, and `colibri_simulateTransaction` when the
  * request uses the `"latest"` block tag. Pass `0` to disable the check.
  * The host typically computes `ts = now - max_age_seconds` from the platform
- * wallclock; the C library never reads the wallclock itself so the check
- * works the same way on native, WASM, and embedded targets.
+ * wallclock. The check itself reads no clock: it compares against `ts`, so it
+ * works the same way on native, WASM, and embedded targets. To bound the age
+ * relative to the request's time instead (read once when the context is
+ * created, see `c4_rpc_set_now_ms`), use `c4_rpc_set_max_latest_age`.
  *
  * @param ctx The RPC context created by `c4_create_rpc_ctx()`
  * @param ts Lower bound as Unix timestamp in seconds (`0` disables the check)
  */
 void c4_rpc_set_min_latest_block_ts(void* ctx, uint64_t ts);
+
+/**
+ * Sets the maximum age of the block of a `"latest"` request, relative to the request's time.
+ *
+ * The verifier rejects a `"latest"` proof whose `block.timestamp` is older than
+ * `now - max_age_seconds`, where `now` is the time of this request (`c4_rpc_set_now_ms`; by
+ * default the verifier's clock `c4_now_ms` when the context was created). A request that takes
+ * long to answer (a busy prover, a large `eth_getLogs` or `eth_call`) is still checked against
+ * the time it started, so a slow answer does not fail the check. With
+ * `c4_rpc_set_min_latest_block_ts` set as well, the stricter bound applies. A time before 2020
+ * (a device clock that was never set) fails the check instead of accepting every block. `0`
+ * disables it.
+ *
+ * @param ctx The RPC context created by `c4_create_rpc_ctx()`
+ * @param max_age_seconds how old the block of a `"latest"` request may be, in seconds (`0` disables the check)
+ */
+void c4_rpc_set_max_latest_age(void* ctx, uint64_t max_age_seconds);
+
+/**
+ * Sets the time of this request, in Unix milliseconds.
+ *
+ * `c4_create_rpc_ctx` reads the verifier's clock (`c4_now_ms`) once; every time comparison of
+ * the request uses that value: the fork-schedule cache's TTL, the batch poster's age, and all
+ * checks of the verifier it starts (the `"latest"` bound, the PAP cache). A host that replays
+ * recorded traffic sets the time of the recording per request, without changing the
+ * process-wide clock (`c4_set_fixed_time`), so requests at different times can run side by side.
+ * Set it before the first `c4_rpc_execute_json_status`. `0` keeps the current value.
+ *
+ * @param ctx The RPC context created by `c4_create_rpc_ctx()`
+ * @param now_ms the request's time in Unix milliseconds
+ */
+void c4_rpc_set_now_ms(void* ctx, uint64_t now_ms);
 
 /**
  * Executes one step of the unified RPC state machine.
@@ -1388,3 +1573,40 @@ char* c4_rpc_execute_json_status(void* ctx);
  * @param ctx The RPC context to free (may be NULL, in which case this is a no-op)
  */
 void c4_free_rpc_ctx(void* ctx);
+
+/**
+ * Registers a chain configuration at runtime from a JSON blob.
+ *
+ * The JSON must be an object with a `"chain_type"` field that selects which
+ * chain-type-specific handler receives the rest of the payload. `chain_type`
+ * accepts either a numeric `C4_CHAIN_TYPE_*` constant or one of the canonical
+ * string selectors `"ethereum"`, `"op"`, `"eez"`, `"arbitrum"`. The remaining
+ * fields are forwarded unchanged to the handler; see the per-chain schema in
+ * `src/chains/<chain>/...` or the Adding-a-chain documentation for the exact
+ * layout (e.g. for Ethereum: `chain_id`, `genesis_validators_root`,
+ * `fork_epochs`, `fork_versions`, plus optional blob-schedule fields).
+ *
+ * The handler owns heap-allocated copies of every inner table for the
+ * lifetime of the process; the caller may free its input immediately.
+ * Chains baked into the core (mainnet / sepolia / gnosis / OP mainnet /
+ * Arbitrum One / …) always take precedence over runtime entries.
+ *
+ * Example:
+ * ```json
+ * {
+ *   "chain_type": "ethereum",
+ *   "chain_id":   42,
+ *   "genesis_validators_root": "0x4b363db9...",
+ *   "fork_epochs":   [0, 0, 0, 0, 0, 0, 1536],
+ *   "fork_versions": [
+ *     "0x00000000", "0x01000000", "0x02000000", "0x03000000",
+ *     "0x04000000", "0x05000000", "0x06000000", "0x07000000"
+ *   ]
+ * }
+ * ```
+ *
+ * @param conf JSON object as C string (see schema above and per-chain docs)
+ * @return `NULL` on success; otherwise a dynamically allocated error message
+ *         the caller must free with `free()`.
+ */
+char* c4_configure_chain(const char* conf);

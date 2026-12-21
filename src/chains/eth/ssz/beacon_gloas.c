@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 corpus.core
+ * Copyright (c) 2025,2026 corpus.core GmbH
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
  * this software and associated documentation files (the "Software"), to deal in
@@ -64,6 +64,22 @@ const ssz_def_t GLOAS_LIGHT_CLIENT_UPDATE[7] = {
     SSZ_VECTOR("finalityBranch", ssz_bytes32, 9), // depth 9 in Gloas
     SSZ_CONTAINER("syncAggregate", SYNC_AGGREGATE),
     SSZ_UINT64("signatureSlot")};
+
+// Gloas LightClientFinalityUpdate is fully fixed: two 496-byte headers, a 9-node
+// finality branch, the sync aggregate and the signature slot.
+static const ssz_def_t GLOAS_LIGHT_CLIENT_FINALITY_UPDATE[] = {
+    SSZ_CONTAINER("attestedHeader", GLOAS_LIGHT_CLIENT_HEADER),
+    SSZ_CONTAINER("finalizedHeader", GLOAS_LIGHT_CLIENT_HEADER),
+    SSZ_VECTOR("finalityBranch", ssz_bytes32, 9),
+    SSZ_CONTAINER("syncAggregate", SYNC_AGGREGATE),
+    SSZ_UINT64("signatureSlot")};
+
+const ssz_def_t GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_CONTAINER = SSZ_CONTAINER("LightClientFinalityUpdate", GLOAS_LIGHT_CLIENT_FINALITY_UPDATE);
+
+// Fully fixed: two 496-byte headers, a 9-node branch, the sync aggregate and the signature slot.
+// `_Static_assert` at file scope is rejected by MSVC's C frontend.
+typedef char c4_gloas_finality_update_size_check
+    [(C4_GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_SIZE == 2 * 496 + 9 * 32 + 64 + 96 + 8) ? 1 : -1];
 
 // -----------------------------------------------------------------------------
 // Prover-only definitions: full block / bid / envelope parsing
