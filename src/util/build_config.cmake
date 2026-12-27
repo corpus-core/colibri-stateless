@@ -15,7 +15,7 @@
 # enforces this, so a new option can not be forgotten in --version.
 set(C4_BUILD_CONFIG_NOT_SHOWN
   # language bindings: they do not build the CLI tools that print --version
-  C4_PYTHON DART KOTLIN SWIFT NODE_ADDON
+  C4_PYTHON DART KOTLIN SWIFT NODE_ADDON GO_BINDING
   # extra build artifacts / packaging, no effect on the library code
   BUILD_KONA_BRIDGE ETH_ZKPROOF_BUILD_HOST INSTALLER COMBINED_STATIC_LIB
   # only selects how the KZG trusted setup is stored (embedded header or file)

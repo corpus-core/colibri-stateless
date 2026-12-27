@@ -4,7 +4,7 @@
 
 **Verify Ethereum RPC data cryptographically — without running a full node.**
 
-Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). The core is written in portable C and ships with bindings for JavaScript/TypeScript, Swift, Kotlin/Java, Python, Dart, and Rust — small enough to run in browsers, mobile apps, and embedded devices.
+Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). The core is written in portable C and ships with bindings for JavaScript/TypeScript, Swift, Kotlin/Java, Python, Dart, Rust, and Go — small enough to run in browsers, mobile apps, and embedded devices.
 
 ![ETH2.0 Spec Version 1.4.0](https://img.shields.io/badge/ETH2.0_Spec_Version-1.4.0-2e86c1.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
@@ -30,7 +30,7 @@ flowchart LR
 - **Fully verified local transaction simulation** — `colibri_simulateTransaction` lets wallets simulate a transaction against verified state *before signing*, so users can be shown exactly what a transaction will do.
 - **Tiny & fast** — a portable C core for websites, mobile apps, and embedded systems. Most requests are barely slower than a plain RPC call — see the [benchmarks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/benchmark).
 - **Multi-chain** — Ethereum today, Layer-2s (OP-Stack) and more coming.
-- **Bindings everywhere** — JavaScript/TypeScript, Swift, Kotlin/Java, Python, Dart, and Rust.
+- **Bindings everywhere** — JavaScript/TypeScript, Swift, Kotlin/Java, Python, Dart, Rust, and Go.
 - **Privacy-aware** — Pragmatic Adaptive Privacy (PAP) mode. See the [Privacy Whitepaper](https://corpus-core.gitbook.io/pap-colibri-stateless).
 
 ## How is Colibri different from other light clients?
@@ -203,7 +203,30 @@ async fn main() -> anyhow::Result<()> {
 
 </details>
 
-> **More languages coming:** **Go** and **C#** are planned.
+<details>
+<summary><b>Go</b></summary>
+
+```bash
+go get github.com/corpus-core/colibri-stateless-go/v3
+```
+
+```go
+client, err := colibri.New(colibri.Mainnet)
+if err != nil {
+	log.Fatal(err)
+}
+block, err := client.RPC(context.Background(), "eth_blockNumber")
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("current block =", string(block))
+```
+
+[**Full Go Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/go)
+
+</details>
+
+> **More languages coming:** **C#** is planned.
 
 <details>
 <summary><b>CLI</b></summary>

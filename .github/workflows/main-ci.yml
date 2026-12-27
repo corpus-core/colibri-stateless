@@ -86,6 +86,14 @@ jobs:
       # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
       reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
+  go:
+    uses: ./.github/workflows/bindings-go.yml
+    with:
+      # PRs build macOS only in cmake and swift; label the PR `full-ci` for all platforms.
+      reduce_macos: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    secrets:
+      PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+
   docker-prover:
     uses: ./.github/workflows/bindings-docker.yml
     with:

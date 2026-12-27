@@ -88,6 +88,8 @@ CASES=(
   "http-server-no-prover|config-error:HTTP_SERVER=ON needs the prover|$NO_L2 -DHTTP_SERVER=ON -DPROVER=OFF -DCLI=OFF"
   "installer-no-server|build|$NO_L2 -DINSTALLER=ON -DHTTP_SERVER=OFF"
   "sharedlib|build|$NO_L2 -DSHAREDLIB=ON"
+  "go-binding|build|$NO_L2 -DGO_BINDING=ON"
+  "go-binding-no-prover|config-error:GO_BINDING=ON needs the prover|$NO_L2 -DGO_BINDING=ON -DPROVER=OFF -DCLI=OFF"
   "minsizerel|build|$NO_L2 -DCMAKE_BUILD_TYPE=MinSizeRel"
 )
 

@@ -45,6 +45,7 @@ const doc_files = [
     "../bindings/swift/doc.md",
     "../bindings/python/doc.md",
     "../bindings/rust/doc.md",
+    "../bindings/go/doc.md",
 
     // installer
     "../installer/README.md",
