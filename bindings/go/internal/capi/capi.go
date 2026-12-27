@@ -13,7 +13,6 @@ import "C"
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -26,18 +25,17 @@ var mu sync.Mutex
 // errNUL is returned for strings C would cut off silently.
 var errNUL = errors.New("string contains a NUL byte")
 
-// locked runs fn, which calls into the core, under the process-wide lock. It returns an error
-// if the registered [Storage] panicked meanwhile: a panic must not unwind through C frames, so
-// the callbacks catch it and it is reported here.
+// ErrCreate is returned if the core could not create a context.
+var ErrCreate = errors.New("the core could not create the context")
+
+// locked runs fn, which calls into the core, under the process-wide lock. It returns an error if a
+// callback of the registered [Storage] failed meanwhile, because C has no way to report it.
 func locked(fn func()) error {
 	mu.Lock()
 	defer mu.Unlock()
-	storagePanic = nil
+	storageErr = nil
 	fn()
-	if storagePanic != nil {
-		return fmt.Errorf("the storage panicked: %v", storagePanic)
-	}
-	return nil
+	return storageErr
 }
 
 // cString copies s to C memory. The caller frees it with freeString.
@@ -89,16 +87,18 @@ type Context struct {
 	ptr     unsafe.Pointer
 	execute func(unsafe.Pointer) *C.char
 	free    func(unsafe.Pointer)
+
+	setWitnessKeys func(unsafe.Pointer, *C.char) // nil for provers
 }
 
-// created finishes a constructor: it frees the context again if the storage panicked.
+// created finishes a constructor: it frees the context again if the storage failed.
 func (c *Context) created(err error) (*Context, error) {
 	if err != nil {
 		c.Free()
 		return nil, err
 	}
 	if c.ptr == nil {
-		return nil, errors.New("the core could not create the context")
+		return nil, ErrCreate
 	}
 	return c, nil
 }
@@ -130,6 +130,8 @@ func NewVerifier(proof []byte, method, params string, chainID uint64, checkpoint
 	c := &Context{
 		execute: func(p unsafe.Pointer) *C.char { return C.c4go_verify_execute(p) },
 		free:    func(p unsafe.Pointer) { C.c4go_verify_free(p) },
+
+		setWitnessKeys: func(p unsafe.Pointer, keys *C.char) { C.c4go_verify_set_witness_keys(p, keys) },
 	}
 	return c.created(withStrings(method, params, func(m, p *C.char) {
 		c.ptr = C.c4go_verify_create(data, size, m, p, C.uint64_t(chainID), cp, C.uint32_t(flags))
@@ -144,6 +146,8 @@ func NewRPC(method, params string, chainID uint64, proverFlags, verifyFlags uint
 	c := &Context{
 		execute: func(p unsafe.Pointer) *C.char { return C.c4go_rpc_execute(p) },
 		free:    func(p unsafe.Pointer) { C.c4go_rpc_free(p) },
+
+		setWitnessKeys: func(p unsafe.Pointer, keys *C.char) { C.c4go_rpc_set_witness_keys(p, keys) },
 	}
 	return c.created(withStrings(method, params, func(m, p *C.char) {
 		c.ptr = C.c4go_rpc_create(m, p, C.uint64_t(chainID), C.uint32_t(proverFlags), C.uint32_t(verifyFlags), C.int(mode))
@@ -153,9 +157,9 @@ func NewRPC(method, params string, chainID uint64, proverFlags, verifyFlags uint
 	}))
 }
 
-// SetWitnessKeys sets the witness signer keys of an RPC context.
+// SetWitnessKeys sets the witness signer keys of a verifier or RPC context.
 func (c *Context) SetWitnessKeys(keys string) error {
-	return withStrings(keys, "", func(k, _ *C.char) { C.c4go_rpc_set_witness_keys(c.ptr, k) })
+	return withStrings(keys, "", func(k, _ *C.char) { c.setWitnessKeys(c.ptr, k) })
 }
 
 // SetProxyURLs sets the comma-separated endpoints an RPC context sends to a prover in proxy mode.

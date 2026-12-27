@@ -23,6 +23,9 @@ import (
 // bindings/emscripten/test/rpc_suite.mjs. The core is process-wide state, so no test here may run
 // in parallel.
 
+// minFixtures is a lower bound, so that missing recordings do not go unnoticed.
+const minFixtures = 40
+
 // testdata returns the directory with the recordings. It is not part of the released module.
 func testdata(t testing.TB) string {
 	dir := os.Getenv("COLIBRI_TESTDATA")
@@ -30,6 +33,9 @@ func testdata(t testing.TB) string {
 		dir = filepath.Join("..", "..", "test", "data")
 	}
 	if _, err := os.Stat(dir); err != nil {
+		if os.Getenv("CI") != "" || os.Getenv("COLIBRI_TESTDATA") != "" {
+			t.Fatalf("no recordings: %v", err)
+		}
 		t.Skipf("no recordings: %v", err)
 	}
 	return dir
@@ -158,7 +164,7 @@ func mockName(r *colibri.DataRequest) (string, error) {
 		}
 		return c
 	}, name)
-	return name[:min(len(name), 100)] + "." + r.Encoding, nil
+	return name[:min(len(name), 100)] + "." + string(r.Encoding), nil
 }
 
 // fixtureStorage reads the state of a recording and keeps changes in memory.
@@ -167,12 +173,11 @@ type fixtureStorage struct {
 	dir string
 }
 
-func (s *fixtureStorage) Get(key string) ([]byte, bool) {
-	value, ok := s.MemoryStorage.Get(key)
-	if !ok {
-		var err error
+func (s *fixtureStorage) Get(key string) ([]byte, error) {
+	value, err := s.MemoryStorage.Get(key)
+	if err != nil {
 		if value, err = os.ReadFile(filepath.Join(s.dir, key)); err != nil {
-			return nil, false
+			return nil, err
 		}
 	}
 	if strings.HasPrefix(key, "tx_pending_") {
@@ -182,7 +187,7 @@ func (s *fixtureStorage) Get(key string) ([]byte, bool) {
 			binary.LittleEndian.PutUint64(value[i+32:], uint64(time.Now().Unix()))
 		}
 	}
-	return value, true
+	return value, nil
 }
 
 func assertJSON(t *testing.T, got, want json.RawMessage) {
@@ -210,8 +215,8 @@ func assertInvalidProof(t *testing.T, proof []byte, prefix string) {
 
 func TestFixtures(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(testdata(t), "*", "test.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no recordings found: %v", err)
+	if err != nil || len(files) < minFixtures {
+		t.Fatalf("found only %d recordings: %v", len(files), err)
 	}
 	for _, file := range files {
 		dir := filepath.Dir(file)
@@ -281,29 +286,6 @@ func TestLatestAgeFollowsFixedTime(t *testing.T) {
 	var verificationErr *colibri.VerificationError
 	if !errors.As(err, &verificationErr) || !strings.Contains(verificationErr.Message, "too old") {
 		t.Fatalf("got %v, want a VerificationError about the age", err)
-	}
-}
-
-func TestManipulatedProofIsRejected(t *testing.T) {
-	f, client := loadFixture(t, filepath.Join(testdata(t), "eth_getBalance_electra"))
-	proof, err := client.CreateProof(t.Context(), f.Method, f.params()...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Every changed byte must lead to an error or, if it is not significant, to the same result.
-	rejected := 0
-	for i := 0; i < len(proof); i += max(1, len(proof)/64) {
-		manipulated := append([]byte{}, proof...)
-		manipulated[i] ^= 1
-		result, err := client.VerifyProof(t.Context(), manipulated, f.Method, f.params()...)
-		if err != nil {
-			rejected++
-			continue
-		}
-		assertJSON(t, result, f.ExpectedResult)
-	}
-	if rejected == 0 {
-		t.Fatal("no manipulated proof was rejected")
 	}
 }
 

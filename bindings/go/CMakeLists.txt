@@ -11,7 +11,7 @@
 # scripts/build_native.sh builds the target `c4go` and copies the archive next to the Go sources.
 
 if(MSVC)
-    c4_invalid_options("GO_BINDING=ON needs GCC or Clang (MinGW on Windows): cgo can not link MSVC libraries.")
+    c4_invalid_options("GO_BINDING=ON needs GCC or Clang: cgo can not link MSVC libraries.")
 endif()
 
 # CMake resolves the transitive static libraries of an executable, so the relocatable object is

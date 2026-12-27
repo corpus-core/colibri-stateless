@@ -6,6 +6,7 @@ package colibri
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,20 +19,23 @@ import (
 // trusted when it is read again, so nobody else may be able to write to it.
 //
 // The core calls these methods while it holds the lock of this package: they must not call
-// functions of this package, or the program deadlocks. They are never called concurrently.
+// functions of this package, or the program deadlocks. They are never called concurrently. An error
+// ends the request which needed the storage.
 type Storage interface {
-	// Get returns the value of key and whether it exists.
-	Get(key string) ([]byte, bool)
+	// Get returns the value of key. If there is none, the error must match [fs.ErrNotExist]. The
+	// value is copied before the next call.
+	Get(key string) ([]byte, error)
 	// Set stores value. The storage owns the slice.
-	Set(key string, value []byte)
+	Set(key string, value []byte) error
 	// Delete removes key. A missing key is not an error.
-	Delete(key string)
+	Delete(key string) error
 }
 
-// RegisterStorage sets the storage of the whole process. Call it before the first request.
+// RegisterStorage sets the storage of the whole process. Call it before all other functions of this
+// package, including [New]: they select the default storage if there is none.
 //
-// Without it, the state is kept in a [FileStorage] in the directory given by the environment
-// variable C4_STATES_DIR, or else in colibri/states below [os.UserCacheDir].
+// The default is a [FileStorage] in the directory given by the environment variable C4_STATES_DIR,
+// or else in colibri/states below [os.UserCacheDir]. It is an error if neither is available.
 func RegisterStorage(storage Storage) error {
 	if storage == nil {
 		return errors.New("colibri: the storage must not be nil")
@@ -52,32 +56,37 @@ type MemoryStorage struct {
 }
 
 // Get implements [Storage].
-func (s *MemoryStorage) Get(key string) ([]byte, bool) {
+func (s *MemoryStorage) Get(key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	value, ok := s.values[key]
-	return value, ok
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return value, nil
 }
 
 // Set implements [Storage].
-func (s *MemoryStorage) Set(key string, value []byte) {
+func (s *MemoryStorage) Set(key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.values == nil {
 		s.values = map[string][]byte{}
 	}
 	s.values[key] = value
+	return nil
 }
 
 // Delete implements [Storage].
-func (s *MemoryStorage) Delete(key string) {
+func (s *MemoryStorage) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.values, key)
+	return nil
 }
 
-// FileStorage keeps every value in a file of its own. A value that can not be written is lost,
-// which only means that the client has to fetch it again.
+// FileStorage keeps every value in a file of its own. Create it with [NewFileStorage]; the zero
+// value is not valid.
 type FileStorage struct {
 	dir string
 }
@@ -114,17 +123,16 @@ func (s *FileStorage) path(key string) string {
 }
 
 // Get implements [Storage].
-func (s *FileStorage) Get(key string) ([]byte, bool) {
-	value, err := os.ReadFile(s.path(key))
-	return value, err == nil
+func (s *FileStorage) Get(key string) ([]byte, error) {
+	return os.ReadFile(s.path(key))
 }
 
 // Set implements [Storage]. The file is replaced atomically, so other processes never read a
 // partial value.
-func (s *FileStorage) Set(key string, value []byte) {
+func (s *FileStorage) Set(key string, value []byte) error {
 	tmp, err := os.CreateTemp(s.dir, ".tmp-*")
 	if err != nil {
-		return
+		return err
 	}
 	_, err = tmp.Write(value)
 	if closeErr := tmp.Close(); err == nil {
@@ -136,9 +144,14 @@ func (s *FileStorage) Set(key string, value []byte) {
 	if err != nil {
 		os.Remove(tmp.Name())
 	}
+	return err
 }
 
 // Delete implements [Storage].
-func (s *FileStorage) Delete(key string) {
-	os.Remove(s.path(key))
+func (s *FileStorage) Delete(key string) error {
+	err := os.Remove(s.path(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }

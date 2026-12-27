@@ -6,7 +6,7 @@ Every byte that reaches Colibri from outside the library is untrusted. This page
 
 The page is also meant as an index for audits: every entry names the function that validates the data, so a reviewer can check the remaining code paths for reads that happen before or without that validation.
 
-All bindings (JavaScript/WASM, Node.js addon, Python, Kotlin/Java, Swift, Dart, Rust) and the CLI tools reach the core only through the host API in `src/api/` (`colibri.h`, `colibri_common.h`). The HTTP prover server (`src/server/`) is a separate entry point for HTTP clients. It is not covered here.
+All bindings (JavaScript/WASM, Node.js addon, Python, Kotlin/Java, Swift, Dart, Rust, Go) and the CLI tools reach the core only through the host API in `src/api/` (`colibri.h`, `colibri_common.h`). The HTTP prover server (`src/server/`) is a separate entry point for HTTP clients. It is not covered here.
 
 ## Principles
 
@@ -55,7 +55,7 @@ Every external fetch is a `data_request_t` in `ctx->state`. The host reads the p
 
 | Setter | How the terminator is guaranteed |
 | --- | --- |
-| `c4_req_set_response` (C, Swift, Kotlin, Python, Dart, Rust, CLI) | `bytes_dup()` allocates `len + 1` and sets `data[len] = 0` |
+| `c4_req_set_response` (C, Swift, Kotlin, Python, Dart, Rust, Go, CLI) | `bytes_dup()` allocates `len + 1` and sets `data[len] = 0` |
 | `c4w_req_set_response` (WASM) | takes ownership of a buffer that `copy_to_c` (`bindings/emscripten/src/wasm_shared.ts`) allocated with `len + 1` and terminated |
 | `reqSetResponse` (Node.js addon) | copies into `len + 1` and terminates |
 | curl in the CLI tools (`libs/curl/http.c`) | write callback reserves one byte and terminates |

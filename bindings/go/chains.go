@@ -16,9 +16,6 @@ const (
 	// Chiado testnet (Gnosis).
 	Chiado uint64 = 10200
 
-	// Platåberget (Glamsterdam devnet-8).
-	Plataberget uint64 = 7091047534
-
 	// RollupX (EEZ).
 	RollupX uint64 = 696991
 
@@ -41,7 +38,7 @@ const (
 	Ink uint64 = 57073
 )
 
-// DefaultProvers returns the public provers of a chain.
+// DefaultProvers returns the public provers of a chain. An unknown chain gets a prover for all chains.
 func DefaultProvers(chainID uint64) []string {
 	switch chainID {
 	case Mainnet:
@@ -52,7 +49,7 @@ func DefaultProvers(chainID uint64) []string {
 		return []string{"https://gnosis.colibri-proof.tech", "https://gnosis1.colibri-proof.tech", "https://gnosis.colimind.com"}
 	case Chiado:
 		return []string{"https://chiado.colibri-proof.tech"}
-	case Plataberget:
+	case 7091047534: // plataberget
 		return []string{"https://plataberget.colibri-proof.tech"}
 	case RollupX:
 		return []string{"https://rollupx.colibri-proof.tech"}
@@ -84,7 +81,7 @@ func DefaultEthRPCs(chainID uint64) []string {
 		return []string{"https://gnosis.colibri-proof.tech/execution", "https://rpc.gnosischain.com", "https://rpc.gnosis.gateway.fm", "https://gnosis-rpc.publicnode.com"}
 	case Chiado:
 		return []string{"https://rpc.chiado.gnosis.gateway.fm", "https://rpc.chiadochain.net", "https://gnosis-chiado-rpc.publicnode.com"}
-	case Plataberget:
+	case 7091047534: // plataberget
 		return []string{"https://plataberget.colibri-proof.tech/execution", "https://rpc.glamsterdam-devnet-8.ethpandaops.io/"}
 	case RollupX:
 		return []string{"https://rollupx.colibri-proof.tech/execution", "https://rollupx.eez.dev/rpc/l2"}
@@ -116,7 +113,7 @@ func DefaultBeaconAPIs(chainID uint64) []string {
 		return []string{"https://gnosis.colibri-proof.tech/consensus", "https://rpc-gbc.gnosischain.com", "https://gnosis-beacon-api.publicnode.com"}
 	case Chiado:
 		return []string{"https://rpc-gbc.chiadochain.net"}
-	case Plataberget:
+	case 7091047534: // plataberget
 		return []string{"https://plataberget.colibri-proof.tech/consensus", "https://beacon.glamsterdam-devnet-8.ethpandaops.io/"}
 	case RollupX:
 		return []string{"https://mainnet.colibri-proof.tech/consensus", "https://gateway.tenderly.co/public/mainnet", "https://ethereum-beacon-api.publicnode.com"}
@@ -148,7 +145,7 @@ func DefaultCheckpointz(chainID uint64) []string {
 		return []string{"https://checkpoint.gnosischain.com"}
 	case Chiado:
 		return []string{"https://checkpoint.chiadochain.net"}
-	case Plataberget:
+	case 7091047534: // plataberget
 		return []string{"https://checkpoint-sync.glamsterdam-devnet-8.ethpandaops.io"}
 	case RollupX:
 		return []string{"https://gateway.tenderly.co/public/mainnet", "https://ethereum-beacon-api.publicnode.com", "https://mainnet.colibri-proof.tech/consensus"}

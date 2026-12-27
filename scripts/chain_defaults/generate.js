@@ -430,12 +430,13 @@ function genSwift(spec) {
   return out;
 }
 
+// Chains without a name here only get default endpoints. A constant can not be removed again without a
+// new major version of the Go module, so short-lived networks such as devnets have none.
 const GO_CONST = {
   1: 'Mainnet',
   11155111: 'Sepolia',
   100: 'Gnosis',
   10200: 'Chiado',
-  7091047534: 'Plataberget',
   696991: 'RollupX',
   42161: 'Arbitrum',
   8453: 'Base',
@@ -451,16 +452,15 @@ function genGo(spec) {
   out += '\npackage colibri\n\n';
   out += '// IDs of the chains with built-in endpoints.\n';
   out += 'const (\n';
-  out += spec.chains.map((chain) => {
+  out += spec.chains.filter((chain) => GO_CONST[chain.id]).map((chain) => {
     const name = GO_CONST[chain.id];
-    if (!name) throw new Error(`No Go constant name for chain ${chain.id}`);
     return `\t// ${RUST_DOC[chain.id] || `${chain.name}.`}\n\t${name} uint64 = ${chain.id}\n`;
   }).join('\n');
   out += ')\n';
 
   const goSlice = (urls) => `[]string{${urls.map((u) => JSON.stringify(u)).join(', ')}}`;
   const fns = [
-    ['DefaultProvers', 'returns the public provers of a chain.', 'prover', goSlice(spec.unknown_chain_prover_fallback)],
+    ['DefaultProvers', 'returns the public provers of a chain. An unknown chain gets a prover for all chains.', 'prover', goSlice(spec.unknown_chain_prover_fallback)],
     ['DefaultEthRPCs', 'returns public execution layer RPC nodes of a chain.', 'eth_rpc', 'nil'],
     ['DefaultBeaconAPIs', 'returns public Beacon API nodes of a chain.', 'beacon_api', 'nil'],
     ['DefaultCheckpointz', 'returns public checkpoint servers of a chain.', 'checkpointz', 'nil'],
@@ -469,7 +469,9 @@ function genGo(spec) {
     out += `\n// ${fn} ${doc}\n`;
     out += `func ${fn}(chainID uint64) []string {\n\tswitch chainID {\n`;
     for (const chain of spec.chains) {
-      out += `\tcase ${GO_CONST[chain.id]}:\n\t\treturn ${goSlice(chain[field])}\n`;
+      const id = GO_CONST[chain.id] || `${chain.id}`;
+      const comment = GO_CONST[chain.id] ? '' : ` // ${chain.name}`;
+      out += `\tcase ${id}:${comment}\n\t\treturn ${goSlice(chain[field])}\n`;
     }
     out += `\tdefault:\n\t\treturn ${fallback}\n\t}\n}\n`;
   }

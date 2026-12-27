@@ -72,10 +72,15 @@ check() {
   local output
   output="$(go run "$@" .)"
   echo "go run $*: $output"
-  [[ "$output" == *' "0x1"' ]]
+  # bash 3.2 of macOS does not stop at a failed [[ ]], so every check needs an exit.
+  if [[ "$output" != *' "0x1"' ]]; then
+    echo "unexpected result" >&2
+    exit 1
+  fi
   # Only libraries built from a tag have the version of the package.
-  if [ -n "${CHECK_VERSION:-}" ]; then
-    [ "$output" = "$VERSION \"0x1\"" ]
+  if [[ -n "${CHECK_VERSION:-}" && "$output" != "$VERSION \"0x1\"" ]]; then
+    echo "the library does not have the version $VERSION" >&2
+    exit 1
   fi
 }
 check

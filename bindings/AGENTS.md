@@ -167,6 +167,7 @@ to `corpus-core/colibri-stateless-go`. A new major version needs a new module pa
 - `dart/` -- 354 files
 - `docker/` -- 10 files
 - `emscripten/` -- 219 files
+- `go/` -- 32 files
 - `kotlin/` -- 38 files
 - `node-addon/` -- 3 files
 - `python/` -- 29 files

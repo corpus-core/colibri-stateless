@@ -21,50 +21,54 @@ func (e *RevertError) ErrorCode() int { return 3 }
 // ErrorData returns the revert data.
 func (e *RevertError) ErrorData() any { return e.Data }
 
-// RPCError is returned by [Client.RPC] if the request could not be answered with a verified result.
+// RPCError is returned by [Client.RPC] if there is no result.
 type RPCError struct {
 	// Message is the reason given by the core.
 	Message string
-	// Requests holds the errors of data requests which failed on the way. The core may have
+	// RequestErrors holds the errors of data requests which failed on the way. The core may have
 	// recovered from some of them.
-	Requests []error
+	RequestErrors []error
 }
 
 // Error implements error.
-func (e *RPCError) Error() string { return "rpc failed: " + e.Message }
+func (e *RPCError) Error() string { return "colibri: rpc failed: " + e.Message }
 
 // Unwrap gives [errors.As] and [errors.Is] access to the failed data requests.
-func (e *RPCError) Unwrap() []error { return e.Requests }
+func (e *RPCError) Unwrap() []error { return e.RequestErrors }
 
 // ProofError is returned if a proof could not be created or decoded.
 type ProofError struct {
 	// Message is the reason given by the core.
 	Message string
-	// Requests holds the errors of failed data requests, see [RPCError].
-	Requests []error
+	// RequestErrors holds the errors of data requests which failed on the way. The core may have
+	// recovered from some of them.
+	RequestErrors []error
 }
 
 // Error implements error.
-func (e *ProofError) Error() string { return "proof failed: " + e.Message }
+func (e *ProofError) Error() string { return "colibri: proof failed: " + e.Message }
 
 // Unwrap gives [errors.As] and [errors.Is] access to the failed data requests.
-func (e *ProofError) Unwrap() []error { return e.Requests }
+func (e *ProofError) Unwrap() []error { return e.RequestErrors }
 
-// VerificationError is returned by [Client.VerifyProof] if the proof is not valid for the request.
+// VerificationError is returned by [Client.VerifyProof] if the proof could not be verified. Either it is
+// not valid for the request, or data needed to check it could not be fetched, see RequestErrors.
 type VerificationError struct {
 	// Message is the reason given by the core.
 	Message string
-	// Requests holds the errors of failed data requests, see [RPCError].
-	Requests []error
+	// RequestErrors holds the errors of data requests which failed on the way. The core may have
+	// recovered from some of them.
+	RequestErrors []error
 }
 
 // Error implements error.
-func (e *VerificationError) Error() string { return "verification failed: " + e.Message }
+func (e *VerificationError) Error() string { return "colibri: verification failed: " + e.Message }
 
 // Unwrap gives [errors.As] and [errors.Is] access to the failed data requests.
-func (e *VerificationError) Unwrap() []error { return e.Requests }
+func (e *VerificationError) Unwrap() []error { return e.RequestErrors }
 
-// HTTPError is a failed request to a server. It is part of the Requests of the other errors.
+// HTTPError is a failed request to a server. It is part of the RequestErrors of the other
+// errors.
 type HTTPError struct {
 	// Server is scheme and host of the server. Path and query are left out, because providers put
 	// API keys there.

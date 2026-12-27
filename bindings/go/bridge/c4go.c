@@ -113,6 +113,10 @@ void c4go_verify_set_max_latest_age(void* ctx, uint64_t seconds) {
   c4_verify_set_max_latest_age(ctx, seconds);
 }
 
+void c4go_verify_set_witness_keys(void* ctx, char* keys) {
+  c4_verify_set_witness_keys(ctx, keys);
+}
+
 char* c4go_verify_execute(void* ctx) {
   return c4_verify_execute_json_status(ctx);
 }

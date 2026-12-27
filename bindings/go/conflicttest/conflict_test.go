@@ -29,15 +29,14 @@ const recording = "../../../test/data/eth_getBalance_electra"
 
 type storage struct{ colibri.MemoryStorage }
 
-func (s *storage) Get(key string) ([]byte, bool) {
-	if value, ok := s.MemoryStorage.Get(key); ok {
-		return value, true
+func (s *storage) Get(key string) ([]byte, error) {
+	if value, err := s.MemoryStorage.Get(key); err == nil {
+		return value, nil
 	}
-	value, err := os.ReadFile(filepath.Join(recording, key))
-	return value, err == nil
+	return os.ReadFile(filepath.Join(recording, key))
 }
 
-// respond returns the recorded response with the longest common name.
+// respond returns the recorded response, see mockName in the tests of the module.
 func respond(_ context.Context, r *colibri.DataRequest) ([]byte, error) {
 	name := r.URL
 	if name == "" {
@@ -59,10 +58,11 @@ func respond(_ context.Context, r *colibri.DataRequest) ([]byte, error) {
 		}
 		return c
 	}, name)
-	return os.ReadFile(filepath.Join(recording, name[:min(len(name), 100)]+"."+r.Encoding))
+	return os.ReadFile(filepath.Join(recording, name[:min(len(name), 100)]+"."+string(r.Encoding)))
 }
 
-// verify creates and verifies a proof. This includes the BLS signature of a sync committee.
+// verify creates and verifies a proof. This includes the BLS signature of a sync committee, but only
+// in the first round: the core then knows the block root for the lifetime of the process.
 func verify(t *testing.T) {
 	var fixture struct {
 		Method         string

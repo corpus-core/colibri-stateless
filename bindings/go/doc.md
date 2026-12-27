@@ -2,8 +2,8 @@
 
 :: Go
 
-Go bindings for the Colibri stateless prover/verifier. They return JSON-RPC responses which are
-verified against the sync committee of the chain, with the C core linked statically through cgo.
+Go bindings for the Colibri stateless prover/verifier. They verify JSON-RPC responses against the sync
+committee of the chain, with the C core linked statically through cgo.
 
 ## Installation
 
@@ -56,13 +56,28 @@ func main() {
 Parameters are passed as Go values and encoded as JSON. The result is a `json.RawMessage`, which can
 be decoded into any type, including the ones of go-ethereum.
 
+### Methods without verification
+
+Some methods, such as `eth_gasPrice`, can not be proven. `RPC` returns the answer of the RPC node for
+them **without verification**. Check the method first if your application must not use such data:
+
+```go
+support, err := client.MethodSupport("eth_gasPrice")
+if err != nil {
+	return err
+}
+if support == colibri.MethodUnproofable {
+	return errors.New("the result would not be verified")
+}
+```
+
 ## Client
 
 `colibri.New(chainID, options...)` checks all options and returns an error for invalid ones.
 
 | Method | Description |
 |---|---|
-| `RPC(ctx, method, params...)` | proves and verifies a request |
+| `RPC(ctx, method, params...)` | executes a request and verifies the result, except for methods that can not be proven |
 | `CreateProof(ctx, method, params...)` | creates a proof in this process |
 | `VerifyProof(ctx, proof, method, params...)` | verifies a proof and returns the result |
 | `MethodSupport(method, params...)` | tells whether a method can be proven |
@@ -72,26 +87,26 @@ be decoded into any type, including the ones of go-ethereum.
 
 | Option | Default | Description |
 |---|---|---|
-| `WithProvers` | public provers | provers; without arguments, proofs are created locally |
+| `WithProvers` | public provers | provers; without arguments, proofs are created locally. Unknown chains get a prover for all chains |
 | `WithEthRPCs` | public nodes | execution layer RPC nodes |
 | `WithL1EthRPCs` | public nodes | RPC nodes of the L1 an L2 settles on |
 | `WithBeaconAPIs` | public nodes | Beacon API nodes |
 | `WithCheckpointz` | public servers | checkpoint servers |
 | `WithObliviousNodes` | none | nodes for `eth_getProof` which can not see what is requested |
-| `WithTrustedCheckpoint` | none | beacon block root to start from |
-| `WithCheckpointWitnessKeys` | none | signers accepted for checkpoints |
+| `WithTrustedCheckpoint` | none | beacon block root to start from, see [Trusted checkpoint](#trusted-checkpoint) |
+| `WithCheckpointWitnessKeys` | none | signers required for checkpoints; excludes ZK sync |
 | `WithProverMode` | `ProverAuto` | where proofs are created, see below |
-| `WithNoLocalFallback` | `false` | fail instead of proving locally if the prover fails |
+| `WithLocalFallback` | `true` | prove locally if the prover fails, instead of returning an error |
 | `WithPrivacyMode` | `PrivacyNone` | `PrivacyBasic` enables Pragmatic Adaptive Privacy |
 | `WithZKProof` | `false` | sync with ZK proofs |
 | `WithIncludeCode` | `false` | add the contract code to call proofs |
 | `WithAccessList` | `true` | use `eth_createAccessList` instead of `debug_traceCall` |
 | `WithLogsCompleteness` | `false` | also prove that `eth_getLogs` has no missing logs |
-| `WithMaxLatestAge` | 60 s | maximum age of the block for `latest`, 0 disables the check |
+| `WithMaxLatestAge` | 60 s | maximum age of the block for `latest`, 0 disables the check. Not checked for EEZ chains such as RollupX |
 | `WithSkipWSPCheck` | `false` | skip the weak subjectivity check; needs another trust anchor |
 | `WithSkipForkSchedule` | `false` | only use the forks known to this version |
 | `WithRequestTimeout` | 30 s | limit for a single HTTP request |
-| `WithHTTPClient` | `http.Client{}` | HTTP client, for example with a proxy |
+| `WithHTTPClient` | `http.Client{}` | HTTP client, for example with a proxy. Redirects to other hosts are always refused |
 | `WithRequestHandler` | none | answer data requests without HTTP |
 
 ### Prover modes
@@ -105,6 +120,13 @@ be decoded into any type, including the ones of go-ethereum.
 | `ProverProxy` | like remote, but the prover uses the nodes of the client. Their URLs, including API keys, are sent to the prover |
 | `ProverLightClient` | hybrid, combined with `RunLightClient` |
 
+### Trusted checkpoint
+
+`WithTrustedCheckpoint` and `SetCheckpoint` only have an effect as long as the storage has no sync state
+of the chain. A state from an earlier run stays trusted, even if it was synced from another checkpoint.
+Use an empty storage, for example `&colibri.MemoryStorage{}`, if the checkpoint has to be the trust
+anchor.
+
 ## Errors
 
 | Type | Meaning |
@@ -112,8 +134,11 @@ be decoded into any type, including the ones of go-ethereum.
 | `*RevertError` | the call was verified and reverted. It implements `rpc.DataError` of go-ethereum |
 | `*RPCError` | `RPC` has no verified result |
 | `*ProofError` | a proof could not be created or decoded |
-| `*VerificationError` | `VerifyProof` rejected the proof |
+| `*VerificationError` | `VerifyProof` rejected the proof, or could not fetch data needed to check it |
 | `*HTTPError` | a request to a server failed; found with `errors.As` in the errors above |
+
+`*RPCError`, `*ProofError` and `*VerificationError` have a `Message` and the failed requests in
+`RequestErrors`.
 
 If the context ends, its error is returned after all running requests stopped. Error messages only
 name scheme and host of a server, because URLs often contain API keys.
@@ -125,17 +150,18 @@ by `C4_STATES_DIR`, or else in `colibri/states` in the cache directory of the us
 when it is read again, so others must not be able to write to it.
 
 `colibri.RegisterStorage` replaces the storage, for example by `&colibri.MemoryStorage{}` or an own
-type:
+type. Call it before `colibri.New`:
 
 ```go
 type Storage interface {
-	Get(key string) ([]byte, bool)
-	Set(key string, value []byte)
-	Delete(key string)
+	Get(key string) ([]byte, error) // fs.ErrNotExist if there is no value
+	Set(key string, value []byte) error
+	Delete(key string) error
 }
 ```
 
 The core calls these methods while it is locked. They must not call functions of the package.
+An error ends the request; in particular, a state that can not be read is not replaced by a new one.
 
 ## Process-wide state
 

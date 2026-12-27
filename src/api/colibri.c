@@ -151,6 +151,11 @@ void c4_verify_set_max_latest_age(void* ptr, uint64_t max_age_seconds) {
   ((c4_verify_ctx_t*) ptr)->ctx.max_latest_age = max_age_seconds;
 }
 
+void c4_verify_set_witness_keys(void* ptr, const char* witness_keys) {
+  if (!ptr) return;
+  c4i_verify_set_witness_keys(&((c4_verify_ctx_t*) ptr)->ctx, witness_keys);
+}
+
 void c4_verify_set_now_ms(void* ptr, uint64_t now_ms) {
   if (!ptr || !now_ms) return;
   ((c4_verify_ctx_t*) ptr)->ctx.now_ms = now_ms;

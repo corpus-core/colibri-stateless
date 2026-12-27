@@ -3,14 +3,18 @@
 
 // Package colibri proves and verifies Ethereum JSON-RPC responses.
 //
-// A [Client] answers RPC requests with data which is verified against the sync committee of the
-// chain, so the RPC node or prover it comes from does not need to be trusted:
+// A [Client] answers RPC requests. The results of all methods which can be proven are verified
+// against the sync committee of the chain, so the RPC node or prover they come from does not need to
+// be trusted:
 //
 //	client, err := colibri.New(colibri.Mainnet)
 //	if err != nil {
 //		return err
 //	}
 //	balance, err := client.RPC(ctx, "eth_getBalance", address, "latest")
+//
+// Some methods, such as eth_gasPrice, can not be proven, and their results are NOT verified. See
+// [Client.MethodSupport].
 //
 // The verification runs in the Colibri C core, which is linked statically through cgo. Programs
 // need CGO_ENABLED=1 and a C++ toolchain to link.
@@ -35,7 +39,7 @@ type MethodType int
 const (
 	MethodUndefined    MethodType = 0 // the method is unknown
 	MethodProofable    MethodType = 1 // the result is proven and verified
-	MethodUnproofable  MethodType = 2 // the method exists, but its result can not be proven
+	MethodUnproofable  MethodType = 2 // the result can not be proven, [Client.RPC] returns it unverified
 	MethodNotSupported MethodType = 3 // the method is not supported
 	MethodLocal        MethodType = 4 // the result is computed locally, for example eth_chainId
 )
@@ -66,7 +70,7 @@ func methodSupport(chainID uint64, flags uint32, method string, params []any) (M
 	if err := useDefaultStorage(); err != nil {
 		return MethodUndefined, err
 	}
-	encoded, err := encodeParams(params)
+	encoded, err := encodeRequest(method, params)
 	if err != nil {
 		return MethodUndefined, err
 	}
@@ -98,7 +102,8 @@ func DecodeProof(proof []byte) (json.RawMessage, error) {
 }
 
 // SetCheckpoint sets the trusted checkpoint of a chain for the whole process. checkpoint is a
-// beacon block root as 0x-prefixed hex string. See also [WithTrustedCheckpoint].
+// beacon block root as 0x-prefixed hex string. It has no effect if the [Storage] already contains a
+// sync state of the chain, see [WithTrustedCheckpoint].
 func SetCheckpoint(chainID uint64, checkpoint string) error {
 	if err := checkHex(checkpoint, 32, false); err != nil {
 		return fmt.Errorf("colibri: invalid checkpoint: %w", err)
@@ -127,8 +132,8 @@ func SetFixedTime(t time.Time) error {
 	return nil
 }
 
-// ResetCaches clears the in-process caches of the prover and the verifier. It does not touch the
-// [Storage]. Tests use it to be independent of each other.
+// ResetCaches clears the in-process caches of the prover and the verifier, for example between
+// tests. It does not touch the [Storage], and beacon blocks verified before stay known.
 func ResetCaches() error {
 	if err := capi.ResetCaches(); err != nil {
 		return fmt.Errorf("colibri: reset caches: %w", err)

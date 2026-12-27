@@ -43,7 +43,8 @@ extern "C" {
 // functions at the same time.
 
 /**
- * Reads a value from the host's storage.
+ * Reads a value from the host's storage. After a failure the current call into the core still
+ * continues, but its result must not be used.
  *
  * @param key NUL-terminated storage key
  * @param data receives a buffer allocated with `malloc`, which the bridge frees
@@ -132,6 +133,14 @@ void* c4go_verify_create(const uint8_t* proof, uint32_t proof_len, char* method,
  * @param seconds maximum age in seconds, 0 disables the check
  */
 void c4go_verify_set_max_latest_age(void* ctx, uint64_t seconds);
+
+/**
+ * Sets the witness signer keys of a verify context.
+ *
+ * @param ctx the verify context
+ * @param keys hex string with one or more 20-byte addresses
+ */
+void c4go_verify_set_witness_keys(void* ctx, char* keys);
 
 /**
  * Executes one step of a verify context.

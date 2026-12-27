@@ -1,8 +1,11 @@
 # Colibri Stateless for Go
 
-Verified Ethereum JSON-RPC for Go. Colibri proves every response against the sync committee of the
-chain, so the RPC node or prover it comes from does not need to be trusted. It supports Ethereum,
-Gnosis Chain and OP-Stack chains.
+Verified Ethereum JSON-RPC for Go. Colibri proves responses against the sync committee of the chain,
+so the RPC node or prover they come from does not need to be trusted. It supports Ethereum, Gnosis
+Chain, OP-Stack chains, Arbitrum and RollupX.
+
+Some methods, such as `eth_gasPrice`, can not be proven. Their results are returned **without
+verification**; `Client.MethodSupport` tells which ones.
 
 ```bash
 go get github.com/corpus-core/colibri-stateless-go/v3
@@ -23,8 +26,8 @@ balance, err := client.RPC(ctx, "eth_getBalance", address, "latest") // json.Raw
 - Linux (glibc 2.35 or newer) or macOS 11 or newer, on amd64 or arm64
 
 The module contains the C core as a static library. There is nothing to download or to build, and
-`go mod vendor` works. All symbols of the library are private, so it can be used in the same program
-as go-ethereum, which has its own copies of blst and other C libraries. Alpine Linux (musl) and
+`go mod vendor` works. Only the bridge symbols of the library (`c4go_*`) are visible, so it can be
+used in the same program as go-ethereum, which has its own copies of blst and other C libraries. Alpine Linux (musl) and
 Windows are not supported yet.
 
 ## Documentation

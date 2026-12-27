@@ -1186,6 +1186,20 @@ void c4_verify_set_min_latest_block_ts(void* ctx, uint64_t ts);
 void c4_verify_set_max_latest_age(void* ctx, uint64_t max_age_seconds);
 
 /**
+ * Sets the witness signer keys of a verification (hex-encoded).
+ *
+ * The same setting as `c4_rpc_set_witness_keys` for hosts that verify a proof with
+ * `c4_verify_create_ctx()`. Call it before the first `c4_verify_execute_json_status()`.
+ *
+ * Keys which are not valid hex or no multiple of 20 bytes end the verification with an error. A
+ * string without the "0x" prefix or shorter than one address is ignored, so check it before.
+ *
+ * @param ctx The verification context created by `c4_verify_create_ctx()`
+ * @param witness_keys hex string with "0x" prefix and one or more 20-byte addresses, or NULL (no-op)
+ */
+void c4_verify_set_witness_keys(void* ctx, const char* witness_keys);
+
+/**
  * Sets the time of this verification, in Unix milliseconds.
  *
  * `c4_verify_create_ctx` reads the verifier's clock (`c4_now_ms`) once; every time comparison
