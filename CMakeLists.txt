@@ -133,11 +133,12 @@ option(SWIFT "Build Swift bindings" OFF)
 option(C4_PYTHON "Build Python bindings" OFF) # NOTE: ESP-IDF passes -DPYTHON=<python-executable> to CMake. Do not use PYTHON as a boolean option name.
 option(DART "Build Dart bindings" OFF)
 option(NODE_ADDON "Build the Node.js native addon (N-API)" OFF)
+option(GO_BINDING "Build the static library for the Go bindings (cgo)" OFF)
 
 # Bindings replay every test/data/*/test.json fixture, including OP-Stack
 # remote proofs. Without CHAIN_OP the generated dispatcher has no OP verifier
 # and those proofs fail with "unsupported chain".
-if(DART OR KOTLIN OR C4_PYTHON OR SWIFT OR NODE_ADDON OR WASM)
+if(DART OR KOTLIN OR C4_PYTHON OR SWIFT OR NODE_ADDON OR WASM OR GO_BINDING)
   if(NOT CHAIN_OP)
     message(STATUS "Enabling CHAIN_OP for language bindings (required to verify OP-Stack proofs)")
   endif()
@@ -195,6 +196,21 @@ if(NODE_ADDON)
     set(CLI OFF CACHE BOOL "Disable CLI tools for Node addon" FORCE)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     message(STATUS "Node.js addon enabled: CURL=OFF, CLI=OFF, PIC=ON")
+endif()
+
+# Go bindings configuration
+if(GO_BINDING)
+    # HTTP is handled in Go. Go links position-independent executables on several
+    # platforms, so all static libraries must be position independent.
+    set(CURL OFF CACHE BOOL "Disable CURL for Go bindings" FORCE)
+    set(CLI OFF CACHE BOOL "Disable CLI tools for Go bindings" FORCE)
+    set(HTTP_SERVER OFF CACHE BOOL "Disable HTTP server for Go bindings" FORCE)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    # objcopy can not turn STB_GNU_UNIQUE symbols into local ones (see bindings/go/CMakeLists.txt).
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-gnu-unique")
+    endif()
+    message(STATUS "Go bindings enabled: CURL=OFF, CLI=OFF, HTTP_SERVER=OFF, PIC=ON")
 endif()
 
 # Android/Kotlin bindings configuration
@@ -259,7 +275,7 @@ endfunction()
 # TEST is allowed: it then builds the tests that need no prover
 # (test/unittests/CMakeLists.txt).
 if(NOT PROVER AND NOT EMBEDDED)
-    foreach(_c4_needs_prover HTTP_SERVER INSTALLER WASM NODE_ADDON KOTLIN SWIFT C4_PYTHON DART)
+    foreach(_c4_needs_prover HTTP_SERVER INSTALLER WASM NODE_ADDON KOTLIN SWIFT C4_PYTHON DART GO_BINDING)
         if(${_c4_needs_prover})
             c4_invalid_options("${_c4_needs_prover}=ON needs the prover, which PROVER=OFF leaves out. "
                 "Turn ${_c4_needs_prover} off for a verifier-only build, or keep PROVER=ON.")
@@ -523,6 +539,10 @@ endif()
 
 if(DART)
     add_subdirectory(bindings/dart)
+endif()
+
+if(GO_BINDING)
+    add_subdirectory(bindings/go)
 endif()
 
 

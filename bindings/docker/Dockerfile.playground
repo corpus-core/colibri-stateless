@@ -46,7 +46,7 @@ LABEL org.opencontainers.image.title="Colibri Transaction Explainer Playground"
 LABEL org.opencontainers.image.description="Browser playground that runs colibri_simulateTransaction and explains transactions with a local WebGPU model or a cloud LLM"
 LABEL org.opencontainers.image.url="https://github.com/corpus-core/colibri-stateless"
 LABEL org.opencontainers.image.source="https://github.com/corpus-core/colibri-stateless"
-LABEL org.opencontainers.image.documentation="https://corpus-core.gitbook.io/specification-colibri-stateless"
+LABEL org.opencontainers.image.documentation="https://www.colibri-stateless.tech/specification"
 LABEL org.opencontainers.image.vendor="Corpus Core"
 LABEL org.opencontainers.image.licenses="MIT"
 

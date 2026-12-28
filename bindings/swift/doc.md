@@ -290,7 +290,7 @@ colibri.privacyMode = .basic
 
 Whenever a sync crosses the **Weak Subjectivity Period (WSP)** -- typically ~2 to 4 months on Ethereum mainnet -- the verifier anchors the highest finalized header against an external `checkpointz` / Beacon API endpoint. The check applies to all three sync paths: verifier-driven Light Client updates, prover-supplied `LCSyncData`, and prover-supplied `ZKSyncData`. For `ZKSyncData` the verifier prefers configured **witness signatures** (`checkpointWitnessKeys` + matching signatures from the prover) and only falls back to `checkpointz` when no witness anchor is available.
 
-- `skipWspCheck` (`Bool`, default `false`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`) and disables the round-trip. **SECURITY:** only safe with an alternative trust anchor; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/threat-model) for details.
+- `skipWspCheck` (`Bool`, default `false`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`) and disables the round-trip. **SECURITY:** only safe with an alternative trust anchor; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://www.colibri-stateless.tech/specification/specifications/ethereum/threat-model) for details.
 
 ```swift
 let colibri = Colibri()
@@ -819,7 +819,7 @@ class DebugRequestHandler: RequestHandler {
 
 ## Further Information
 
-- **📖 Online Documentation**: [GitBook Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/swift)
+- **📖 Online Documentation**: [GitBook Guide](https://www.colibri-stateless.tech/specification/developer-guide/bindings/swift)
 - **Core Repository**: [colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 - **Distribution Package**: [colibri-stateless-swift](https://github.com/corpus-core/colibri-stateless-swift)
 - **Example iOS App**: `bindings/swift/test_ios_app/`

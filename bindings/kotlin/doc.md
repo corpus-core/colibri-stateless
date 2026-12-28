@@ -243,7 +243,7 @@ val colibri = Colibri(
 
 Whenever a sync crosses the **Weak Subjectivity Period (WSP)** -- typically ~2 to 4 months on Ethereum mainnet -- the verifier anchors the highest finalized header against an external `checkpointz` / Beacon API endpoint. The check applies to all three sync paths: verifier-driven Light Client updates, prover-supplied `LCSyncData`, and prover-supplied `ZKSyncData`. For `ZKSyncData` the verifier prefers configured **witness signatures** (`checkpointWitnessKeys` + matching signatures from the prover) and only falls back to `checkpointz` when no witness anchor is available.
 
-- `skipWspCheck` (`Boolean`, default `false`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 shl 7`) and disables the round-trip. **SECURITY:** only safe when another trust anchor (witness signatures, hard-coded checkpoint, signed package) is in place; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/threat-model) for details.
+- `skipWspCheck` (`Boolean`, default `false`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 shl 7`) and disables the round-trip. **SECURITY:** only safe when another trust anchor (witness signatures, hard-coded checkpoint, signed package) is in place; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://www.colibri-stateless.tech/specification/specifications/ethereum/threat-model) for details.
 
 ```kotlin
 val colibri = Colibri(
@@ -368,9 +368,9 @@ The example app includes:
 ## Resources
 
 - 📦 **[GitHub Packages](https://github.com/corpus-core/colibri-stateless/packages)** - All published versions (JAR & AAR)
-- 📖 **[Kotlin/Java Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/kotlin-java)** - This complete documentation
-- 🔗 **[Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods)** - Full list of available Ethereum RPC calls
-- 🏗️ **[Building Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/building)** - Build from source instructions
+- 📖 **[Kotlin/Java Documentation](https://www.colibri-stateless.tech/specification/developer-guide/bindings/kotlin-java)** - This complete documentation
+- 🔗 **[Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods)** - Full list of available Ethereum RPC calls
+- 🏗️ **[Building Guide](https://www.colibri-stateless.tech/specification/developer-guide/building)** - Build from source instructions
 - 🧪 **[Example Android App](https://github.com/corpus-core/colibri-stateless/tree/main/bindings/kotlin/example)** - Complete working implementation
 
 ## Building

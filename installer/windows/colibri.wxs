@@ -27,7 +27,7 @@
     <Property Id="ARPURLINFOABOUT" Value="https://corpuscore.tech/" />
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/corpus-core/colibri-stateless/releases" />
     <Property Id="ARPCONTACT" Value="simon@corpus.io" />
-    <Property Id="ARPCOMMENTS" Value="Ethereum stateless prover and verifier server - https://corpus-core.gitbook.io/specification-colibri-stateless" />
+    <Property Id="ARPCOMMENTS" Value="Ethereum stateless prover and verifier server - https://www.colibri-stateless.tech/specification" />
     
     <!-- Application Icon -->
     <Icon Id="ProductIcon" SourceFile="..\assets\c4_logo.ico" />

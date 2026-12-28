@@ -1,6 +1,6 @@
 # Colibri Stateless - Agent Guide
 
-Colibri Stateless is a high-performance prover/verifier for Ethereum and Layer-2 chains (OP-Stack). The core library is written in C with bindings for JavaScript/TypeScript, Python, Kotlin/Java, and Swift. It enables ultra-light clients that cryptographically verify blockchain data without storing full state -- the verifier only stores sync committee state (~27h rotation).
+Colibri Stateless is a high-performance prover/verifier for Ethereum and Layer-2 chains (OP-Stack). The core library is written in C with bindings for JavaScript/TypeScript, Python, Kotlin/Java, Swift, Dart, Rust, and Go. It enables ultra-light clients that cryptographically verify blockchain data without storing full state -- the verifier only stores sync committee state (~27h rotation).
 
 **License**: MIT (core), PolyForm Noncommercial (server component `src/server/`).
 
@@ -89,6 +89,11 @@ Colibri Stateless is a high-performance prover/verifier for Ethereum and Layer-2
     - `bindings/emscripten/src/`
     - `bindings/emscripten/test/`
     - `bindings/emscripten/webpack/`
+  - `bindings/go/` (1 .c, 1 .h) -- Colibri Stateless for Go
+    - `bindings/go/bridge/` (1 .c)
+    - `bindings/go/conflicttest/`
+    - `bindings/go/internal/` (1 .h)
+    - `bindings/go/scripts/`
   - `bindings/kotlin/` (1 .c) -- Colibri Stateless — Kotlin / Java
     - `bindings/kotlin/example/` -- Colibri Android Example App
     - `bindings/kotlin/gradle/`
@@ -279,7 +284,7 @@ ctest --test-dir build/default  # Run tests
 | `SHAREDLIB` | OFF | Build shared library |
 | `COVERAGE` | OFF | Enable coverage tracking |
 
-`PROVER=OFF` gives a verifier-only build: the libraries, the host API (`src/api`, `api_ffi`; remote and proxy mode only, no local proving) and `colibri-ssz`. `colibri-prover` and `colibri-verifier` are not built, and `HTTP_SERVER`, `INSTALLER` and the language-binding options (`WASM`, `NODE_ADDON`, `KOTLIN`, `SWIFT`, `C4_PYTHON`, `DART`) are refused at configure time, since they link the prover. `TEST` builds only the tests that need no prover (listed in `test/unittests/CMakeLists.txt`). In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` gives a remote or proxy RPC context the same "no local proving after a failed remote proof" behaviour.
+`PROVER=OFF` gives a verifier-only build: the libraries, the host API (`src/api`, `api_ffi`; remote and proxy mode only, no local proving) and `colibri-ssz`. `colibri-prover` and `colibri-verifier` are not built, and `HTTP_SERVER`, `INSTALLER` and the language-binding options (`WASM`, `NODE_ADDON`, `KOTLIN`, `SWIFT`, `C4_PYTHON`, `DART`, `GO_BINDING`) are refused at configure time, since they link the prover. `TEST` builds only the tests that need no prover (listed in `test/unittests/CMakeLists.txt`). In a build with the prover, `VERIFY_FLAG_NO_LOCAL_FALLBACK` gives a remote or proxy RPC context the same "no local proving after a failed remote proof" behaviour.
 
 <!-- AUTO:CMAKE_OPTIONS:START -->
 
@@ -326,6 +331,7 @@ ctest --test-dir build/default  # Run tests
 | `EXTRA_CHAIN` |  | Comma-separated list of third-party chain plugins (local dir or git URL, optionally with #ref) | src/chains/CMakeLists.txt |
 | `FILE_STORAGE` | ON | if activated the verfifier will use a simple file-implementaion to store states in the current folder or in a folder specified by the env var C4_STATES_DIR | CMakeLists.txt |
 | `GENERATE_JAVA_SOURCES` | OFF | Generate Java sources using SWIG | bindings/kotlin/CMakeLists.txt |
+| `GO_BINDING` | OFF | Build the static library for the Go bindings (cgo | CMakeLists.txt |
 | `HTTP_SERVER` | OFF | Disable HTTP server for Dart bindings | CMakeLists.txt |
 | `HTTP_SERVER_GEO` | ON | support for geo-location | CMakeLists.txt |
 | `INCLUDE` |  | Additional directory to include in build | CMakeLists.txt |

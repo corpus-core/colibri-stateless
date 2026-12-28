@@ -12,7 +12,7 @@
 
 Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). This package runs the C core as WebAssembly in the browser and as a **native addon in Node.js** (with automatic WASM fallback), and implements the [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193) provider interface — so it drops straight into ethers, web3.js, or viem while cryptographically verifying every response.
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/javascript-typescript) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/javascript-typescript) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 ## Why Colibri?
 
@@ -23,9 +23,9 @@ Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcom
 - **Verifies historical data (older than ~27h / 8192 blocks)** — using `historical_summaries` Merkle proofs from the beacon state, Colibri cleanly verifies old transactions and receipts where other light clients simply fail.
 - **`eth_getLogs` completeness proofs** — cryptographic guarantee that for a requested block range no matching event was omitted (opt-in via `logs_completeness`).
 - **Fully verified local transaction simulation** — simulate a transaction against verified state *before signing*, so users can be shown exactly what a transaction will do.
-- **Tiny & fast** — most requests are barely slower than a plain RPC call — see the [benchmarks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/benchmark).
+- **Tiny & fast** — most requests are barely slower than a plain RPC call — see the [benchmarks](https://www.colibri-stateless.tech/specification/specifications/ethereum/benchmark).
 - **Native speed in Node.js** — bundled N-API prebuilds with platform-optimized [blst](https://github.com/supranational/blst) assembly make proof verification ~25-30x faster than WASM; unsupported platforms transparently fall back to WASM.
-- **Privacy-aware** — Pragmatic Adaptive Privacy (PAP) mode. See the [Privacy Whitepaper](https://corpus-core.gitbook.io/pap-colibri-stateless).
+- **Privacy-aware** — Pragmatic Adaptive Privacy (PAP) mode. See the [Privacy Whitepaper](https://www.colibri-stateless.tech/pap).
 
 ## Installation
 
@@ -70,7 +70,7 @@ import { getRuntime } from "@corpus-core/colibri-stateless";
 console.log((await getRuntime()).kind); // 'native' or 'wasm'
 ```
 
-Overrides: `C4_DISABLE_NATIVE=1` (always WASM), `C4_FORCE_NATIVE=1` (fail instead of falling back), `C4_NATIVE_ADDON=<path>` (explicit addon path). See the [docs](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/javascript-typescript) for details and build-from-source instructions.
+Overrides: `C4_DISABLE_NATIVE=1` (always WASM), `C4_FORCE_NATIVE=1` (fail instead of falling back), `C4_NATIVE_ADDON=<path>` (explicit addon path). See the [docs](https://www.colibri-stateless.tech/specification/developer-guide/bindings/javascript-typescript) for details and build-from-source instructions.
 
 ## Using Colibri as RPC Provider
 
@@ -582,7 +582,7 @@ The idea behind Colibri is to create an ultra-light client — or rather a verif
 
 The verifier is stateless: it only needs the current sync committee (which rotates every ~27h), and that committee can be cached, fetched on demand, or delivered with the proof. With it, the verifier can validate any proof whose signatures match the verified public keys of the sync committee — enabling independent verification on any device without processing every block header (as classic light clients do).
 
-More details can be found in the [documentation](https://corpus-core.gitbook.io/specification-colibri-stateless) and on [GitHub](https://github.com/corpus-core/colibri-stateless).
+More details can be found in the [documentation](https://www.colibri-stateless.tech/specification) and on [GitHub](https://github.com/corpus-core/colibri-stateless).
 
 ## License
 

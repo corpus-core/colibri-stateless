@@ -462,5 +462,5 @@ The server component (`src/server/`) is dual-licensed:
 For issues, questions, or feature requests:
 - GitHub: https://github.com/corpus-core/colibri-stateless/issues
 - Email: jork@corpus.io
-- Documentation: https://corpus-core.gitbook.io/specification-colibri-stateless
+- Documentation: https://www.colibri-stateless.tech/specification
 

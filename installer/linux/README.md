@@ -402,7 +402,7 @@ Requirements:
 
 ## Support
 
-- **Documentation**: https://corpus-core.gitbook.io/specification-colibri-stateless
+- **Documentation**: https://www.colibri-stateless.tech/specification
 - **Issues**: https://github.com/corpus-core/colibri-stateless/issues
 - **Email**: simon@corpus.io
 

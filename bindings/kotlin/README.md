@@ -10,7 +10,7 @@
 
 Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). These Kotlin/Java bindings wrap the C core and verify every RPC response against the beacon chain — no full node, no continuous sync. Distributed as an AAR (Android) or JAR (JVM/server).
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/kotlin-java) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/kotlin-java) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 > **Quick Start:** check out the [Example Android App](./example) for a complete working implementation.
 
@@ -158,9 +158,9 @@ cd example && ./gradlew build && ./gradlew installDebug
 ## Resources
 
 - **[GitHub Packages](https://github.com/corpus-core/colibri-stateless/packages)** - All published versions
-- **[Complete Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/kotlin-java)** - Detailed API reference and guides
-- **[Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods)** - Full list of available Ethereum RPC calls
-- **[Building Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/building)** - Build from source instructions
+- **[Complete Documentation](https://www.colibri-stateless.tech/specification/developer-guide/bindings/kotlin-java)** - Detailed API reference and guides
+- **[Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods)** - Full list of available Ethereum RPC calls
+- **[Building Guide](https://www.colibri-stateless.tech/specification/developer-guide/building)** - Build from source instructions
 
 ## Building
 Make sure you have the Java SDK, Cmake and Swig installed.

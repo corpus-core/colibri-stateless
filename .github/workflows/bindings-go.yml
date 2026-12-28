@@ -1,0 +1,176 @@
+name: Go CI
+
+on:
+  workflow_call:
+    inputs:
+      reduce_macos:
+        description: 'Skip macOS jobs that cmake/swift already cover (used for pull requests)'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      PAT_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux is built on the oldest supported image: the library needs at least its glibc.
+        # Reduced (PR) runs skip macOS; releases are made from tags, which build every platform.
+        include: ${{ fromJSON(inputs.reduce_macos && '[{"os":"ubuntu-22.04","platform":"linux_amd64"},{"os":"ubuntu-22.04-arm","platform":"linux_arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux_amd64"},{"os":"ubuntu-22.04-arm","platform":"linux_arm64"},{"os":"macos-latest","platform":"darwin_arm64"},{"os":"macos-15-intel","platform":"darwin_amd64"}]') }}
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: bindings/go/go.mod
+          cache-dependency-path: bindings/go/conflicttest/go.sum
+
+      - name: Build the static library
+        run: |
+          # The core reports its version to provers.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export C4_VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          bindings/go/scripts/build_native.sh
+
+      - name: Check formatting and vet
+        working-directory: bindings/go
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet ./...
+
+      - name: Test
+        working-directory: bindings/go
+        run: go test -race -shuffle=on -count=1 ./...
+
+      - name: Test together with go-ethereum
+        working-directory: bindings/go/conflicttest
+        run: go test -tags ckzg -count=1 -v ./...
+
+      - name: Upload the static library
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-native-${{ matrix.platform }}
+          path: |
+            bindings/go/internal/capi/libcolibri_${{ matrix.platform }}.a
+            bindings/go/internal/capi/libcolibri_${{ matrix.platform }}.h
+            bindings/go/internal/capi/THIRD_PARTY_LICENSES
+          if-no-files-found: error
+
+  package:
+    needs: build-and-test
+    runs-on: ubuntu-22.04
+    env:
+      PLATFORMS: ${{ inputs.reduce_macos && 'linux_amd64 linux_arm64' || 'linux_amd64 linux_arm64 darwin_amd64 darwin_arm64' }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download the static libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: go-native-*
+          path: bindings/go/internal/capi
+          merge-multiple: true
+
+      - name: Assemble the module
+        run: |
+          # Without a tag, any version with the major version of the module path will do.
+          VERSION="$(sed -nE 's|^module .*/v([0-9]+)$|\1.0.0|p' bindings/go/go.mod)"
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          bindings/go/scripts/package.sh "$VERSION" go-module $PLATFORMS
+
+      - name: Upload the module
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-module
+          path: go-module
+          if-no-files-found: error
+
+  # Uses the module like an application, on every platform it was built for.
+  test-package:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.reduce_macos && '["ubuntu-22.04","ubuntu-24.04-arm"]' || '["ubuntu-22.04","ubuntu-24.04-arm","macos-latest","macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: bindings/go/go.mod
+          cache: false
+
+      - name: Download the module
+        uses: actions/download-artifact@v4
+        with:
+          name: go-module
+          path: go-module
+
+      - name: Use the module in an empty project
+        run: |
+          VERSION="$(sed -nE 's|^module .*/v([0-9]+)$|\1.0.0|p' bindings/go/go.mod)"
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            export CHECK_VERSION=1
+          fi
+          bindings/go/scripts/test_package.sh "$VERSION" go-module
+
+  # The Go module proxy and the checksum database keep a version forever, so a tag is only pushed
+  # after the tests of this workflow passed, and never moved. Tags with a hyphen are pre-releases.
+  publish:
+    needs: test-package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the module
+        uses: actions/download-artifact@v4
+        with:
+          name: go-module
+          path: go-module
+
+      - name: Push to colibri-stateless-go
+        env:
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          # The Go tools only accept such tags, and the package of any other tag has a wrong version.
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$TAG is not a version of the form vX.Y.Z"
+            exit 1
+          fi
+          git clone "https://x-access-token:${PAT_TOKEN}@github.com/corpus-core/colibri-stateless-go.git" release
+          cd release
+          if [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "::notice::$TAG is published already and stays as it is"
+            exit 0
+          fi
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          # Replace everything, so files removed from the module do not stay behind.
+          git rm -rfq --ignore-unmatch .
+          cp -R ../go-module/. .
+          git add -A
+          git commit -m "Release $TAG"
+          git tag "$TAG"
+          git push --atomic origin HEAD:main "refs/tags/$TAG"

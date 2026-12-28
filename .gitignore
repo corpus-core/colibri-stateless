@@ -9,6 +9,8 @@
 .vscode
 .DS_Store
 bindings/rust/target
+bindings/go/internal/capi/libcolibri_*
+bindings/go/internal/capi/THIRD_PARTY_LICENSES
 bindings/dart/build-dart
 bindings/swift/src/include
 bindings/swift/.build

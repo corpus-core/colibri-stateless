@@ -77,7 +77,7 @@ let balance = client
 
 See the full API tour in the crate-level docs on
 [docs.rs](https://docs.rs/colibri-stateless) or the developer guide on
-[GitBook](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/rust).
+[GitBook](https://www.colibri-stateless.tech/specification/developer-guide/bindings/rust).
 
 ## Native library distribution
 
@@ -210,7 +210,7 @@ for tc in cases {
 ## Documentation
 
 - **Crate docs** -- [docs.rs/colibri-stateless](https://docs.rs/colibri-stateless)
-- **User guide** -- [GitBook -- Rust bindings](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/rust)
+- **User guide** -- [GitBook -- Rust bindings](https://www.colibri-stateless.tech/specification/developer-guide/bindings/rust)
 - **Core repository** -- [github.com/corpus-core/colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 
 ## Feedback

@@ -16,7 +16,7 @@ dev_dependencies:
     sdk: flutter
 
 repository: https://github.com/corpus-core/colibri-stateless
-homepage: https://corpus-core.gitbook.io/specification-colibri-stateless
+homepage: https://www.colibri-stateless.tech/specification
 documentation: https://github.com/corpus-core/colibri-stateless
 issue_tracker: https://github.com/corpus-core/colibri-stateless/issues
 

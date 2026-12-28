@@ -32,7 +32,7 @@ What a user actually needs to know is the outcome: which balances change, which 
 
 TSA turns a raw transaction into a verified, decoded and explained outcome in three steps.
 
-1. **Simulate on verified state.** [`colibri_simulateTransaction`](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/colibri-rpc-methods/colibri_simulatetransaction) takes the same arguments as `eth_call`. Colibri fetches a Merkle proof for every account and storage slot the transaction touches and executes it locally in its own EVM. Nothing is taken on faith from the RPC provider. The result records state changes, storage reads with their proven pre-state values, logs, internal calls, the verified `codeHash` of every account, keccak preimages of hashed storage keys, and the executed `JUMPDEST` program counters per code address.
+1. **Simulate on verified state.** [`colibri_simulateTransaction`](https://www.colibri-stateless.tech/specification/specifications/ethereum/colibri-rpc-methods/colibri_simulatetransaction) takes the same arguments as `eth_call`. Colibri fetches a Merkle proof for every account and storage slot the transaction touches and executes it locally in its own EVM. Nothing is taken on faith from the RPC provider. The result records state changes, storage reads with their proven pre-state values, logs, internal calls, the verified `codeHash` of every account, keccak preimages of hashed storage keys, and the executed `JUMPDEST` program counters per code address.
 2. **Map bytecode back to source.** For every touched contract we fetch the verified Solidity sources from [Sourcify](https://sourcify.dev/). We compile them and compare the resulting bytecode hash with the `codeHash` proven during simulation. Only if they match do we use the source. With the ABI, the storage layout and the keccak preimages, we can then decode every event, every call and every storage change: `balances[0xabc…]` instead of `slot 0x7f3e…`.
 3. **Explain with a language model.** The prompt contains the decoded events, calls and state changes, and the Solidity code that actually ran. To keep the context small, we use the executed `JUMPDEST` positions and the compiler's source maps to include only the functions that were really executed, not the whole contract. Any LLM can answer this prompt and explain to the user, in plain language, what the transaction will do.
 
@@ -60,7 +60,7 @@ Read before you sign. Dont't trust verify! Happy simulating!
 
 ## References
 
-- [colibri\_simulateTransaction specification](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/colibri-rpc-methods/colibri_simulatetransaction)
+- [colibri\_simulateTransaction specification](https://www.colibri-stateless.tech/specification/specifications/ethereum/colibri-rpc-methods/colibri_simulatetransaction)
 - [EIP-712: Typed structured data hashing and signing](https://eips.ethereum.org/EIPS/eip-712)
 - [Sourcify](https://sourcify.dev/)
 - [WebLLM](https://github.com/mlc-ai/web-llm)

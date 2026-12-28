@@ -230,7 +230,7 @@ docker run -p 8090:8090 \
   ghcr.io/corpus-core/colibri-prover:latest
 ```
 
-Refer to the [main documentation](https://corpus-core.gitbook.io/specification-colibri-stateless) or run `--help` for all options.
+Refer to the [main documentation](https://www.colibri-stateless.tech/specification) or run `--help` for all options.
 
 ## License
 
@@ -306,7 +306,7 @@ Run your own prover infrastructure to:
 
 ## Documentation & Support
 
-- **Full Documentation:** [corpus-core.gitbook.io/specification-colibri-stateless](https://corpus-core.gitbook.io/specification-colibri-stateless)
+- **Full Documentation:** [colibri-stateless.tech](https://www.colibri-stateless.tech/specification)
 - **Source Code:** [github.com/corpus-core/colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 - **Issues & Support:** [GitHub Issues](https://github.com/corpus-core/colibri-stateless/issues)
 
