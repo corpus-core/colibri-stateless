@@ -7,7 +7,7 @@
 
 Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). This native Swift Package wraps the C core and verifies every RPC response against the beacon chain — no full node, no continuous sync.
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/swift) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/swift) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 ## Why Colibri?
 
@@ -136,7 +136,7 @@ cd test_ios_app && swift test                # iOS example
 
 ## Documentation
 
-- **[Complete Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/swift)** - Full API reference and guide
+- **[Complete Guide](https://www.colibri-stateless.tech/specification/developer-guide/bindings/swift)** - Full API reference and guide
 - **[iOS Test App](test_ios_app/)** - Reference implementation & CI example
 - **[Local Documentation](doc.md)** - Source documentation
 - **[Core Repository](https://github.com/corpus-core/colibri-stateless)** - Source code

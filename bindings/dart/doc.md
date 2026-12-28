@@ -245,7 +245,7 @@ Default: `ProverMode.remote` when prover URLs are configured, `ProverMode.local`
 
 ### Weak Subjectivity Period check
 
-Whenever a sync crosses the **Weak Subjectivity Period (WSP)** -- typically ~2 to 4 months on Ethereum mainnet -- the verifier anchors the highest finalized header it has just accepted against an external `checkpointz` / Beacon API endpoint (`/eth/v1/beacon/blocks/{slot}/root`). The check runs for all three sync paths: verifier-driven Light Client updates, prover-supplied `LCSyncData`, and prover-supplied `ZKSyncData`. For `ZKSyncData` the verifier prefers configured **witness signatures** (`checkpointWitnessKeys` + matching `signatures` from the prover) and only falls back to `checkpointz` when no witness anchor is available. Background: see the [threat model -- long range attacks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/threat-model).
+Whenever a sync crosses the **Weak Subjectivity Period (WSP)** -- typically ~2 to 4 months on Ethereum mainnet -- the verifier anchors the highest finalized header it has just accepted against an external `checkpointz` / Beacon API endpoint (`/eth/v1/beacon/blocks/{slot}/root`). The check runs for all three sync paths: verifier-driven Light Client updates, prover-supplied `LCSyncData`, and prover-supplied `ZKSyncData`. For `ZKSyncData` the verifier prefers configured **witness signatures** (`checkpointWitnessKeys` + matching `signatures` from the prover) and only falls back to `checkpointz` when no witness anchor is available. Background: see the [threat model -- long range attacks](https://www.colibri-stateless.tech/specification/specifications/ethereum/threat-model).
 
 - `skipWspCheck` (`bool`, default `false`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`) and disables the round-trip. **SECURITY:** only safe when another trust anchor (witness signatures, hard-coded checkpoint, signed package) is in place. Disabling raises the risk of long-range attacks across periods older than the WSP.
 
@@ -354,7 +354,7 @@ Set `COLIBRI_DART_LIBRARY` if the library is not in the default path. Coverage: 
 
 ## Further information
 
-- **Specification**: [GitBook – Bindings](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings)
+- **Specification**: [GitBook – Bindings](https://www.colibri-stateless.tech/specification/developer-guide/bindings)
 - **Repository**: [colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 - **Examples**: `example/` (basic_usage, proof_verify, custom_storage, etc.; see `example/README.md`)
 
@@ -439,5 +439,5 @@ Output: Android `jniLibs`, iOS XCFramework, and desktop libraries as documented 
 ## Further information
 
 - **Plugin README**: [flutter/colibri_flutter/README.md](https://github.com/corpus-core/colibri-stateless/blob/dev/bindings/dart/flutter/colibri_flutter/README.md)
-- **Specification**: [GitBook – Bindings](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings)
+- **Specification**: [GitBook – Bindings](https://www.colibri-stateless.tech/specification/developer-guide/bindings)
 - **Pub package**: [colibri_flutter](https://pub.dev/packages/colibri_flutter)

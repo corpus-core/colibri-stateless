@@ -15,12 +15,12 @@ info:
     **Note:** This server currently supports only single JSON-RPC requests (batch requests are not supported).
     
     For detailed specifications on proof formats and request structures, see:
-    - [Ethereum Main Proof Request (C4Request)](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/ethereum-main-proof-request)
-    - [Full GitBook Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/)
+    - [Ethereum Main Proof Request (C4Request)](https://www.colibri-stateless.tech/specification/specifications/ethereum/proofs/ethereum-main-proof-request)
+    - [Full GitBook Documentation](https://www.colibri-stateless.tech/specification/)
   
   contact:
     name: Corpus Core
-    url: https://corpus-core.gitbook.io/specification-colibri-stateless/
+    url: https://www.colibri-stateless.tech/specification/
   
   license:
     name: PolyForm-Noncommercial-1.0.0
@@ -199,13 +199,13 @@ paths:
         - `c4`: Hex-encoded state of the requested client for proof decisions
         - `include_code`: Include bytecode in eth_call proofs
         
-        The response is an SSZ-encoded `C4Request` container defined in the [Ethereum Main Proof Request specification](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/ethereum-main-proof-request).
+        The response is an SSZ-encoded `C4Request` container defined in the [Ethereum Main Proof Request specification](https://www.colibri-stateless.tech/specification/specifications/ethereum/proofs/ethereum-main-proof-request).
         
         **Supported Methods with Proofs:**
         
         This endpoint only accepts RPC methods that have an associated ProofType. The ProofType determines the structure used in the `C4Request.proof` union.
         
-        For the complete list of supported methods and their proof types, see the [Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods) documentation.
+        For the complete list of supported methods and their proof types, see the [Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods) documentation.
         
         **Common Methods:**
         - `eth_call` → EthCallProof
@@ -276,7 +276,7 @@ paths:
                 type: string
                 format: binary
                 description: |
-                  SSZ-encoded C4Request container. See the [C4Request specification](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/ethereum-main-proof-request) for detailed structure.
+                  SSZ-encoded C4Request container. See the [C4Request specification](https://www.colibri-stateless.tech/specification/specifications/ethereum/proofs/ethereum-main-proof-request) for detailed structure.
                   
                   The container includes:
                   - `version`: 4-byte version (domain, major, minor, patch)
@@ -386,7 +386,7 @@ paths:
       description: |
         **Primary Use Case: Local RPC Provider Replacement**
         
-        This endpoint is designed to serve as a **complete, trustless replacement for traditional RPC providers**. When running the Colibri server locally (using the [installer packages](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/installer)), you can configure this endpoint as your RPC provider in wallets like MetaMask, enabling fully verified, trustless access to the blockchain without relying on third-party infrastructure.
+        This endpoint is designed to serve as a **complete, trustless replacement for traditional RPC providers**. When running the Colibri server locally (using the [installer packages](https://www.colibri-stateless.tech/specification/developer-guide/installer)), you can configure this endpoint as your RPC provider in wallets like MetaMask, enabling fully verified, trustless access to the blockchain without relying on third-party infrastructure.
         
         **How It Works:**
         
@@ -398,7 +398,7 @@ paths:
         **Supported Methods:**
         
         This endpoint supports **all** Ethereum JSON-RPC methods, including:
-        - Methods with proofs (see [Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods))
+        - Methods with proofs (see [Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods))
         - Local methods without proofs (`eth_chainId`, `web3_clientVersion`, etc.)
         - Filter methods (`eth_newFilter`, `eth_getFilterChanges`, etc.)
         - Subscription methods (`eth_subscribe`, `eth_unsubscribe`)
@@ -407,7 +407,7 @@ paths:
         
         ```bash
         # Install and run locally (macOS/Linux/Windows)
-        # See: https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/installer
+        # See: https://www.colibri-stateless.tech/specification/developer-guide/installer
         
         # Configure in MetaMask:
         # Network Name: Colibri Verified Ethereum
@@ -658,7 +658,7 @@ paths:
         **Requirements:**
         
         - Server must be started with a config file: `-f <CONFIG>` or `--config <CONFIG>`
-        - `WEB_UI_ENABLED=1` must be set (enabled by default with [installer packages](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/installer))
+        - `WEB_UI_ENABLED=1` must be set (enabled by default with [installer packages](https://www.colibri-stateless.tech/specification/developer-guide/installer))
         - Service manager (systemd/launchd/docker-compose) must be configured to restart on exit
         
         **Restrictions:**
@@ -1400,5 +1400,5 @@ components:
 
 externalDocs:
   description: Full Colibri Stateless Documentation
-  url: https://corpus-core.gitbook.io/specification-colibri-stateless/
+  url: https://www.colibri-stateless.tech/specification/
 

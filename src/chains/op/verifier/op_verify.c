@@ -33,7 +33,7 @@
 //
 // The supported RPC methods are the same set as on Ethereum, including which
 // methods are proofable, local, or not verifiable yet. That list is published
-// once: [Supported RPC-Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods).
+// once: [Supported RPC-Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods).
 //
 // Block proofs are the exception. Ethereum binds the execution payload to a
 // beacon block (`clProof`). An OP-Stack proof carries `sequencerProof` instead.

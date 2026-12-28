@@ -81,7 +81,7 @@ LABEL org.opencontainers.image.description="Ultra-light verifier CLI for proofs 
 LABEL org.opencontainers.image.version="${C4_VERSION}"
 LABEL org.opencontainers.image.url="https://github.com/corpus-core/colibri-stateless"
 LABEL org.opencontainers.image.source="https://github.com/corpus-core/colibri-stateless"
-LABEL org.opencontainers.image.documentation="https://corpus-core.gitbook.io/specification-colibri-stateless"
+LABEL org.opencontainers.image.documentation="https://www.colibri-stateless.tech/specification"
 LABEL org.opencontainers.image.vendor="Corpus Core"
 LABEL org.opencontainers.image.licenses="MIT"
 

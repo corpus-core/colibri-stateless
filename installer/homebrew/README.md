@@ -310,7 +310,7 @@ Access at: `http://127.0.0.1:8090/config.html`
 
 ## Support
 
-- **Documentation:** https://corpus-core.gitbook.io/specification-colibri-stateless
+- **Documentation:** https://www.colibri-stateless.tech/specification
 - **GitHub:** https://github.com/corpus-core/colibri-stateless
 - **Issues:** https://github.com/corpus-core/colibri-stateless/issues
 - **Email:** jork@corpus.io

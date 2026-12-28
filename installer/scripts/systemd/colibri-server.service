@@ -1,6 +1,6 @@
 [Unit]
 Description=Colibri Stateless Prover Server
-Documentation=https://corpus-core.gitbook.io/specification-colibri-stateless
+Documentation=https://www.colibri-stateless.tech/specification
 After=network.target
 
 [Service]

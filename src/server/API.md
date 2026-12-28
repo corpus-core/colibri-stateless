@@ -117,7 +117,7 @@ curl -X POST http://localhost:8090/proof \
   --output proof.ssz
 ```
 
-The response is an SSZ-encoded `C4Request` container. For details on the proof format, see the [Ethereum Main Proof Request](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/ethereum-main-proof-request) specification.
+The response is an SSZ-encoded `C4Request` container. For details on the proof format, see the [Ethereum Main Proof Request](https://www.colibri-stateless.tech/specification/specifications/ethereum/proofs/ethereum-main-proof-request) specification.
 
 ### Verify and Execute a Request
 
@@ -190,7 +190,7 @@ Response:
 }
 ```
 
-**Note:** After a successful configuration update, the server automatically restarts (via `exit(0)`), relying on the service manager (systemd/launchd/docker-compose) to restart it with the new settings. This is automatically configured by the [installer packages](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/installer).
+**Note:** After a successful configuration update, the server automatically restarts (via `exit(0)`), relying on the service manager (systemd/launchd/docker-compose) to restart it with the new settings. This is automatically configured by the [installer packages](https://www.colibri-stateless.tech/specification/developer-guide/installer).
 
 ### Health Check
 
@@ -269,7 +269,7 @@ The following Ethereum JSON-RPC methods are supported with proof generation:
 **Colibri-Specific:**
 - `colibri_simulateTransaction` - Simulate transaction execution with proof
 
-For a complete list of supported methods, see the [Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods) documentation.
+For a complete list of supported methods, see the [Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods) documentation.
 
 ## Beacon Chain API
 
@@ -361,9 +361,9 @@ export PORT=8090
 
 ## Additional Resources
 
-- [Full Specification Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/)
-- [Ethereum Main Proof Request Format](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/ethereum-main-proof-request)
-- [Supported RPC Methods](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/supported-rpc-methods)
-- [Building & Installation Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/building)
+- [Full Specification Documentation](https://www.colibri-stateless.tech/specification/)
+- [Ethereum Main Proof Request Format](https://www.colibri-stateless.tech/specification/specifications/ethereum/proofs/ethereum-main-proof-request)
+- [Supported RPC Methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods)
+- [Building & Installation Guide](https://www.colibri-stateless.tech/specification/developer-guide/building)
 - [GitHub Repository](https://github.com/corpus-core/colibri-stateless)
 

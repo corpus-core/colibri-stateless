@@ -413,7 +413,7 @@ Output: `..\..build\colibri-server-1.0.0.msi`
 
 ## Support
 
-- **Documentation**: https://corpus-core.gitbook.io/specification-colibri-stateless
+- **Documentation**: https://www.colibri-stateless.tech/specification
 - **Issues**: https://github.com/corpus-core/colibri-stateless/issues
 - **Email**: jork@corpus.io
 

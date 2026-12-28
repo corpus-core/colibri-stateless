@@ -19,7 +19,7 @@ Current package versions:
 
 Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). These Dart FFI bindings wrap the C core and verify every RPC response against the beacon chain — no full node, no continuous sync. Use them standalone (`colibri_stateless`) or via the Flutter plugin (`colibri_flutter`) with bundled native binaries.
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/dart) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/dart) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 ## Why Colibri?
 
@@ -235,5 +235,5 @@ Automated publishing only works after each package has been published at least o
 
 ## Documentation
 
-- Core docs: https://corpus-core.gitbook.io/specification-colibri-stateless
-- Bindings overview: https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings
+- Core docs: https://www.colibri-stateless.tech/specification
+- Bindings overview: https://www.colibri-stateless.tech/specification/developer-guide/bindings

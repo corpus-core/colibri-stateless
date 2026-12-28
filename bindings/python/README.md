@@ -10,7 +10,7 @@
 
 Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcoming support for Layer-2s such as OP-Stack). These Python bindings wrap the C core and give you an async API that verifies every RPC response against the beacon chain — no full node, no continuous sync.
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 ## Why Colibri?
 
@@ -69,7 +69,7 @@ asyncio.run(main())
 
 ## Documentation
 
-**Full documentation**: [GitBook Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python)
+**Full documentation**: [GitBook Guide](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python)
 
 - **API Reference** — complete class and method documentation
 - **Storage System** — custom storage implementations
@@ -155,4 +155,4 @@ MIT License - see [LICENSE](../../LICENSE) for details.
 
 ## Contributing
 
-Contributions welcome! Please read our [Contributing Guide](../../CONTRIBUTING.md) and check the [Development Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python).
+Contributions welcome! Please read our [Contributing Guide](../../CONTRIBUTING.md) and check the [Development Documentation](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python).

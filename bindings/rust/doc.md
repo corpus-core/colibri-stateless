@@ -343,7 +343,7 @@ verifier flag). Requires a prover that supports it.
 
 `privacy_mode(PrivacyMode::Basic)` enables PAP-style optimistic
 execution over cached storage. Experimental -- see the
-[GitBook chapter on PAP](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/pap).
+[GitBook chapter on PAP](https://www.colibri-stateless.tech/specification/specifications/ethereum/pragmatic-adaptive-privacy).
 
 ## Testing
 
@@ -454,7 +454,7 @@ The crate is intentionally lean:
 
 ## Further reading
 
-- **Online documentation**: [GitBook -- Rust bindings](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/rust)
+- **Online documentation**: [GitBook -- Rust bindings](https://www.colibri-stateless.tech/specification/developer-guide/bindings/rust)
 - **Core repository**: [colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 - **Issue tracker**: [GitHub Issues](https://github.com/corpus-core/colibri-stateless/issues)
 - **crates.io**: [colibri-stateless](https://crates.io/crates/colibri-stateless)

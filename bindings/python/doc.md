@@ -532,7 +532,7 @@ Default: `ProverMode.REMOTE` when prover URLs are configured, `ProverMode.LOCAL`
 
 Whenever a sync crosses the **Weak Subjectivity Period (WSP)** -- typically ~2 to 4 months on Ethereum mainnet -- the verifier anchors the highest finalized header against an external `checkpointz` / Beacon API endpoint. The check applies to all three sync paths: verifier-driven Light Client updates, prover-supplied `LCSyncData`, and prover-supplied `ZKSyncData`. For `ZKSyncData` the verifier prefers configured **witness signatures** (`checkpoint_witness_keys` + matching signatures from the prover) and only falls back to `checkpointz` when no witness anchor is available.
 
-- `skip_wsp_check` (`bool`, default `False`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`) and disables the round-trip. **SECURITY:** only safe when another trust anchor (witness signatures, hard-coded checkpoint, signed package) is in place; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/threat-model) for background.
+- `skip_wsp_check` (`bool`, default `False`) -- sets `VERIFY_FLAG_SKIP_WSP_CHECK` (bit `1 << 7`) and disables the round-trip. **SECURITY:** only safe when another trust anchor (witness signatures, hard-coded checkpoint, signed package) is in place; raises the risk of long-range attacks across periods older than the WSP. See the [threat model -- long range attacks](https://www.colibri-stateless.tech/specification/specifications/ethereum/threat-model) for background.
 
 ```python
 client = Colibri(
@@ -1012,8 +1012,8 @@ CMD ["python", "your_app.py"]
 
 ## Further Information
 
-- **📖 Online Documentation**: [GitBook Guide](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python)
+- **📖 Online Documentation**: [GitBook Guide](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python)
 - **Core Repository**: [colibri-stateless](https://github.com/corpus-core/colibri-stateless)
 - **Issue Tracker**: [GitHub Issues](https://github.com/corpus-core/colibri-stateless/issues)
-- **API Reference**: [Python API Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python#api-reference)
-- **Contributing Guide**: [Development Documentation](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/building)
+- **API Reference**: [Python API Documentation](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python#api-reference)
+- **Contributing Guide**: [Development Documentation](https://www.colibri-stateless.tech/specification/developer-guide/building)

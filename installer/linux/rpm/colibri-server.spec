@@ -29,7 +29,7 @@ This package installs the server and CLI tools:
  - colibri-verifier: Verify cryptographic proofs
  - colibri-ssz: SSZ serialization utilities
 
-Documentation: https://corpus-core.gitbook.io/specification-colibri-stateless
+Documentation: https://www.colibri-stateless.tech/specification
 Copyright: corpus.core - https://corpuscore.tech/
 Maintainer: Simon Jentzsch <simon@corpus.io>
 

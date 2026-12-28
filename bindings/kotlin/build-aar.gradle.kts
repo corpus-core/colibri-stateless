@@ -152,7 +152,7 @@ afterEvaluate {
                 pom {
                     name.set("Colibri Stateless - Kotlin/Java Bindings (AAR)")
                     description.set(packageDescription)
-                    url.set("https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/kotlin-java")
+                    url.set("https://www.colibri-stateless.tech/specification/developer-guide/bindings/kotlin-java")
                     
                     licenses {
                         license {

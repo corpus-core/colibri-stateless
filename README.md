@@ -10,7 +10,7 @@ Colibri Stateless is a highly efficient prover/verifier for Ethereum (with upcom
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 [![npm](https://img.shields.io/npm/v/@corpus-core/colibri-stateless.svg)](https://www.npmjs.com/package/@corpus-core/colibri-stateless)
 
-[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://corpus-core.gitbook.io/specification-colibri-stateless) · [**Whitepaper**](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) · [**Privacy (PAP)**](https://corpus-core.gitbook.io/pap-colibri-stateless)
+[**Website**](https://www.corpuscore.tech/colibri) · [**Docs**](https://www.colibri-stateless.tech/specification) · [**Whitepaper**](https://www.colibri-stateless.tech/whitepaper) · [**Privacy (PAP)**](https://www.colibri-stateless.tech/pap)
 
 ```mermaid
 flowchart LR
@@ -28,10 +28,10 @@ flowchart LR
 - **Verifies historical data (older than ~27h / 8192 blocks)** — a unique capability: using `historical_summaries` Merkle proofs from the beacon state, Colibri cleanly verifies old transactions and receipts where other light clients simply fail.
 - **`eth_getLogs` completeness proofs** — cryptographic guarantee that for a requested block range no matching event was omitted ([PR #318](https://github.com/corpus-core/colibri-stateless/pull/318)). No other light client offers this today.
 - **Fully verified local transaction simulation** — `colibri_simulateTransaction` lets wallets simulate a transaction against verified state *before signing*, so users can be shown exactly what a transaction will do.
-- **Tiny & fast** — a portable C core for websites, mobile apps, and embedded systems. Most requests are barely slower than a plain RPC call — see the [benchmarks](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/benchmark).
+- **Tiny & fast** — a portable C core for websites, mobile apps, and embedded systems. Most requests are barely slower than a plain RPC call — see the [benchmarks](https://www.colibri-stateless.tech/specification/specifications/ethereum/benchmark).
 - **Multi-chain** — Ethereum today, Layer-2s (OP-Stack) and more coming.
 - **Bindings everywhere** — JavaScript/TypeScript, Swift, Kotlin/Java, Python, Dart, Rust, and Go.
-- **Privacy-aware** — Pragmatic Adaptive Privacy (PAP) mode. See the [Privacy Whitepaper](https://corpus-core.gitbook.io/pap-colibri-stateless).
+- **Privacy-aware** — Pragmatic Adaptive Privacy (PAP) mode. See the [Privacy Whitepaper](https://www.colibri-stateless.tech/pap).
 
 ## How is Colibri different from other light clients?
 
@@ -67,7 +67,7 @@ const block = await client.request('eth_getBlockByNumber', ['latest', false]);
 console.log("Latest block:", block.number);
 ```
 
-[**Full JavaScript/TypeScript Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/javascript-typescript)
+[**Full JavaScript/TypeScript Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/javascript-typescript)
 
 ## Other Bindings
 
@@ -97,7 +97,7 @@ let result = try await colibri.rpc(method: "eth_getBalance", params: [
 print("Account balance:", result as? String ?? "n/a")
 ```
 
-[**Full Swift Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/swift)
+[**Full Swift Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/swift)
 
 </details>
 
@@ -127,7 +127,7 @@ val blockNumber = String(result).removePrefix("0x").toLong(16)
 println("Current block: #$blockNumber")
 ```
 
-[**GitHub Packages**](https://github.com/corpus-core/colibri-stateless/packages) · [**Full Kotlin/Java Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/kotlin-java)
+[**GitHub Packages**](https://github.com/corpus-core/colibri-stateless/packages) · [**Full Kotlin/Java Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/kotlin-java)
 
 </details>
 
@@ -146,7 +146,7 @@ block_number = client.request('eth_blockNumber', [])
 print(f"Current block: {block_number}")
 ```
 
-[**Full Python Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/python)
+[**Full Python Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/python)
 
 </details>
 
@@ -170,7 +170,7 @@ final blockNumber = await colibri.rpc('eth_blockNumber', []);
 colibri.close();
 ```
 
-[**Full Dart Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/dart) · [**Flutter Plugin Documentation**](bindings/dart/flutter/colibri_flutter/README.md) · [**pub.dev**](https://pub.dev/packages/colibri_flutter)
+[**Full Dart Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/dart) · [**Flutter Plugin Documentation**](bindings/dart/flutter/colibri_flutter/README.md) · [**pub.dev**](https://pub.dev/packages/colibri_flutter)
 
 </details>
 
@@ -199,7 +199,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-[**crates.io**](https://crates.io/crates/colibri-stateless) · [**Full Rust Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/rust)
+[**crates.io**](https://crates.io/crates/colibri-stateless) · [**Full Rust Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/rust)
 
 </details>
 
@@ -222,7 +222,7 @@ if err != nil {
 fmt.Println("current block =", string(block))
 ```
 
-[**Full Go Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/go)
+[**Full Go Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/go)
 
 </details>
 
@@ -242,7 +242,7 @@ cmake --build build/default
 build/default/bin/verify -i https://mainnet1.colibri-proof.tech eth_blockNumber
 ```
 
-[**Full CLI Documentation**](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/cli)
+[**Full CLI Documentation**](https://www.colibri-stateless.tech/specification/developer-guide/bindings/cli)
 
 </details>
 
@@ -273,11 +273,11 @@ The prover server is lightweight (single-threaded, ~100MB internal cache) and be
 | | |
 |---|---|
 | **Product website** | [corpuscore.tech/colibri](https://www.corpuscore.tech/colibri) |
-| **Whitepaper** | [General whitepaper](https://corpus-core.gitbook.io/whitepaper-colibri-stateless) |
-| **Privacy concept (PAP)** | [Privacy whitepaper](https://corpus-core.gitbook.io/pap-colibri-stateless) |
-| **Specification & developer docs** | [Colibri Stateless Specification](https://corpus-core.gitbook.io/specification-colibri-stateless) |
+| **Whitepaper** | [General whitepaper](https://www.colibri-stateless.tech/whitepaper) |
+| **Privacy concept (PAP)** | [Privacy whitepaper](https://www.colibri-stateless.tech/pap) |
+| **Specification & developer docs** | [Colibri Stateless Specification](https://www.colibri-stateless.tech/specification) |
 
-The specification covers architecture and concepts, the complete API reference, supported RPC methods, SSZ type definitions, developer guides for all bindings, and the [threat model](https://corpus-core.gitbook.io/specification-colibri-stateless/specifications/ethereum/threat-model).
+The specification covers architecture and concepts, the complete API reference, supported RPC methods, SSZ type definitions, developer guides for all bindings, and the [threat model](https://www.colibri-stateless.tech/specification/specifications/ethereum/threat-model).
 
 ## License
 
