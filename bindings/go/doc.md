@@ -59,10 +59,17 @@ be decoded into any type, including the ones of go-ethereum.
 ### Methods without verification
 
 Some methods, such as `eth_gasPrice`, can not be proven. `RPC` returns the answer of the RPC node for
-them **without verification**. Check the method first if your application must not use such data:
+them **without verification**. The [supported RPC methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods)
+show which methods are proven. In addition, these requests are not verified:
+
+- `eth_estimateGas`, unless `WithPrivacyMode(colibri.PrivacyBasic)` is set
+- requests for the block tags `pending` and `earliest`, also in the filter of `eth_getLogs`
+
+`MethodSupport` takes the options and the parameters into account. Use it if your application must not
+use unverified data:
 
 ```go
-support, err := client.MethodSupport("eth_gasPrice")
+support, err := client.MethodSupport("eth_getBalance", address, "pending")
 if err != nil {
 	return err
 }

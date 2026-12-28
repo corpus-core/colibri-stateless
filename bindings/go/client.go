@@ -73,6 +73,7 @@ func (c *Client) MethodSupport(method string, params ...any) (MethodType, error)
 //
 // The result is verified if [Client.MethodSupport] returns [MethodProofable]. For a method with
 // [MethodUnproofable], such as eth_gasPrice, it is the answer of the RPC node WITHOUT verification.
+// This includes eth_estimateGas without [PrivacyBasic], and the block tags pending and earliest.
 //
 // A reverted call returns a [*RevertError], every other failure reported by the core an
 // [*RPCError]. If ctx ends, its error is returned.

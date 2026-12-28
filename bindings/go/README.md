@@ -5,7 +5,9 @@ so the RPC node or prover they come from does not need to be trusted. It support
 Chain, OP-Stack chains, Arbitrum and RollupX.
 
 Some methods, such as `eth_gasPrice`, can not be proven. Their results are returned **without
-verification**; `Client.MethodSupport` tells which ones.
+verification**. See the [supported RPC methods](https://www.colibri-stateless.tech/specification/specifications/ethereum/supported-rpc-methods)
+and the [exceptions](https://corpus-core.gitbook.io/specification-colibri-stateless/developer-guide/bindings/go#methods-without-verification),
+or ask `Client.MethodSupport`.
 
 ```bash
 go get github.com/corpus-core/colibri-stateless-go/v3
