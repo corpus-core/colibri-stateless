@@ -479,7 +479,9 @@ function create_rpc_table(section, sections, rpc_docs) {
 
         section.content.push('    <tr>');
         section.content.push(`      <td>${methodLink}</td>`);
-        section.content.push(`      <td style="text-align: center;">${statusIcon}</td>`);
+        // The comment of the RPC_METHOD entry restricts the status, see c4_eth_classify_method().
+        const restriction = rpc.comment.includes('PAP mode only') ? '<br>PAP only' : '';
+        section.content.push(`      <td style="text-align: center;">${statusIcon}${restriction}</td>`);
         section.content.push(`      <td>${html_link(rpc.data_type)}</td>`);
         section.content.push(`      <td>${html_link(rpc.proof_type)}</td>`);
         section.content.push('    </tr>');

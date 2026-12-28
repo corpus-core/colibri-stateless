@@ -114,10 +114,17 @@ bool eth_is_oblivious_unavailable(json_t response) {
 // Execution-layer values are proven against a verified RLP EL header whose
 // `keccak256` hash is bound to the beacon `bodyRoot` (`ETH_EL_PROOF_UNION`).
 //
+// The result of some requests is the answer of the RPC node, returned **without verification**:
+//
+// - all methods marked with ❌
+// - `eth_estimateGas`, unless the PAP mode is enabled
+// - requests for the block tags `"pending"` and `"earliest"`, including `fromBlock` and `toBlock` of
+//   log filters, because they can not be proven via the beacon chain
+//
 
 static const char* proofable_methods[] = {
     RPC_METHOD("eth_call", Bytes, EthCallProof),
-    RPC_METHOD("eth_estimateGas", Uint64, EthCallProof),
+    RPC_METHOD("eth_estimateGas", Uint64, EthCallProof), // - verified in PAP mode only
     RPC_METHOD("colibri_simulateTransaction", EthSimulationResult, EthCallProof),
     RPC_METHOD("eth_getProof", EthProofData, EthAccountProof),
     RPC_METHOD("eth_getBalance", Uint256, EthAccountProof),
