@@ -129,7 +129,7 @@ static const char* proofable_methods[] = {
     RPC_METHOD("eth_getTransactionCount", Uint256, EthAccountProof),
     RPC_METHOD("eth_getStorageAt", Bytes32, EthAccountProof),
     RPC_METHOD("eth_getTransactionReceipt", EthReceiptData, EthReceiptProof),
-    RPC_METHOD("eth_getBlockReceipts", ListEthBlockReceipts, BlockReceiptsProof),
+    RPC_METHOD("eth_getBlockReceipts", ListEthBlockReceipts, EthBlockReceiptsProof),
     RPC_METHOD("eth_getTransactionByHash", EthTxData, EthTransactionProof),
     RPC_METHOD("eth_getTransactionByBlockHashAndIndex", EthTxData, EthTransactionProof),
     RPC_METHOD("eth_getTransactionByBlockNumberAndIndex", EthTxData, EthTransactionProof),

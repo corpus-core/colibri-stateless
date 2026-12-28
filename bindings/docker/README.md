@@ -326,7 +326,7 @@ If you plan to use this prover server for any commercial or revenue-generating p
 📧 **Contact for commercial licensing:** [jork@corpus.io](mailto:jork@corpus.io)
 
 **License Details:**
-- License file: [src/server/LICENSE.POLYFORM](../../src/server/LICENSE.POLYFORM)
+- License file: [src/server/LICENSE.POLYFORM](https://github.com/corpus-core/colibri-stateless/blob/main/src/server/LICENSE.POLYFORM)
 - Official text: [polyformproject.org/licenses/noncommercial/1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/)
 
 **Note:** The rest of the Colibri Stateless project (verifier library and bindings) is MIT-licensed and free for commercial use.

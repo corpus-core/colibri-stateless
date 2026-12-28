@@ -2,7 +2,7 @@
 
 :: Input Validation
 
-Every byte that reaches Colibri from outside the library is untrusted. This page documents where such data enters, how and where it is validated before the code reads it, and which rules a new code path must follow. It complements the [Threat Model](chains/eth/threat_model.md), which covers the cryptographic trust model, and the [Limits](limits.md), which list the hard size bounds.
+Every byte that reaches Colibri from outside the library is untrusted. This page documents where such data enters, how and where it is validated before the code reads it, and which rules a new code path must follow. It complements the [Threat Model](./threat-model.md), which covers the cryptographic trust model, and the [Limits](./limits.md), which list the hard size bounds.
 
 The page is also meant as an index for audits: every entry names the function that validates the data, so a reviewer can check the remaining code paths for reads that happen before or without that validation.
 

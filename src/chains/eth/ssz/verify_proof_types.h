@@ -41,7 +41,7 @@ static const ssz_def_t ETH_ACCOUNT_PROOF[4];
 // the corresponding fields of the RLP-encoded EL header (`stateRoot`, `transactionsRoot`, `receiptsRoot`).
 // No SSZ Merkle proof from individual ExecutionPayload fields down to `block_root` is required.
 //
-// These proof structures are designed to enable full verification of data accessible through common Ethereum [RPC-methods](ethereum/supported-rpc-methods.md).
+// These proof structures are designed to enable full verification of data accessible through common Ethereum [RPC-methods](./supported-rpc-methods.md).
 // Supported proof types include:
 // * Header Proof
 // * Account Proof
