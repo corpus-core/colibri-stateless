@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const posix = path.posix;
 const { toCamelCase, get_full_src_path, align, get_doc_path } = require('./utils');
 
 // Branch or tag used in generated GitHub source links. Defaults to `dev` for
@@ -196,22 +197,89 @@ function add_chain_doc(line, sections) {
     return false
 }
 
+// Strip function-annotation macros (`NONNULL`, `NONNULL_FOR(...)`,
+// `RETURNS_NONNULL`) from a C declaration. Used by both the name extractor and
+// the code block rendered on the generated page so the two stay in sync.
+function strip_attributes(statement) {
+    return statement
+        .replace(/NONNULL_FOR\s*\([^)]*\)/g, '')
+        .replace(/\bNONNULL\b/g, '')
+        .replace(/\bRETURNS_NONNULL\b/g, '')
+}
+
+// Extract the documented symbol's name from a (possibly multi-line) C declaration.
+// Supported shapes, tried in order:
+//   1. `#define NAME(args)` or `#define NAME value` -> NAME
+//   2. `typedef <ret> (*NAME)(args);` -> NAME (function pointer typedef).
+//      Only matches when no `{` appears between `typedef` and `(*NAME)`, so
+//      struct bodies that contain function-pointer *fields* fall through to
+//      rule 4 and return the struct's typedef name instead.
+//   3. `<storage>* NAME(args)...` -> NAME (regular function or variable with `(`)
+//   4. `typedef struct { ... } NAME;` or `typedef <...> NAME;` -> NAME
+//      (identifier before the trailing `;`).
+//   5. `<decl> NAME;` -> NAME (last identifier before trailing `;`).
+// Returns null if no name could be extracted.
+function extract_symbol_name(statement) {
+    // Strip inline documentation comments first. `///< ... (heap-owned)` on a
+    // struct field would otherwise contribute a spurious `(` and make rule 3
+    // pick the last word of the comment (e.g. "name") instead of the real
+    // identifier that follows after the struct body.
+    const stripped = statement
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .split('\n')
+        .map(l => l.replace(/\/\/.*$/, ''))
+        .join('\n')
+
+    // Collapse to a single line for name extraction (ignore backslash line continuations).
+    const flat = strip_attributes(stripped).replace(/\\\s*\n/g, ' ').replace(/\s+/g, ' ').trim()
+
+    // 1. #define MACRO or #define MACRO(args)
+    const define_match = flat.match(/^#\s*define\s+([A-Za-z_]\w*)/)
+    if (define_match) return define_match[1]
+
+    // 2+4. Any `typedef` is resolved purely on the typedef shape, independently
+    //      of rule 3, so that a struct body containing function-pointer fields
+    //      (`typedef struct { void (*cb)(...); } T;`) never collapses to a
+    //      field name.
+    if (/\btypedef\b/.test(flat)) {
+        // 2. Function pointer typedef: `typedef <ret> (*NAME)(args);`. The
+        //    `[^{;]*?` constraint ensures we are not inside a struct body.
+        const fnptr_match = flat.match(/\btypedef\b[^{;]*?\(\s*\*\s*([A-Za-z_]\w*)\s*\)/)
+        if (fnptr_match) return fnptr_match[1]
+        // 4. Everything else (`typedef struct { ... } NAME;`, `typedef enum { ... } NAME;`,
+        //    `typedef <alias> NAME;`): identifier immediately before the trailing `;`.
+        const typedef_match = flat.match(/\btypedef\b[\s\S]*?([A-Za-z_]\w*)\s*;\s*$/)
+        if (typedef_match) return typedef_match[1]
+    }
+
+    // 3. Regular function or variable with `(`. Take the identifier directly in front of the
+    //    first `(`. Handles multi-line signatures like
+    //      `void foo(a,\n         b);`
+    //    because `flat` has the whole declaration on a single line.
+    const paren_idx = flat.indexOf('(')
+    if (paren_idx > 0) {
+        const before = flat.substring(0, paren_idx).trim()
+        const name_match = before.match(/([A-Za-z_]\w*)\s*$/)
+        if (name_match) return name_match[1]
+    }
+
+    // 5. Plain declaration ending in `;` -> last identifier.
+    const trailing_match = flat.replace(/;\s*$/, '').trim().match(/([A-Za-z_]\w*)\s*$/)
+    if (trailing_match) return trailing_match[1]
+
+    return null
+}
+
 function add_function_def(sections, line, doc_comment, file, line_number) {
     let section = sections.at(-1)
     if (!section) return
-    let ns = line.indexOf('NONNULL_FOR(')
-    let ne = line.indexOf(');')
 
-    if (ns > -1 && ne > ns)
-        line = line.substring(0, ns) + line.substring(ne + 2)
+    const fn = extract_symbol_name(line)
+    if (!fn) return
 
-    const last_line = line.trim().split('\n').at(-1)
-    // prover_t* c4_create_prover_ctx(char* method, char* params, uint64_t chain_id, uint32_t flags);
-    let p = last_line.indexOf('(')
-    let fn = p >= 0 ? last_line.substring(0, p).trim().split(' ').at(-1) : last_line.trim().split(' ').at(-1).replace(';', '').trim()
-    // typedef void (*c4_parallel_for_fn)(int begin, ...); is named after the pointer, not its return type
-    const fn_ptr = last_line.match(/^\s*typedef\b.*?\(\s*\*\s*(\w+)\s*\)/)
-    if (fn_ptr) fn = fn_ptr[1]
+    // Strip NONNULL attributes from the displayed code block as well, so the rendered
+    // signature stays readable.
+    const display_statement = strip_attributes(line).trim()
 
     section.content.push('\n## ' + fn)
     const display_file = file.startsWith('../') ? file.substring(3) : file
@@ -221,7 +289,7 @@ function add_function_def(sections, line, doc_comment, file, line_number) {
     section.content.push('')
 
     section.content.push('```c')
-    section.content.push(line)
+    section.content.push(display_statement)
     section.content.push('```')
 
     if (doc_comment.params && Object.keys(doc_comment.params).length > 0) {
@@ -241,28 +309,118 @@ function add_function_def(sections, line, doc_comment, file, line_number) {
     }
 }
 
+// Strip single-line `//` comments and trailing block comments from a C code line
+// so that `{`, `}` and `;` inside comments do not confuse brace/semi tracking.
+function strip_line_comments(line) {
+    return line
+        .replace(/\/\*[\s\S]*?\*\//g, '')  // inline /* ... */
+        .replace(/\/\/.*$/, '')             // trailing //
+}
+
 function handle_doc_comment(line, doc_comment, sections, file, line_number) {
-    if (line.trim().startsWith('*/')) {
-        doc_comment.open = false
+    const rawLine = line
+
+    // ------ Inside the /** ... */ block ----------------------------------------
+    if (doc_comment.open) {
+        const trimmed = rawLine.trim()
+        if (trimmed.startsWith('*/')) {
+            doc_comment.open = false
+            return true
+        }
+        if (trimmed.startsWith('*')) {
+            // Drop the leading `*` plus optional single space.
+            let text = trimmed.substring(1)
+            if (text.startsWith(' ')) text = text.substring(1)
+            // Also handle the `*  */` closing pattern so the comment is not left open.
+            if (text.endsWith('*/')) {
+                text = text.substring(0, text.length - 2).trimEnd()
+                doc_comment.open = false
+            }
+            if (text.startsWith('@param')) {
+                const parts = text.split(/\s+/)
+                doc_comment.params[parts[1]] = parts.slice(2).join(' ')
+            } else if (text.startsWith('@return')) {
+                doc_comment.returns = text.split(/\s+/).slice(1).join(' ')
+            } else {
+                doc_comment.comment += '\n' + text
+            }
+            return true
+        }
+        // Unusual: line inside /** ... */ without a leading `*`. Keep it as prose.
+        doc_comment.comment += '\n' + rawLine
         return true
     }
-    else if (line.trim().startsWith('*')) {
-        line = line.trim().substring(2)
-        if (line.startsWith('@param')) doc_comment.params[line.split(' ')[1]] = line.split(' ').slice(2).join(' ')
-        else if (line.startsWith('@return')) doc_comment.returns = line.split(' ').slice(1).join(' ')
-        else doc_comment.comment += '\n' + line
+
+    // ------ After the comment, waiting for a declaration ----------------------
+    const trimmed = rawLine.trim()
+
+    // Still inside a macro continued with `\`: just collect until the first line
+    // that does not end in `\`.
+    if (doc_comment.in_macro) {
+        doc_comment.statement += '\n' + rawLine
+        if (!rawLine.replace(/\s+$/, '').endsWith('\\')) {
+            add_function_def(sections, doc_comment.statement.trim(), doc_comment, file, line_number)
+            return false
+        }
+        return true
     }
-    else if (doc_comment && doc_comment.open) {
-        doc_comment.comment += '\n' + line
+
+    // Skip preprocessor conditional blocks that sit between the comment and the
+    // declaration (e.g. `#ifdef PROVER_TRACE ... #endif` before a `typedef struct`).
+    // This skip is scoped to the *pre-declaration* phase only (nothing collected
+    // into `statement` yet). Once a declaration has started, `#ifdef` lines are
+    // included in the statement so brace tracking can still find a nested `{`
+    // guarded by a preprocessor conditional.
+    const pre_decl = !doc_comment.statement
+    if (pre_decl) {
+        if (/^#\s*(if|ifdef|ifndef)\b/.test(trimmed)) {
+            doc_comment.ifdef_depth = (doc_comment.ifdef_depth || 0) + 1
+            return true
+        }
+        if (/^#\s*endif\b/.test(trimmed)) {
+            doc_comment.ifdef_depth = Math.max(0, (doc_comment.ifdef_depth || 1) - 1)
+            return true
+        }
+        if (doc_comment.ifdef_depth > 0) return true
     }
-    else if (line.trim().endsWith(';')) {
-        doc_comment.statement += '\n' + line
+
+    // Skip blank lines and `//` comments between the doc block and the declaration.
+    if (!trimmed || trimmed.startsWith('//')) return true
+
+    // Start / continue collecting the declaration.
+    doc_comment.statement = (doc_comment.statement || '') + '\n' + rawLine
+    const hasBackslashCont = rawLine.replace(/\s+$/, '').endsWith('\\')
+
+    // `#define` macros end at the first line that does not continue with `\`.
+    if (/^#\s*define\b/.test(trimmed)) {
+        if (hasBackslashCont) {
+            doc_comment.in_macro = true
+            return true
+        }
         add_function_def(sections, doc_comment.statement.trim(), doc_comment, file, line_number)
         return false
     }
-    else
-        doc_comment.statement += '\n' + line
-    return true;
+
+    // Track brace depth so a declaration followed by a body is recognised as finished
+    // when the outermost `}` closes, not at the first `;` inside the body.
+    const codeOnly = strip_line_comments(rawLine)
+    let depth = doc_comment.brace_depth || 0
+    const prevDepth = depth
+    for (const ch of codeOnly) {
+        if (ch === '{') depth++
+        else if (ch === '}') depth--
+    }
+    doc_comment.brace_depth = depth
+
+    const hasSemi = codeOnly.includes(';')
+    const returnedFromBody = prevDepth > 0 && depth === 0
+
+    if (depth === 0 && (hasSemi || returnedFromBody)) {
+        add_function_def(sections, doc_comment.statement.trim(), doc_comment, file, line_number)
+        return false
+    }
+
+    return true
 }
 // String-literal macros from beacon_types.h, loaded once. Values include the quotes
 // (`ETH_SSZ_NAME_EIP2935` -> `"eip2935"`) so the SSZ line matcher still sees a quoted name.
@@ -324,6 +482,11 @@ function parse_ssz_file(file) {
     }
 
     let is_markdown = file.endsWith('.md')
+    // Only extract `/** ... */` function docs from header files. In `.c` files those
+    // blocks document internal helpers (e.g. `build_access_list`) that should not
+    // appear on the public spec pages, and the parser used to attach them to the
+    // nearest `// :` section.
+    let is_header = file.endsWith('.h')
     let sections = []
     let def = { members: [] }
     let types = {}
@@ -336,7 +499,7 @@ function parse_ssz_file(file) {
         if (is_markdown) line = '// ' + line
         if (add_section(line, sections)) continue
         if (sections.length == 0) continue
-        if (line.trim().startsWith('/**')) doc_comment = {
+        if (is_header && line.trim().startsWith('/**')) doc_comment = {
             open: true,
             params: {},
             returns: '',
@@ -401,6 +564,14 @@ function parse_ssz_file(file) {
                 line_number,
                 type_name: get_typename(type, args)
             })
+            comment = ''
+        }
+        else if (line.trim()) {
+            // A substantive code line that is not a type / SSZ member definition.
+            // Any `//` comment accumulated above belongs to a previous construct
+            // (e.g. a helper function body) and must not be carried over to the
+            // next `const ssz_def_t` or `SSZ_*` declaration -- otherwise the
+            // generated type pages mix in prose from unrelated helpers.
             comment = ''
         }
     }
@@ -472,9 +643,20 @@ function create_rpc_table(section, sections, rpc_docs) {
 
     for (let rpc of section.rpcs) {
         const doc_url = rpc_docs[rpc.chain] || 'https://www.alchemy.com/docs/node/ethereum/ethereum-api-endpoints'
-        let link = `${doc_url}/${doc_id(rpc.method)}`
-        if (rpc.method.startsWith('colibri_')) link = `colibri-rpc-methods/${rpc.method.toLowerCase()}.md`
-        const methodLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">${rpc.method}</a>`;
+        let externalLink = `${doc_url}/${doc_id(rpc.method)}`
+        // Colibri-specific RPC methods are documented in the same tree, so build a
+        // relative link to their sub-page. Each consumer (the RPC overview table
+        // vs. the "Used by" list on the proof's page) needs its own relative path.
+        const colibriTarget = rpc.method.startsWith('colibri_')
+            ? find_section_by_title(sections, rpc.method)
+            : null
+        const linkForTable = colibriTarget
+            ? relative_md_link(section.path, colibriTarget.path)
+            : externalLink
+        // Internal (relative) links stay in the same tab; only the external Alchemy/etc.
+        // targets open a new tab.
+        const methodLinkAttrs = colibriTarget ? '' : ' target="_blank" rel="noopener noreferrer"'
+        const methodLink = `<a href="${linkForTable}"${methodLinkAttrs}>${rpc.method}</a>`;
         const statusIcon = rpc.status == 'proofable' ? '✅' : (rpc.status == 'local' ? '🟢' : '❌');
 
         section.content.push('    <tr>');
@@ -488,7 +670,10 @@ function create_rpc_table(section, sections, rpc_docs) {
         if (s) {
             if (!s.content.length || !s.content.at(-1).startsWith('- '))
                 s.content.push('\nThis Proof is used for the following RPC-Methods:\n')
-            s.content.push(`- [${rpc.method}](${link}) ${rpc.comment}`.trim())
+            const linkForProofPage = colibriTarget
+                ? relative_md_link(s.path, colibriTarget.path)
+                : externalLink
+            s.content.push(`- [${rpc.method}](${linkForProofPage}) ${rpc.comment}`.trim())
         }
     }
 
@@ -507,6 +692,32 @@ function find_section_for_type(sections, type) {
         if (found) return found
     }
     return null
+}
+
+// Find a section by its title anywhere in the section tree. Used to resolve
+// cross-page links (e.g. the colibri_* RPC methods that live in their own
+// `colibri-rpc-methods/` sub-tree).
+function find_section_by_title(sections, title) {
+    if (!title) return null
+    for (let section of sections) {
+        if (section.title === title) return section
+        const found = find_section_by_title(section.children, title)
+        if (found) return found
+    }
+    return null
+}
+
+// Build a relative Markdown link between two section paths. Both arguments are
+// of the form assigned by `assign_path` (e.g. `/ethereum/proofs/call-proof.md`).
+// Returns the relative URL that can be dropped into a Markdown link next to a
+// file at `fromPath`.
+function relative_md_link(fromPath, toPath) {
+    if (!fromPath || !toPath) return toPath || ''
+    const fromDir = posix.dirname(fromPath)
+    let rel = posix.relative(fromDir, toPath)
+    if (!rel) rel = posix.basename(toPath)
+    if (!rel.startsWith('.') && !rel.startsWith('/')) rel = './' + rel
+    return rel
 }
 
 const CHAIN_TYPE_LABEL = {
@@ -619,7 +830,14 @@ function assert_defaults_are_documented(defaults, documentedIds) {
     }
 }
 
-function parse_ssz_files(files, rpc_docs) {
+// Names of external SSZ types (Consensus Specs). Members whose referenced type
+// name appears here are linked to their external viewer entry instead of being
+// dropped from the Referenced Types list. Populated by `parse_ssz_files` at
+// the start of each run.
+let _extern_type_names = new Set()
+
+function parse_ssz_files(files, rpc_docs, extern_types) {
+    _extern_type_names = new Set(Object.keys(extern_types || {}))
     let types = {}
     let sections = []
     for (let file of files) {
@@ -637,7 +855,7 @@ function parse_ssz_files(files, rpc_docs) {
     sections.forEach(s => create_chain_table(s, chainIds, defaults, documentedIds))
     assert_defaults_are_documented(defaults, documentedIds)
 
-    return sections
+    return { types, sections }
 }
 
 function add_members(content, members, types, level = '    ', is_union = false) {
@@ -695,7 +913,11 @@ function create_type(type, types) {
 
     let refs = []
     add_references(refs, type.members, types)
-    refs = refs.filter((_, i, arr) => arr.indexOf(_) === i).filter(_ => types[_])
+    // Keep each name once, then drop anything we cannot link to: local types
+    // (rendered as `[Name]()` and resolved by links.js against the page anchor)
+    // or external types (rewritten to the Spec-Viewer URL from `extern_types`).
+    refs = refs.filter((_, i, arr) => arr.indexOf(_) === i)
+        .filter(_ => types[_] || _extern_type_names.has(_))
     if (refs.length > 0) {
         type.content.push('')
         type.content.push('**Referenced Types**')
@@ -708,6 +930,130 @@ function create_type(type, types) {
 
 }
 
+/**
+ * Classify a member's referenced type.
+ *
+ * @param member Parsed SSZ member (see `parse_ssz_file`).
+ * @param types Local SSZ types map.
+ * @param extern_set Set of external type names (keys of `extern_types`).
+ * @returns An object `{ ref, refKind }` where `ref` is the referenced type
+ *   name (or `null` for primitives / byte leaves) and `refKind` is one of
+ *   `'container'`, `'union'`, `'external'`, or `null`.
+ */
+function classify_member_ref(member, types, extern_set) {
+    const args = member.args || []
+
+    function classify(name) {
+        if (!name) return { ref: null, refKind: null }
+        if (types[name]) {
+            return { ref: name, refKind: types[name].is_union ? 'union' : 'container' }
+        }
+        if (extern_set.has(name)) return { ref: name, refKind: 'external' }
+        return { ref: null, refKind: null }
+    }
+
+    switch (member.type) {
+        case 'Container':
+            return classify(member.type_name)
+        case 'Union': {
+            let n = toCamelCase(args[0] || '')
+            if (n && !n.endsWith('Union')) n += 'Union'
+            return classify(n)
+        }
+        case 'List':
+        case 'Vector':
+        case 'ProgList':
+        case 'ProgressiveList':
+            // Named byte-list symbols (e.g. `ssz_bytes_1gib`) are leaves; the
+            // display string carries the capacity already.
+            if (BYTE_LIST_LIMIT[args[0]]) return { ref: null, refKind: null }
+            return classify(toCamelCase(args[0] || ''))
+        default:
+            return { ref: null, refKind: null }
+    }
+}
+
+/**
+ * Build the SSZ type catalog consumed by the site renderer.
+ *
+ * The catalog carries one entry per local container / union and a
+ * `external` map of consensus-spec types pointing to the Ethereum
+ * Spec-Viewer. Markdown generation stays untouched; the catalog is a
+ * parallel artifact that lets the renderer show an expandable type tree.
+ *
+ * @param types Local SSZ types collected by `parse_ssz_files`.
+ * @param sections Section tree after `assign_path` and `create_summary_entries`.
+ * @param extern_types Map `ColibriName → SpecName` of external SSZ types.
+ * @param spec_viewer_base URL prefix for the Spec-Viewer hash.
+ * @returns The catalog object ready to be `JSON.stringify`-ed.
+ */
+function build_ssz_catalog(types, sections, extern_types, spec_viewer_base) {
+    const extern_set = new Set(Object.keys(extern_types || {}))
+
+    // First dedicated section for each type: that is the published page where
+    // `## TypeName` lives. Later duplicates (e.g. the same name reused in
+    // another space) are ignored.
+    const type_location = {}
+    function visit(section) {
+        if (section.types) {
+            for (const t of section.types) {
+                if (type_location[t.type]) continue
+                const page = (section.full_path || '').replace(/^\/+/, '')
+                if (page) type_location[t.type] = { page, anchor: t.type.toLowerCase() }
+            }
+        }
+        if (section.children) section.children.forEach(visit)
+    }
+    sections.forEach(visit)
+
+    const out = { types: {}, external: {} }
+
+    const sorted_names = Object.keys(types).sort()
+    for (const name of sorted_names) {
+        const t = types[name]
+        const entry = {
+            kind: t.is_union ? 'union' : 'container',
+            comment: (t.comment || '').trim(),
+            file: t.file,
+            line: t.line_number,
+            sourceUrl: `${GITHUB_BLOB_BASE}/src/${t.file}#L${t.line_number}`,
+        }
+        const loc = type_location[name]
+        if (loc) {
+            entry.docPage = loc.page
+            entry.anchor = loc.anchor
+        }
+        const members = (t.members || []).map(m => {
+            const cls = classify_member_ref(m, types, extern_set)
+            const member = {
+                name: m.name,
+                typeDisplay: m.type_name || m.type,
+                comment: (m.comment || '').trim(),
+                ref: cls.ref,
+                refKind: cls.refKind,
+            }
+            // Expose the SSZ macro kind so the viewer can tell a plain
+            // container reference from a list/vector/union wrapper.
+            if (m.type) member.macro = m.type
+            return member
+        })
+        if (t.is_union) entry.variants = members
+        else entry.fields = members
+        out.types[name] = entry
+    }
+
+    for (const name of Object.keys(extern_types).sort()) {
+        const spec = extern_types[name]
+        out.external[name] = {
+            specName: spec,
+            url: spec_viewer_base + spec,
+        }
+    }
+
+    return out
+}
+
 module.exports = {
-    parse_ssz_files
+    parse_ssz_files,
+    build_ssz_catalog,
 }

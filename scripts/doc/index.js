@@ -1,4 +1,5 @@
-const { parse_ssz_files } = require('./parse_defs')
+const fs = require('fs')
+const { parse_ssz_files, build_ssz_catalog } = require('./parse_defs')
 const { read_summary, get_doc_path, get_full_src_path } = require('./utils')
 const { get_cmake_options } = require('./cmake')
 const { find_links_in_dir, replace_links_in_dir } = require('./links')
@@ -75,15 +76,27 @@ const link_dirs = [
     'specifications',
 ]
 
-// a list of types to replace with external types.
+// Base URL of the Ethereum Spec-Viewer entry for an SSZ container. The
+// viewer serves the nightly consensus-specs build; each SSZ object has a
+// dedicated hash under `ssz_objects-<SpecName>`.
+const SPEC_VIEWER_BASE = 'https://ethereum.github.io/spec-viewer/#consensus/nightly/ssz_objects-'
+
+// Map Colibri SSZ type names to their canonical Consensus-Spec object name.
+// The generator treats these names as external leaves: they are **not**
+// expanded in the type tree and their references (both in the GitBook
+// `Referenced Types` list and in the site viewer) point at the Spec-Viewer
+// entry built from the mapped name.
 const extern_types = {
-    BeaconBlockHeader: 'https://ethereum.github.io/consensus-specs/specs/phase0/beacon-chain/#beaconblockheader',
-    DenepExecutionPayload: 'https://ethereum.github.io/consensus-specs/specs/deneb/beacon-chain/#executionpayload',
-    LightClientUpdate: 'https://ethereum.github.io/consensus-specs/specs/altair/light-client/sync-protocol/#lightclientupdate',
-    DenepLightClientUpdate: 'https://ethereum.github.io/consensus-specs/specs/altair/light-client/sync-protocol/#lightclientupdate',
-    ElectraLightClientUpdate: 'https://ethereum.github.io/consensus-specs/specs/altair/light-client/sync-protocol/#lightclientupdate',
-    ElectraLightClientBootstrap: 'https://ethereum.github.io/consensus-specs/specs/altair/light-client/sync-protocol/#lightclientbootstrap',
-    DenepLightClientBootstrap: 'https://ethereum.github.io/consensus-specs/specs/altair/light-client/sync-protocol/#lightclientbootstrap',
+    BeaconBlockHeader: 'BeaconBlockHeader',
+    DenepExecutionPayload: 'ExecutionPayload',
+    LightClientUpdate: 'LightClientUpdate',
+    DenepLightClientUpdate: 'LightClientUpdate',
+    ElectraLightClientUpdate: 'LightClientUpdate',
+    GloasLightClientUpdate: 'LightClientUpdate',
+    DenepLightClientBootstrap: 'LightClientBootstrap',
+    ElectraLightClientBootstrap: 'LightClientBootstrap',
+    GloasLightClientBootstrap: 'LightClientBootstrap',
+    DenepWithdrawal: 'Withdrawal',
 }
 
 const rpc_docs = {
@@ -92,13 +105,21 @@ const rpc_docs = {
 }
 
 const summary = read_summary()
-summary.set_sections(parse_ssz_files(doc_files, rpc_docs))
+const { types: ssz_types, sections: ssz_sections } = parse_ssz_files(doc_files, rpc_docs, extern_types)
+summary.set_sections(ssz_sections)
 summary.set_sections(get_cmake_options())
 summary.write()
+
+// Catalog of all SSZ types used by the site renderer to build an expandable
+// type tree (see colibri-stateless-doc/site). Written after `summary.write()`
+// so that each section's `full_path` is populated and the per-type doc
+// location can be resolved.
+const ssz_catalog = build_ssz_catalog(ssz_types, ssz_sections, extern_types, SPEC_VIEWER_BASE)
+fs.writeFileSync(get_doc_path('ssz-types.json'), JSON.stringify(ssz_catalog, null, 2) + '\n')
 
 // update links
 let links = {}
 link_dirs.forEach(dir => find_links_in_dir(dir, links))
-Object.keys(extern_types).forEach(type => links[type] = { url: extern_types[type] })
+Object.keys(extern_types).forEach(type => links[type] = { url: SPEC_VIEWER_BASE + extern_types[type] })
 link_dirs.forEach(dir => replace_links_in_dir(dir, links))
 

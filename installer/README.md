@@ -304,7 +304,7 @@ The script will:
 - Remove the binary and LaunchDaemon
 - Ask if you want to keep or remove config files and logs
 
-See [macos/UNINSTALL.md](macos/UNINSTALL.md) for manual uninstallation instructions.
+See [macos/UNINSTALL.md](https://github.com/corpus-core/colibri-stateless/blob/main/installer/macos/UNINSTALL.md) for manual uninstallation instructions.
 
 ### Windows
 ```powershell

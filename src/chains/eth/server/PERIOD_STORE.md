@@ -127,7 +127,7 @@ Two triggers:
 
 If the verification succeeds, the marker is treated as immutable: `blocks.ssz` / `headers.ssz` for that period should not change. A root mismatch after the marker exists is a hard prover error (store corrupt), not a fallback.
 
-# Master / Slave modes
+## Master / Slave modes
 
 The mode is determined by configuration:
 

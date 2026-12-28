@@ -58,7 +58,11 @@ function get_main_path_in_summary(lines, pos) {
 }
 
 function write_section(section) {
-    if (section.content.length > 0) {
+    // Write a page for every section that has a target path. This includes
+    // parent sections whose own content is empty (their body may just be a
+    // landing page with a title), which previously ended up as broken links
+    // in SUMMARY.md because no file was ever created for them.
+    if (section.full_path) {
         let path = get_doc_path(section.full_path)
         console.log('writing ' + section.full_path)
         let dir = path.substring(0, path.lastIndexOf('/'))

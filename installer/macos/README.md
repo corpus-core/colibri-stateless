@@ -245,7 +245,7 @@ sudo rm -rf /var/lib/colibri
 sudo pkgutil --forget io.corpuscore.colibri-server
 ```
 
-See [UNINSTALL.md](./UNINSTALL.md) for detailed uninstallation instructions.
+See [UNINSTALL.md](https://github.com/corpus-core/colibri-stateless/blob/main/installer/macos/UNINSTALL.md) for detailed uninstallation instructions.
 
 ## Troubleshooting
 
