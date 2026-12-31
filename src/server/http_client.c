@@ -1412,7 +1412,7 @@ static void trigger_cached_curl_requests(request_t* req) {
     safe_free(key);
     if (ret) {
       log_error("CACHE-Error : %d %s %s", ret, r->req->url, r->req->payload.data ? (char*) r->req->payload.data : "");
-      trigger_uncached_curl_request(r, NULL, 0);
+      trigger_uncached_curl_request(r, NULL, 0); // memcache_get() did not run the callback, so start it here
     }
   }
 }

@@ -42,14 +42,23 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port);
 void memcache_free(mc_t** client_p);
 
 /**
- * Asynchronously reads a key from memcached (invokes `cb` on the libuv thread pool).
+ * Asynchronously reads a key from memcached (invokes `cb` on the libuv loop thread).
+ *
+ * The return value decides who completes the operation:
+ *
+ * - `0`: the operation was accepted and `cb` reports its result exactly once. A miss and
+ *   every later failure arrive as a NULL value. If no connection is free, the operation
+ *   waits in a queue. `memcache_free` completes operations still in that queue, but drops
+ *   those already waiting for a reply.
+ * - non-zero: the operation was not accepted (invalid argument, full queue, or a failed
+ *   allocation or write) and `cb` is never called. The caller must handle the failure itself.
  *
  * @param client memcached client
  * @param key key bytes
  * @param keylen length of `key`
  * @param data user context for `cb`
  * @param cb completion callback
- * @return `0` if the request was queued, non-zero error code otherwise
+ * @return `0` if the request was accepted and `cb` will run, non-zero if it was not and `cb` never runs
  */
 int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb cb);
 

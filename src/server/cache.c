@@ -370,6 +370,8 @@ static void mc_process_queue(mc_t* client) {
   if (op->type == QUEUE_OP_GET) {
     result = memcache_get(client, op->op.get.key, op->op.get.keylen, op->op.get.data, op->op.get.cb);
     safe_free(op->op.get.key);
+    // The original memcache_get() already returned 0 for this operation, so its caller relies on the callback.
+    if (result != 0) op->op.get.cb(op->op.get.data, NULL, 0);
   }
   else { // QUEUE_OP_SET
     result = memcache_set(client, op->op.set.key, op->op.set.keylen,
@@ -742,6 +744,10 @@ static void on_get_write(uv_write_t* req, int status) {
   if (!connection) {
     log_error("Error: NULL connection in on_get_write");
 
+    // Make a local copy of callback and data, req_data is freed before the callback runs
+    memcache_cb cb      = req_data->cb;
+    void*       cb_data = req_data->data;
+
     // Mark as freed - REMOVED
     // req_data->has_been_freed = true;
 
@@ -750,8 +756,8 @@ static void on_get_write(uv_write_t* req, int status) {
     safe_free(req); // Free the write request struct itself
 
     // Call callback with error after cleanup
-    if (req_data->cb) {
-      req_data->cb(req_data->data, NULL, 0);
+    if (cb) {
+      cb(cb_data, NULL, 0);
     }
     return;
   }
@@ -810,18 +816,14 @@ static void on_get_write(uv_write_t* req, int status) {
 
 // Get value from memcached
 int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb cb) {
-  if (!client) {
-    if (cb) cb(data, NULL, 0);
-    return 0;
-  }
-  if (!key || keylen == 0 || !cb) return -1;
+  // Every `return -1` below must leave `cb` uncalled: the caller handles the failure (see cache.h).
+  if (!client || !key || keylen == 0 || !cb) return -1;
 
   mc_conn_t* connection = mc_get_connection(client);
   if (!connection) {
     // No connections available, queue the operation
     mc_queued_op_t* op = (mc_queued_op_t*) safe_calloc(1, sizeof(mc_queued_op_t));
     if (!op) {
-      cb(data, NULL, 0);
       return -1;
     }
 
@@ -830,7 +832,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
     op->op.get.key = strndup(key, keylen);
     if (!op->op.get.key) {
       safe_free(op);
-      cb(data, NULL, 0);
       return -1;
     }
     op->op.get.keylen = keylen;
@@ -843,7 +844,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
       // Queue is full or other error, clean up and fail
       safe_free(op->op.get.key);
       safe_free(op);
-      cb(data, NULL, 0);
       return -1;
     }
 
@@ -857,7 +857,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
       connection->in_use = false; // Make connection available
       mc_process_queue(client);   // Try to process queue
     }
-    cb(data, NULL, 0);
     return -1;
   }
 
@@ -872,7 +871,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
       connection->in_use = false; // Make connection available
       mc_process_queue(client);   // Try to process queue
     }
-    cb(data, NULL, 0);
     return -1;
   }
   req_data->keylen      = keylen;
@@ -894,7 +892,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
       connection->in_use = false; // Make connection available
       mc_process_queue(client);   // Try to process queue
     }
-    cb(data, NULL, 0);
     return -1;
   }
   req_data->write_req = req; // Store pointer to write request
@@ -909,7 +906,6 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
     safe_free(req);
     // DO NOT free req_data (on_conn_close handles it)
     // DO NOT touch connection (assume it's bad)
-    cb(data, NULL, 0); // Call user callback with error
     return -1;
   }
 
