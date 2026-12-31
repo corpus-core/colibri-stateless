@@ -56,14 +56,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#ifdef _WIN32
-#include <direct.h>
-#define MKDIR(p) _mkdir(p)
-#define RMDIR(p) _rmdir(p)
-#else
-#define MKDIR(p) mkdir(p, 0755)
-#define RMDIR(p) rmdir(p)
-#endif
 
 #define TEST_CHAIN       ((chain_id_t) 424243)
 #define GLOAS_EPOCH      256ULL
@@ -381,7 +373,7 @@ void setUp(void) {
   TEST_ASSERT_TRUE_MESSAGE(c4_register_chain(&state, C4_CHAIN_TYPE_ETHEREUM, json_parse(CHAIN_JSON)), state.error ? state.error : "register chain");
   make_execution_block();
   snprintf(work_dir, sizeof(work_dir), "%s/server/heze_lcu_tests", TESTDATA_DIR);
-  MKDIR(work_dir);
+  ensure_directory(work_dir);
   mock_file_count       = 0;
   unexpected_request[0] = 0;
 
@@ -414,9 +406,9 @@ void tearDown(void) {
     snprintf(path, sizeof(path), "%s/%d/" C4_PS_LCU_SSZ, work_dir, period);
     remove(path);
     snprintf(path, sizeof(path), "%s/%d", work_dir, period);
-    RMDIR(path);
+    remove(path);
   }
-  RMDIR(work_dir);
+  remove(work_dir); // Windows keeps the empty directories
   free_chain();
   safe_free(raw_block_json);
   raw_block_json = NULL;
