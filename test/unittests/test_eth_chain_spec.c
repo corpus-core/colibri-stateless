@@ -136,9 +136,15 @@ void test_sepolia_fork_schedule_unchanged(void) {
   assert_fork_version(spec, C4_FORK_FULU, 0x90, 0x00, 0x00, 0x75);
 }
 
-void test_mainnet_gloas_still_unassigned(void) {
+void test_mainnet_gloas_activation_epoch(void) {
   TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_chain_fork_id(C4_CHAIN_MAINNET, 411392));
-  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_chain_fork_id(C4_CHAIN_MAINNET, 0xffffffffffffffffULL));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_chain_fork_id(C4_CHAIN_MAINNET, 505599));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_chain_fork_id(C4_CHAIN_MAINNET, 505600));
+
+  // consensus-specs configs/mainnet.yaml: GLOAS_FORK_VERSION = 0x07000000
+  const chain_spec_t* spec = c4_eth_get_chain_spec(C4_CHAIN_MAINNET);
+  TEST_ASSERT_NOT_NULL(spec);
+  assert_fork_version(spec, C4_FORK_GLOAS, 0x07, 0x00, 0x00, 0x00);
 }
 
 // Pins the rotated recursive ZK trust anchors (current_keys_root of the first
@@ -175,7 +181,8 @@ void test_zk_sync_trust_anchors(void) {
 void test_chain_schedules_fork(void) {
   TEST_ASSERT_TRUE(c4_chain_schedules_fork(C4_CHAIN_PLATABERGET, C4_FORK_GLOAS));
   TEST_ASSERT_TRUE(c4_chain_schedules_fork(C4_CHAIN_PLATABERGET, C4_FORK_FULU));
-  TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_GLOAS));
+  TEST_ASSERT_TRUE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_GLOAS));
+  TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_HEZE));
   TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_SEPOLIA, C4_FORK_HEZE));
   TEST_ASSERT_TRUE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_FULU));
   TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_PHASE0));
@@ -337,8 +344,8 @@ void test_fork_digest_gnosis_empty_blob_schedule_uses_electra_max_2(void) {
   TEST_ASSERT_EQUAL_UINT64(2ULL, chiado->max_blobs_per_block_electra);
 }
 
-void test_fork_digest_unscheduled_gloas_on_mainnet(void) {
-  TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_GLOAS));
+void test_fork_digest_gloas_on_mainnet(void) {
+  TEST_ASSERT_TRUE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_GLOAS));
 
   uint8_t gloas[4] = {0}, electra[4] = {0}, fulu[4] = {0};
   TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(C4_CHAIN_MAINNET, C4_FORK_GLOAS, gloas));
@@ -355,8 +362,14 @@ void test_fork_digest_unscheduled_gloas_on_mainnet(void) {
   xor_blob_mask(expected, base, 419072ULL, 21ULL);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, gloas, 4);
 
-  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, gloas));
-  TEST_ASSERT_NOT_EQUAL_INT(C4_FORK_MAX, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, gloas));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, gloas));
+
+  // Heze has a digest but no activation epoch, so it must not resolve.
+  uint8_t heze[4] = {0};
+  TEST_ASSERT_FALSE(c4_chain_schedules_fork(C4_CHAIN_MAINNET, C4_FORK_HEZE));
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(C4_CHAIN_MAINNET, C4_FORK_HEZE, heze));
+  TEST_ASSERT_NOT_EQUAL_INT(0, memcmp(heze, gloas, 4));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, heze));
 }
 
 void test_fork_max_bounds_lookup(void) {
@@ -379,7 +392,7 @@ int main(void) {
   RUN_TEST(test_plataberget_gloas_gindexes_reachable);
   RUN_TEST(test_fork_id_epoch_zero_still_phase0_on_public_networks);
   RUN_TEST(test_sepolia_fork_schedule_unchanged);
-  RUN_TEST(test_mainnet_gloas_still_unassigned);
+  RUN_TEST(test_mainnet_gloas_activation_epoch);
   RUN_TEST(test_zk_sync_trust_anchors);
   RUN_TEST(test_chain_schedules_fork);
   RUN_TEST(test_blob_base_fee_update_fraction);
@@ -389,7 +402,7 @@ int main(void) {
   RUN_TEST(test_fork_digest_unknown_is_invalid_and_suggests_upgrade);
   RUN_TEST(test_fork_digest_too_short_and_unknown_chain);
   RUN_TEST(test_fork_digest_gnosis_empty_blob_schedule_uses_electra_max_2);
-  RUN_TEST(test_fork_digest_unscheduled_gloas_on_mainnet);
+  RUN_TEST(test_fork_digest_gloas_on_mainnet);
   RUN_TEST(test_fork_max_bounds_lookup);
   return UNITY_END();
 }

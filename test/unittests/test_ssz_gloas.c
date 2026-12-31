@@ -280,12 +280,13 @@ void test_gloas_gindex_helpers_pre_gloas_branches(void) {
   const chain_spec_t* spec = c4_eth_get_chain_spec(C4_CHAIN_MAINNET);
   TEST_ASSERT_NOT_NULL(spec);
 
-  // Mainnet fork epochs (chain_spec.c): 74240,144896,194048,269568,364032,411392,NOT_ASSIGNED_YET
-  //  index 3 = Deneb (269568), index 4 = Electra (364032), index 5 = Fulu (411392).
+  // Mainnet fork epochs (chain_spec.c): 74240,144896,194048,269568,364032,411392,505600,NOT_ASSIGNED_YET
+  //  index 3 = Deneb (269568), index 4 = Electra (364032), index 5 = Fulu (411392),
+  //  index 6 = Gloas (505600).
   // Pick epochs safely inside each fork window.
   uint64_t deneb_slot   = slot_for_epoch(300000ULL, spec); // Deneb (>= 269568, < 364032)
   uint64_t electra_slot = slot_for_epoch(400000ULL, spec); // Electra (>= 364032, < 411392)
-  uint64_t fulu_slot    = slot_for_epoch(500000ULL, spec); // Fulu (>= 411392)
+  uint64_t fulu_slot    = slot_for_epoch(500000ULL, spec); // Fulu (>= 411392, < 505600)
 
   // Deneb: (54, 55, 105, 59, 812)
   TEST_ASSERT_EQUAL_UINT64(54, c4_current_sync_committee_gindex(C4_CHAIN_MAINNET, deneb_slot));
@@ -310,6 +311,16 @@ void test_gloas_gindex_helpers_pre_gloas_branches(void) {
   TEST_ASSERT_EQUAL_UINT64(167, c4_current_justified_root_gindex(C4_CHAIN_MAINNET, fulu_slot));
   TEST_ASSERT_EQUAL_UINT64(91, c4_historical_summaries_gindex(C4_CHAIN_MAINNET, fulu_slot));
   TEST_ASSERT_EQUAL_UINT64(812, c4_execution_block_hash_gindex(C4_CHAIN_MAINNET, fulu_slot));
+
+  // Mainnet switches to the Gloas layout exactly at epoch 505600.
+  uint64_t gloas_slot = slot_for_epoch(505600ULL, spec);
+  TEST_ASSERT_EQUAL_UINT64(86, c4_current_sync_committee_gindex(C4_CHAIN_MAINNET, gloas_slot - 1));
+  TEST_ASSERT_EQUAL_UINT64(2945, c4_current_sync_committee_gindex(C4_CHAIN_MAINNET, gloas_slot));
+  TEST_ASSERT_EQUAL_UINT64(2946, c4_next_sync_committee_gindex(C4_CHAIN_MAINNET, gloas_slot));
+  TEST_ASSERT_EQUAL_UINT64(735, c4_finalized_root_gindex(C4_CHAIN_MAINNET, gloas_slot));
+  TEST_ASSERT_EQUAL_UINT64(733, c4_current_justified_root_gindex(C4_CHAIN_MAINNET, gloas_slot));
+  TEST_ASSERT_EQUAL_UINT64(2950, c4_historical_summaries_gindex(C4_CHAIN_MAINNET, gloas_slot));
+  TEST_ASSERT_EQUAL_UINT64(2856, c4_execution_block_hash_gindex(C4_CHAIN_MAINNET, gloas_slot));
 
   // Cross-check on Gnosis (different slots_per_epoch_bits / epochs_per_period_bits).
   const chain_spec_t* g_spec = c4_eth_get_chain_spec(C4_CHAIN_GNOSIS);
@@ -497,13 +508,12 @@ void test_historic_block_gindex_rejects_bad_inputs(void) {
 // Several code paths carry `TODO(gloas)` markers that must be revisited before
 // Gloas is scheduled on a production chain (see `eth_tx.h`, `eth_account.h`,
 // `chain_spec.c` gindex helpers).
-// This test fails as soon as mainnet/Sepolia/Gnosis assign a real Gloas epoch.
-// Platåberget already activates Gloas at epoch 1536; that schedule is covered
-// in `test_eth_chain_spec.c`.
+// This test fails as soon as Gnosis/Chiado assign a real Gloas epoch.
+// Mainnet (505600), Sepolia (353024) and Platåberget (1536) already have one;
+// the mainnet and Platåberget schedules are covered in `test_eth_chain_spec.c`.
 
 void test_gloas_activation_epoch_still_reserved(void) {
   const chain_id_t chains[] = {
-      C4_CHAIN_MAINNET,
       C4_CHAIN_GNOSIS,
       C4_CHAIN_GNOSIS_CHIADO};
 

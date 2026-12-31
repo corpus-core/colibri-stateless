@@ -283,12 +283,14 @@ void tearDown(void) {
 void test_overlay_empty_by_default(void) {
   TEST_ASSERT_NULL(c4_fork_schedule_cache_overlay(TEST_CHAIN));
   TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_chain_fork_id(TEST_CHAIN, 411392ULL));
-  TEST_ASSERT_FALSE(c4_chain_schedules_fork(TEST_CHAIN, C4_FORK_GLOAS));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_chain_fork_id(TEST_CHAIN, 505599ULL));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_chain_fork_id(TEST_CHAIN, 505600ULL));
+  TEST_ASSERT_FALSE(c4_chain_schedules_fork(TEST_CHAIN, C4_FORK_HEZE));
 }
 
 // Full Beacon payload: Gloas is scheduled at 500000. The overlay must
-// override the built-in `NOT_ASSIGNED_YET` so `c4_chain_fork_id` returns
-// `C4_FORK_GLOAS` at that epoch and `c4_chain_schedules_fork` flips to true.
+// override the built-in epoch 505600 so `c4_chain_fork_id` returns
+// `C4_FORK_GLOAS` from 500000 on.
 void test_apply_full_schedule_publishes_gloas(void) {
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
   TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
@@ -345,8 +347,8 @@ void test_apply_tolerates_unknown_future_fork(void) {
 
   // The known Fulu entry is applied.
   TEST_ASSERT_EQUAL_UINT64(411392ULL, overlay[C4_FORK_FULU - 1]);
-  // Slots the payload did not mention stay unassigned.
-  TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, overlay[C4_FORK_GLOAS - 1]);
+  // Slots the payload did not mention keep the built-in value.
+  TEST_ASSERT_EQUAL_UINT64(505600ULL, overlay[C4_FORK_GLOAS - 1]);
   TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, overlay[C4_FORK_HEZE - 1]);
 }
 
@@ -880,7 +882,8 @@ void test_overlay_feeds_historic_block_gindex(void) {
 void test_chain_fork_activation_epoch_public_api(void) {
   TEST_ASSERT_EQUAL_UINT64(0ULL, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_PHASE0));
   TEST_ASSERT_EQUAL_UINT64(194048ULL, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_CAPELLA));
-  TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_GLOAS));
+  TEST_ASSERT_EQUAL_UINT64(505600ULL, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_GLOAS));
+  TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, c4_chain_fork_activation_epoch(TEST_CHAIN, C4_FORK_HEZE));
   TEST_ASSERT_EQUAL_UINT64(NOT_ASSIGNED_YET, c4_chain_fork_activation_epoch(CHAIN(999999), C4_FORK_FULU));
 
   bytes_t body = bytes((uint8_t*) MAINNET_WITH_GLOAS, (uint32_t) strlen(MAINNET_WITH_GLOAS));
