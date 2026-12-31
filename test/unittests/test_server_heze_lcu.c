@@ -573,19 +573,20 @@ void test_pre_gloas_period_is_not_built(void) {
 /** A finalized Heze checkpoint precomputes the bootstrap into the prover cache. */
 void test_heze_finalized_checkpoint_precomputes_bootstrap(void) {
   make_chain(2 * SLOTS_PER_PERIOD + 96, 2 * SLOTS_PER_PERIOD + 164);
-  prover_ctx_t ctx    = {.chain_id = TEST_CHAIN};
-  bytes32_t    key    = {0};
-  const void*  cached = NULL;
+  prover_ctx_t* ctx    = safe_calloc(1, sizeof(prover_ctx_t));
+  bytes32_t     key    = {0};
+  const void*   cached = NULL;
+  ctx->chain_id        = TEST_CHAIN;
   c4_gloas_bootstrap_cache_key(blocks[FINALIZED].root, key);
   char* checkpoint = bprintf(NULL, "{\"block\":\"0x%x\",\"state\":\"0x%x\",\"epoch\":\"%l\"}",
                              bytes(blocks[FINALIZED].root, 32), bytes(blocks[FINALIZED].state_root, 32),
                              (2 * SLOTS_PER_PERIOD + 96) / SLOTS_PER_EPOCH);
   c4_handle_finalized_checkpoint(json_parse(checkpoint));
-  for (int i = 0; i < 5000 && !(cached = c4_prover_cache_get(&ctx, key)); i++) run_loop_once();
+  for (int i = 0; i < 5000 && !(cached = c4_prover_cache_get(ctx, key)); i++) run_loop_once();
   TEST_ASSERT_NOT_NULL_MESSAGE(cached, unexpected_request[0] ? unexpected_request : "bootstrap was not cached");
   assert_bootstrap(bytes((uint8_t*) cached, C4_GLOAS_BOOTSTRAP_SIZE), C4_FORK_HEZE);
   safe_free(checkpoint);
-  c4_state_free(&ctx.state);
+  c4_prover_free(ctx); // also releases the reference to the cached bootstrap
 }
 
 int main(void) {
