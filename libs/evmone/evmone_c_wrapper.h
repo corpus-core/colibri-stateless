@@ -128,7 +128,7 @@ typedef struct evmone_tx_context {
   evmc_bytes32        blob_base_fee;
   const evmc_bytes32* blob_hashes;       /* EIP-4844; pointers must outlive execute() */
   size_t              blob_hashes_count; /* EIP-4844 */
-  uint64_t            block_slot_number; /* EIP-7843; unused until Amsterdam activation */
+  uint64_t            block_slot_number; /* EIP-7843; read by SLOTNUM from Amsterdam on */
 } evmone_tx_context;
 
 /* Access status returned by access_account / access_storage (EIP-2929) */

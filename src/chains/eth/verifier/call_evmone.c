@@ -60,8 +60,7 @@ static void debug_print_bytes32(const char* prefix, const evmc_bytes32* data) {
 /* Execution uses EVMONE_REV_AMSTERDAM from evmone_c_wrapper.h (mapped to
  * EVMC_AMSTERDAM). Amsterdam is required for EIP-7708 protocol-generated
  * transfer logs; SLOTNUM (EIP-7843) reads the tx_context's block_slot_number,
- * which is currently populated as 0 by host_get_tx_context and needs wiring
- * once the beacon slot is threaded through the call context. */
+ * which host_get_tx_context takes from the slotNumber of the verified header. */
 
 static const char* evmone_status_message(int code) {
   static const char* positive_msgs[] = {
@@ -731,11 +730,8 @@ static void host_get_tx_context(void* context, evmone_tx_context* result) {
   result->block_gas_limit   = (int64_t) root->block_gas_limit;
   result->blob_hashes       = NULL;
   result->blob_hashes_count = 0;
-  // SLOTNUM (EIP-7843) is available under EVMONE_REV_AMSTERDAM but returns 0
-  // until the beacon slot is threaded through to the call context. This is
-  // safe pre-mainnet-activation of Amsterdam (no deployed contract reads
-  // SLOTNUM yet); wire the actual slot once fixtures/beacon data expose it.
-  result->block_slot_number = 0;
+  // SLOTNUM (EIP-7843): slotNumber of the verified header, 0 for blocks before Gloas
+  result->block_slot_number = root->slot_number;
 
   // gas_price as big-endian uint256
   uint64_t gp = root->gas_price;

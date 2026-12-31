@@ -175,6 +175,7 @@ typedef struct evmone_context {
   uint64_t               block_number;
   bytes32_t              block_hash;
   uint64_t               timestamp;
+  uint64_t               slot_number; // EIP-7843: beacon slot of the block, 0 for headers before Gloas
   address_t              tx_origin;
   address_t              block_coinbase;
   bytes32_t              block_prev_randao;
@@ -209,6 +210,7 @@ typedef struct eth_call_block_context {
   bytes32_t block_hash;
   uint64_t  gas_limit;
   uint64_t  excess_blob_gas;
+  uint64_t  slot_number; // EIP-7843: 0 for headers before Gloas
 } eth_call_block_context_t;
 
 /**
@@ -361,7 +363,7 @@ void context_keep_reads(evmone_context_t* ctx);
  * extracted from the verification context.
  *
  * Populates `block_number`, `timestamp`, `block_coinbase`, `block_prev_randao`,
- * `block_base_fee`, `blob_base_fee`, and `block_gas_limit` from the verified
+ * `block_base_fee`, `blob_base_fee`, `block_gas_limit`, and `slot_number` from the verified
  * RLP execution header, or leaves them at zero/defaults for PAP mode.
  * The verified header is referenced by `evm->block_header`; if it is already
  * set (e.g. fetched lazily in PAP mode) it takes precedence. In PAP mode a

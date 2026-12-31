@@ -75,6 +75,17 @@ static const uint8_t BLOCK_OPCODES_CODE[] = {
     0x48, 0x60, 0xa0, 0x52, // BASEFEE    -> mem[0xa0]
     0x60, 0xc0, 0x60, 0x00, 0xf3};
 
+// SLOTNUM (EIP-7843) stored as one 32-byte word, then RETURN 32 bytes.
+static const uint8_t SLOTNUM_CODE[] = {
+    0x4b, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3};
+
+// STATICCALL to 0x33..33 with 32 bytes of output at mem[0], then RETURN them.
+static const uint8_t STATICCALL_CODE[] = {
+    0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73,
+    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
+    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
+    0x5a, 0xfa, 0x50, 0x60, 0x20, 0x60, 0x00, 0xf3};
+
 // PUSH1 42 / PUSH1 0 / MSTORE / PUSH1 32 / PUSH1 0 / RETURN (no block opcodes)
 static const uint8_t NO_BLOCK_OPCODES_CODE[] = {
     0x60, 0x2a, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3};
@@ -533,6 +544,68 @@ void test_pap_known_block_header_no_request(void) {
 }
 
 /**
+ * Runs `code` on top of a header of the given fork and asserts the returned SLOTNUM.
+ * The header is the recorded Electra block, extended by the two Gloas fields.
+ *
+ * @param code contract bytecode returning one 32-byte word
+ * @param code_len length of `code`
+ * @param fork fork that defines the header layout
+ * @param pap_mode whether the call runs in PAP mode
+ * @param expected_slot expected SLOTNUM value
+ */
+static void assert_slotnum(const uint8_t* code, size_t code_len, fork_id_t fork, bool pap_mode, uint64_t expected_slot) {
+  verify_ctx_t   ctx = {0};
+  evm_call_ctx_t evm = {0};
+  setup_pap_call(&ctx, &evm, CALL_ARGS_LATEST, code, code_len);
+  if (!pap_mode) ctx.flags = 0;
+  evm.pap_mode = pap_mode;
+
+  // callee of STATICCALL_CODE
+  call_account_t* callee = make_contract(SLOTNUM_CODE, sizeof(SLOTNUM_CODE));
+  memset(callee->address, 0x33, 20);
+  evm.accounts->next = callee;
+
+  bytes_t raw = read_testdata(ELECTRA_BLOCK_FILE);
+  TEST_ASSERT_NOT_NULL(raw.data);
+  char* block_json = json_new_string(json_get(json_parse((char*) raw.data), "result"));
+  char* gloas_json = bprintf(NULL, "{\"slotNumber\":\"0xf6e000\",\"blockAccessListHash\":\"0x1111111111111111111111111111111111111111111111111111111111111111\",%s", block_json + 1);
+
+  bytes_t header = {0};
+  TEST_ASSERT_EQUAL_INT_MESSAGE(C4_SUCCESS, eth_el_header_build_from_json(&ctx.state, &header, fork, json_parse(gloas_json)),
+                                ctx.state.error ? ctx.state.error : "header build failed");
+  evm.block_header = header; // borrowed by the evm, owned by the test
+
+  TEST_ASSERT_EQUAL_INT_MESSAGE(C4_SUCCESS, eth_run_call_evmone_with_events(&ctx, &evm, false),
+                                ctx.state.error ? ctx.state.error : "unexpected status");
+  TEST_ASSERT_EQUAL_UINT32(32, evm.call_result.len);
+  assert_word_u64(evm.call_result.data, expected_slot, "SLOTNUM");
+
+  evm_call_ctx_free(&evm);
+  c4_state_free(&ctx.state);
+  safe_free(header.data);
+  safe_free(gloas_json);
+  safe_free(block_json);
+  safe_free(raw.data);
+}
+
+/**
+ * SLOTNUM returns the slotNumber of the Gloas header, also inside a nested call.
+ */
+void test_slotnum_from_gloas_header(void) {
+  // 0xf6e000 = 505600 * 32, the first Gloas slot on mainnet
+  assert_slotnum(SLOTNUM_CODE, sizeof(SLOTNUM_CODE), C4_FORK_GLOAS, false, 505600ULL * 32);
+  assert_slotnum(SLOTNUM_CODE, sizeof(SLOTNUM_CODE), C4_FORK_GLOAS, true, 505600ULL * 32);
+  assert_slotnum(STATICCALL_CODE, sizeof(STATICCALL_CODE), C4_FORK_GLOAS, false, 505600ULL * 32);
+}
+
+/**
+ * Headers before Gloas have no slotNumber, so the slot stays 0.
+ */
+void test_slotnum_pre_gloas_header(void) {
+  assert_slotnum(SLOTNUM_CODE, sizeof(SLOTNUM_CODE), C4_FORK_ELECTRA, false, 0);
+}
+
+/**
  * Without PAP the block context stays at its defaults and nothing is requested.
  */
 void test_non_pap_no_header_request(void) {
@@ -638,6 +711,8 @@ int main(void) {
   RUN_TEST(test_pap_lazy_block_header_request_error);
   RUN_TEST(test_pap_no_block_opcodes_no_header_request);
   RUN_TEST(test_pap_known_block_header_no_request);
+  RUN_TEST(test_slotnum_from_gloas_header);
+  RUN_TEST(test_slotnum_pre_gloas_header);
   RUN_TEST(test_non_pap_no_header_request);
   RUN_TEST(test_pap_cached_call_no_block_request);
 #else
