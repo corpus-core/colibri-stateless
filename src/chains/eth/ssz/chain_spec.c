@@ -380,67 +380,37 @@ bool c4_eth_compute_fork_digest(chain_id_t chain_id, fork_id_t fork, uint8_t out
   return compute_digest_at_epoch(spec, fork_activation_epoch(spec, fork), out);
 }
 
-// One digest per regular fork plus room for future BPO rows. Overflow must
-// not mark the cache ready: a silent drop would fail-closed on a known fork.
-#define MAX_FORK_DIGEST_CANDIDATES ((unsigned) C4_FORK_MAX + 1 + 16)
-
-typedef struct {
-  bool    ready;
-  uint8_t count;
-  uint8_t digests[MAX_FORK_DIGEST_CANDIDATES][4];
-  int8_t  forks[MAX_FORK_DIGEST_CANDIDATES];
-} fork_digest_cache_t;
-
-static fork_digest_cache_t digest_caches[sizeof(chain_data) / sizeof(chain_data[0])];
-
-static bool cache_add(fork_digest_cache_t* cache, const uint8_t digest[4], fork_id_t fork) {
-  if (cache->count >= MAX_FORK_DIGEST_CANDIDATES) return false;
-  for (uint8_t i = 0; i < cache->count; i++) {
-    if (memcmp(cache->digests[i], digest, 4) == 0) return true;
-  }
-  memcpy(cache->digests[cache->count], digest, 4);
-  cache->forks[cache->count] = (int8_t) fork;
-  cache->count++;
-  return true;
+/**
+ * Returns the fork active at `epoch` if the chain's digest at that epoch is `digest`.
+ *
+ * Several forks may share an activation epoch (devnets start with many forks
+ * at epoch 0). They share one digest, which belongs to the newest of them.
+ *
+ * @param spec chain whose schedule and blob params drive the digest
+ * @param epoch activation epoch of a fork or blob-parameter row, or a value `>= FORKS_END` when unscheduled
+ * @param digest 4-byte fork digest from the wire
+ * @return the active fork on a match, otherwise `C4_FORK_INVALID`
+ */
+static fork_id_t match_digest_at_epoch(const chain_spec_t* spec, uint64_t epoch, const uint8_t digest[4]) {
+  uint8_t candidate[4] = {0};
+  if (epoch >= FORKS_END || !compute_digest_at_epoch(spec, epoch, candidate)) return C4_FORK_INVALID;
+  return memcmp(candidate, digest, 4) == 0 ? fork_id_at_epoch(spec, epoch) : C4_FORK_INVALID;
 }
 
-static void cache_build(const chain_spec_t* spec, fork_digest_cache_t* cache) {
-  cache->count = 0;
-  cache->ready = false;
-  for (int f = 0; f <= (int) C4_FORK_MAX; f++) {
-    fork_id_t fork = (fork_id_t) f;
-    if (fork != C4_FORK_PHASE0 && !c4_chain_schedules_fork(spec->chain_id, fork))
-      continue;
-    uint8_t digest[4] = {0};
-    if (!compute_digest_at_epoch(spec, fork_activation_epoch(spec, fork), digest))
-      continue;
-    if (!cache_add(cache, digest, fork)) return;
-  }
-  if (spec->blob_params) {
-    for (const eth_blob_params_t* e = spec->blob_params; e->max_blobs_per_block != 0; e++) {
-      uint8_t   digest[4] = {0};
-      fork_id_t fork      = fork_id_at_epoch(spec, e->epoch);
-      if (fork > C4_FORK_MAX) continue;
-      if (fork != C4_FORK_PHASE0 && !c4_chain_schedules_fork(spec->chain_id, fork))
-        continue;
-      if (!compute_digest_at_epoch(spec, e->epoch, digest)) continue;
-      if (!cache_add(cache, digest, fork)) return;
-    }
-  }
-  cache->ready = true;
-}
-
+// Deliberately uncached: the digests depend on the fork-schedule overlay and
+// on the runtime chain registry, both of which can change after the first
+// lookup. The few SHA256 calls are negligible next to verifying the
+// LightClientUpdate the digest belongs to.
 fork_id_t c4_eth_fork_from_digest(chain_id_t chain_id, const uint8_t digest[4]) {
   const chain_spec_t* spec = c4_eth_get_chain_spec(chain_id);
   if (!spec || !digest) return C4_FORK_INVALID;
-  int idx = (int) (spec - chain_data);
-  if (idx < 0 || idx >= (int) (sizeof(chain_data) / sizeof(chain_data[0])))
-    return C4_FORK_INVALID;
-  fork_digest_cache_t* cache = digest_caches + idx;
-  if (!cache->ready) cache_build(spec, cache);
-  for (uint8_t i = 0; i < cache->count; i++) {
-    if (memcmp(cache->digests[i], digest, 4) == 0)
-      return (fork_id_t) cache->forks[i];
+  for (int f = C4_FORK_PHASE0; f <= (int) C4_FORK_MAX; f++) {
+    fork_id_t fork = match_digest_at_epoch(spec, fork_activation_epoch(spec, (fork_id_t) f), digest);
+    if (fork != C4_FORK_INVALID) return fork;
+  }
+  for (const eth_blob_params_t* e = spec->blob_params; e && e->max_blobs_per_block != 0; e++) {
+    fork_id_t fork = match_digest_at_epoch(spec, e->epoch, digest);
+    if (fork != C4_FORK_INVALID) return fork;
   }
   return C4_FORK_INVALID;
 }

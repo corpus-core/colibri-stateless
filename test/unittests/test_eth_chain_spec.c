@@ -253,6 +253,8 @@ void test_fork_digest_differs_across_forks(void) {
 
   TEST_ASSERT_EQUAL_INT(C4_FORK_ELECTRA, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, electra));
   TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_eth_fork_from_digest(C4_CHAIN_MAINNET, fulu));
+  // Altair..Fulu all activate at epoch 0, so the genesis digest means Fulu.
+  TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_eth_fork_from_digest(C4_CHAIN_PLATABERGET, plat_fulu));
   TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_eth_fork_from_digest(C4_CHAIN_PLATABERGET, gloas));
 }
 

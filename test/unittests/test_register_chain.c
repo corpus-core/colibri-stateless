@@ -255,6 +255,87 @@ void test_eth_register_chain_rejects_null_state(void) {
   json_t j = json_parse(ETH_VALID_JSON);
   TEST_ASSERT_FALSE(c4_eth_register_chain(NULL, j));
 }
+
+// Registers `json` and fails the test when the handler rejects it.
+static void register_eth_chain(const char* json) {
+  c4_state_t s = make_state();
+  TEST_ASSERT_TRUE_MESSAGE(c4_eth_register_chain(&s, json_parse(json)), s.error);
+  c4_state_free(&s);
+}
+
+// Every fork scheduled at its own epoch must survive the round trip
+// fork -> digest -> fork on a runtime-registered chain, otherwise its light
+// client updates cannot be parsed.
+void test_eth_registered_chain_resolves_fork_digests(void) {
+  const chain_id_t chain      = (chain_id_t) 424260;
+  uint8_t          unknown[4] = {0xde, 0xad, 0xbe, 0xef};
+  register_eth_chain(
+      "{\"chain_id\":424260,"
+      "\"genesis_validators_root\":\"0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95\","
+      "\"fork_epochs\":[10,20,30,40,50,60,70],"
+      "\"fork_versions\":["
+      "\"0x11223300\",\"0x11223301\",\"0x11223302\",\"0x11223303\","
+      "\"0x11223304\",\"0x11223305\",\"0x11223306\",\"0x11223307\"],"
+      "\"blob_params\":[[65,21],[60,9]]}");
+
+  uint8_t digest[4] = {0};
+  for (int f = C4_FORK_PHASE0; f <= C4_FORK_GLOAS; f++) {
+    TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, (fork_id_t) f, digest));
+    TEST_ASSERT_EQUAL_INT(f, c4_eth_fork_from_digest(chain, digest));
+  }
+
+  // The digest between the Fulu and Gloas activations comes from `blob_params`
+  // alone: SHA256(epoch || max_blobs) XOR-ed onto the Fulu fork data root.
+  bytes32_t base = {0}, mask = {0};
+  uint8_t   blob_in[16] = {0};
+  TEST_ASSERT_TRUE(c4_eth_fork_data_root(c4_eth_get_chain_spec(chain), C4_FORK_FULU, base));
+  uint64_to_le(blob_in, 65);
+  uint64_to_le(blob_in + 8, 21);
+  sha256(bytes(blob_in, 16), mask);
+  for (int i = 0; i < 4; i++) digest[i] = base[i] ^ mask[i];
+  TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_eth_fork_from_digest(chain, digest));
+
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(chain, unknown));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(chain, NULL));
+
+  // Heze is not part of the schedule, so its digest must not resolve to Heze.
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, C4_FORK_HEZE, digest));
+  TEST_ASSERT_NOT_EQUAL_INT(C4_FORK_HEZE, c4_eth_fork_from_digest(chain, digest));
+}
+
+// Forks sharing an activation epoch share one digest, which belongs to the
+// newest of them: a chain with Altair..Fulu at epoch 0 starts out in Fulu.
+void test_eth_registered_chain_resolves_genesis_digest_to_active_fork(void) {
+  const chain_id_t chain     = (chain_id_t) 424242;
+  uint8_t          digest[4] = {0};
+  register_eth_chain(ETH_VALID_JSON);
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, C4_FORK_FULU, digest));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_FULU, c4_eth_fork_from_digest(chain, digest));
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, C4_FORK_GLOAS, digest));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_eth_fork_from_digest(chain, digest));
+}
+
+// After a registry reset the same chain id may come back with other fork
+// versions. Digests of the previous registration must be gone.
+void test_eth_registry_reset_drops_fork_digests(void) {
+  const chain_id_t chain  = (chain_id_t) 424242;
+  uint8_t          old[4] = {0}, fresh[4] = {0};
+  register_eth_chain(ETH_VALID_JSON);
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, C4_FORK_GLOAS, old));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_eth_fork_from_digest(chain, old));
+
+  c4_eth_reset_chain_spec_registry();
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(chain, old));
+
+  register_eth_chain(
+      "{\"chain_id\":424242,"
+      "\"genesis_validators_root\":\"0x0000000000000000000000000000000000000000000000000000000000000000\","
+      "\"fork_epochs\":[5],"
+      "\"fork_versions\":[\"0xaa000000\",\"0xbb000000\"]}");
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(chain, C4_FORK_ALTAIR, fresh));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_ALTAIR, c4_eth_fork_from_digest(chain, fresh));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(chain, old));
+}
 #endif // CHAIN_ETH
 
 #if !defined(NO_CHAIN_EEZ)
@@ -486,6 +567,9 @@ int main(void) {
   RUN_TEST(test_eth_register_chain_preserves_blob_tables);
   RUN_TEST(test_eth_register_chain_registers_multiple_chains);
   RUN_TEST(test_eth_register_chain_rejects_null_state);
+  RUN_TEST(test_eth_registered_chain_resolves_fork_digests);
+  RUN_TEST(test_eth_registered_chain_resolves_genesis_digest_to_active_fork);
+  RUN_TEST(test_eth_registry_reset_drops_fork_digests);
 #endif
 #if !defined(NO_CHAIN_EEZ)
   RUN_TEST(test_eez_register_chain_populates_config);
