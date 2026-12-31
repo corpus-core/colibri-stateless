@@ -207,7 +207,11 @@ bool c4_eth_compute_fork_digest(chain_id_t chain_id, fork_id_t fork, uint8_t out
  * digests map to the regular fork they sit on (Fulu / Gloas), not a
  * separate enum value. Unknown digests return `C4_FORK_INVALID`.
  *
- * @param chain_id chain whose cached digest table to search
+ * Works for built-in chains and for chains added by `c4_eth_register_chain`,
+ * and follows the current fork-schedule overlay. Forks that share an
+ * activation epoch share one digest, which resolves to the newest of them.
+ *
+ * @param chain_id chain whose fork schedule and blob params to search
  * @param digest 4-byte fork digest from the wire
  * @return matching fork, or `C4_FORK_INVALID`
  */

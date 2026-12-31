@@ -848,6 +848,24 @@ void test_overlay_feeds_fork_digest_lookup(void) {
   TEST_ASSERT_EQUAL_INT(C4_FORK_GLOAS, c4_eth_fork_from_digest(TEST_CHAIN, digest));
 }
 
+// An overlay published after the first digest lookup must still take effect:
+// a long-running process learns about a newly scheduled fork this way.
+void test_overlay_after_first_digest_lookup(void) {
+  static const char with_heze[] =
+      "{\"data\":["
+      "{\"previous_version\":\"0x06000000\",\"current_version\":\"0x07000000\",\"epoch\":\"500000\"},"
+      "{\"previous_version\":\"0x07000000\",\"current_version\":\"0x08000000\",\"epoch\":\"600000\"}"
+      "]}";
+  uint8_t digest[4] = {0};
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(TEST_CHAIN, C4_FORK_HEZE, digest));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_INVALID, c4_eth_fork_from_digest(TEST_CHAIN, digest));
+
+  bytes_t body = bytes((uint8_t*) with_heze, (uint32_t) strlen(with_heze));
+  TEST_ASSERT_TRUE(c4_fork_schedule_cache_apply_beacon_response(TEST_CHAIN, body, c4_now_ms()));
+  TEST_ASSERT_TRUE(c4_eth_compute_fork_digest(TEST_CHAIN, C4_FORK_HEZE, digest));
+  TEST_ASSERT_EQUAL_INT(C4_FORK_HEZE, c4_eth_fork_from_digest(TEST_CHAIN, digest));
+}
+
 // D4: `c4_historic_block_gindex` must consult the overlay so a shifted
 // Capella epoch changes the computed gindex. A client that ignored the
 // overlay here would reject historic-direct proofs built against the
@@ -1002,6 +1020,7 @@ int main(void) {
   RUN_TEST(test_chain_id_zero_rejected);
   RUN_TEST(test_slot_table_full_rejected);
   RUN_TEST(test_overlay_feeds_fork_digest_lookup);
+  RUN_TEST(test_overlay_after_first_digest_lookup);
   RUN_TEST(test_overlay_feeds_historic_block_gindex);
   RUN_TEST(test_chain_fork_activation_epoch_public_api);
   RUN_TEST(test_apply_trimmed_response_preserves_builtin_altair_bellatrix);
