@@ -33,13 +33,27 @@
       catch;                                             \
     }                                                    \
   } while (0)
+
+#define MC_RETRY_INTERVAL_MS  1000 // how often lost connections are reopened
+#define MC_CONNECT_TIMEOUT_MS 3000 // give up on a connection attempt after this time
+
+// Lifecycle of a pooled connection
+typedef enum mc_conn_state {
+  MC_CONN_CLOSED = 0, // no open handle, the retry timer opens a new one
+  MC_CONN_CONNECTING, // uv_tcp_connect is pending
+  MC_CONN_CONNECTED,  // usable, either idle or in_use
+  MC_CONN_CLOSING     // uv_close is pending
+} mc_conn_state_t;
+
 // Connection structure
 typedef struct mc_conn_s {
-  mc_t*    client;
-  void*    data;
-  uv_tcp_t tcp;
-  bool     in_use;
-  bool     reconnecting; // Flag to indicate if the connection is in the process of reconnecting
+  mc_t*           client;
+  void*           data; // request currently using the connection, which owns itself
+  uv_tcp_t        tcp;
+  bool            in_use;
+  bool            first_attempt_done; // the first connection attempt succeeded or failed
+  uint64_t        connect_start;      // uv_now() when the current attempt started
+  mc_conn_state_t state;
 } mc_conn_t;
 
 // Define the operation types
@@ -80,9 +94,11 @@ typedef struct mc_s {
   uv_loop_t*         loop;
   mc_conn_t*         connections;
   unsigned int       size;
-  unsigned int       connected;
-  unsigned int       connecting;
-  unsigned int       available;
+  unsigned int       connected; // connections in state MC_CONN_CONNECTED
+  unsigned int       available; // connected and not in_use
+  uv_timer_t         retry_timer;
+  bool               stopped;     // no new connections are opened anymore
+  bool               down_logged; // the current outage was already logged
   struct sockaddr_in server_addr;
   mc_queued_op_t*    queue_head;     // Operation queue head
   mc_queued_op_t*    queue_tail;     // Operation queue tail
@@ -96,8 +112,7 @@ typedef struct {
   mc_t*       client;
   mc_conn_t*  connection;
   uv_buf_t    msg[3];
-  bool        has_been_freed; // Flag to prevent double-free
-  uv_write_t* write_req;      // Pointer to the write request struct
+  uv_write_t* write_req; // Pointer to the write request struct
 } mc_set_req_t;
 
 // Request structure for get operations (Moved earlier)
@@ -110,23 +125,95 @@ typedef struct {
   char*       key; // key to get
   size_t      keylen;
   uv_buf_t    msg[3];
-  buffer_t    buffer;         // data received
-  bool        has_been_freed; // Flag to prevent double-free
-  uv_write_t* write_req;      // Pointer to the write request struct
+  buffer_t    buffer;    // data received
+  uv_write_t* write_req; // Pointer to the write request struct
 } mc_get_req_t;
 
 // Forward declarations for static free functions
 static void req_get_free(mc_get_req_t* req);
 static void req_set_free(mc_set_req_t* req);
-// Forward declaration for connection release function
+// Forward declarations for connection handling
 static void mc_release_connection(mc_conn_t* connection);
+static void mc_connect(mc_conn_t* connection);
+static void mc_process_queue(mc_t* client);
+static void mc_fail_queue(mc_t* client);
 
-// uv_close callback for memcached connections
+/**
+ * uv_close callback for memcached connections. The retry timer may reuse the handle from here on.
+ *
+ * The connection struct is not freed here, see `memcache_free`.
+ *
+ * @param handle closed TCP handle
+ */
 static void on_conn_close(uv_handle_t* handle) {
   mc_conn_t* connection = (mc_conn_t*) handle->data;
-  (void) connection;
-  // Note: We don't free the connection struct itself here,
-  // that happens in memcache_free after the loop.
+  connection->state     = MC_CONN_CLOSED;
+}
+
+/**
+ * Tells whether a queued operation can still be sent: either a connection exists
+ * that will be released, or a connection is being opened for the first time.
+ *
+ * Later attempts do not count. While memcached is down, operations fail at once
+ * instead of waiting for the outage to end.
+ *
+ * @param client memcached client
+ * @return true if waiting makes sense
+ */
+static bool mc_can_wait(mc_t* client) {
+  if (client->connected > 0) return true;
+  for (unsigned int i = 0; i < client->size; i++) {
+    mc_conn_t* connection = client->connections + i;
+    if (connection->state == MC_CONN_CONNECTING && !connection->first_attempt_done) return true;
+  }
+  return false;
+}
+
+/**
+ * Reopens closed connections and gives up on attempts that take too long.
+ *
+ * @param timer retry timer of the client
+ */
+static void on_retry_timer(uv_timer_t* timer) {
+  mc_t* client = (mc_t*) timer->data;
+  for (unsigned int i = 0; i < client->size && !client->stopped; i++) {
+    mc_conn_t* connection = client->connections + i;
+    if (connection->state == MC_CONN_CLOSED)
+      mc_connect(connection);
+    else if (connection->state == MC_CONN_CONNECTING &&
+             uv_now(client->loop) - connection->connect_start >= MC_CONNECT_TIMEOUT_MS &&
+             !uv_is_closing((uv_handle_t*) &connection->tcp))
+      uv_close((uv_handle_t*) &connection->tcp, on_conn_close); // reports UV_ECANCELED to on_connection first
+  }
+  if (client->connected == client->size) uv_timer_stop(timer);
+}
+
+/**
+ * Closes a connection that must not be used anymore and has it reopened by the retry timer.
+ *
+ * The caller still owns the request that was using the connection. Queued operations
+ * fail here if no other connection is left.
+ *
+ * @param connection connection in any state
+ */
+static void mc_drop_connection(mc_conn_t* connection) {
+  mc_t* client = connection->client;
+  if (connection->state == MC_CONN_CONNECTED) {
+    client->connected--;
+    if (!connection->in_use) client->available--;
+  }
+  connection->state  = MC_CONN_CLOSING;
+  connection->in_use = false;
+  connection->data   = NULL;
+  if (!uv_is_closing((uv_handle_t*) &connection->tcp))
+    uv_close((uv_handle_t*) &connection->tcp, on_conn_close);
+  if (!client->stopped && !uv_is_active((uv_handle_t*) &client->retry_timer))
+    uv_timer_start(&client->retry_timer, on_retry_timer, MC_RETRY_INTERVAL_MS, MC_RETRY_INTERVAL_MS);
+  if (client->connected == 0 && !client->down_logged && !client->stopped) {
+    client->down_logged = true;
+    log_error(":: no memcached connection left, retrying every %d ms", (uint32_t) MC_RETRY_INTERVAL_MS);
+  }
+  if (!mc_can_wait(client)) mc_fail_queue(client);
 }
 
 // memcache connecting
@@ -157,23 +244,51 @@ static void on_alloc(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf) 
 }
 static void on_connection(uv_connect_t* req, int status) {
   mc_conn_t* connection = (mc_conn_t*) req->data;
-  connection->tcp.data  = connection;
-  mc_t* client          = connection->client;
+  mc_t*      client     = connection->client;
   safe_free(req);
 
-  client->connecting--;
-  connection->reconnecting = false;
+  connection->first_attempt_done = true;
 
-  if (status == 0) {
-    client->connected++;
-    client->available++;
+  if (status != 0) {
+    if (!client->down_logged && !client->stopped)
+      log_error(":: error connecting to memcached: %s", uv_strerror(status));
+    mc_drop_connection(connection);
+    return;
+  }
 
-    if (client->connected == client->size)
-      log_info(":: connected all connections to memcached server");
-  }
-  else {
-    log_error(":: error connecting to %s:%d status: %d", http_server.memcached_host, (uint32_t) http_server.memcached_port, (uint32_t) status);
-  }
+  connection->state   = MC_CONN_CONNECTED;
+  client->down_logged = false;
+  client->connected++;
+  client->available++;
+
+  if (client->connected == client->size)
+    log_info(":: connected all connections to memcached server");
+
+  // Operations may have been queued while there was no connection
+  mc_process_queue(client);
+}
+
+/**
+ * Opens a connection. A failure is retried by the retry timer.
+ *
+ * @param connection connection in state MC_CONN_CLOSED
+ */
+static void mc_connect(mc_conn_t* connection) {
+  mc_t* client = connection->client;
+  UV_TRY(uv_tcp_init(client->loop, &connection->tcp), "error initializing tcp", return);
+  connection->tcp.data      = connection;
+  connection->state         = MC_CONN_CONNECTING;
+  connection->connect_start = uv_now(client->loop);
+
+  uv_connect_t* req = (uv_connect_t*) safe_calloc(1, sizeof(uv_connect_t));
+  req->data         = connection;
+  UV_TRY(uv_tcp_connect(req, &connection->tcp, (const struct sockaddr*) &client->server_addr, on_connection),
+         "error connecting to memcached",
+         {
+           safe_free(req);
+           connection->first_attempt_done = true;
+           mc_drop_connection(connection);
+         });
 }
 
 // Create a new memcached client
@@ -201,7 +316,6 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port) {
   client->loop           = uv_default_loop();
   client->size           = pool_size;
   client->server_addr    = addr;
-  client->connecting     = pool_size;
   client->connections    = (mc_conn_t*) safe_calloc(pool_size, sizeof(mc_conn_t));
   client->queue_head     = NULL;
   client->queue_tail     = NULL;
@@ -213,26 +327,35 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port) {
     return NULL;
   }
 
-  for (unsigned int i = 0; i < pool_size; i++) {
-    mc_conn_t* connection = client->connections + i;
-    UV_TRY(uv_tcp_init(client->loop, &connection->tcp), "error initializing tcp", continue);
-    connection->client   = client;
-    connection->tcp.data = connection;
-    uv_connect_t* req    = (uv_connect_t*) safe_calloc(1, sizeof(uv_connect_t));
-    req->data            = connection;
-    UV_TRY(uv_tcp_connect(req, &connection->tcp, (const struct sockaddr*) &addr, on_connection),
-           "error connecting to memcached",
-           safe_free(req));
-  }
+  uv_timer_init(client->loop, &client->retry_timer);
+  client->retry_timer.data = client;
+  // The server stops by running the loop until nothing is active, so the timer must not count.
+  uv_unref((uv_handle_t*) &client->retry_timer);
+  if (pool_size > 0)
+    uv_timer_start(&client->retry_timer, on_retry_timer, MC_RETRY_INTERVAL_MS, MC_RETRY_INTERVAL_MS);
+
+  for (unsigned int i = 0; i < pool_size; i++)
+    client->connections[i].client = client;
+  for (unsigned int i = 0; i < pool_size; i++)
+    mc_connect(client->connections + i);
 
   return client;
 }
 
-// Function to clean up the operation queue - simplified version
-static void mc_cleanup_queue(mc_t* client) {
+/**
+ * Completes all queued operations as failed: a GET reports NULL, a SET is dropped.
+ *
+ * @param client memcached client
+ */
+static void mc_fail_queue(mc_t* client) {
   if (!client) return;
 
+  // Detach the queue first, a callback may start new operations
   mc_queued_op_t* current = client->queue_head;
+  client->queue_head      = NULL;
+  client->queue_tail      = NULL;
+  client->queue_size      = 0;
+
   while (current) {
     mc_queued_op_t* next = current->next;
 
@@ -251,10 +374,17 @@ static void mc_cleanup_queue(mc_t* client) {
     safe_free(current);
     current = next;
   }
+}
 
-  client->queue_head = NULL;
-  client->queue_tail = NULL;
-  client->queue_size = 0;
+void memcache_stop_reconnect(mc_t* client) {
+  if (!client || client->stopped) return;
+  client->stopped = true;
+  uv_timer_stop(&client->retry_timer);
+  for (unsigned int i = 0; i < client->size; i++) {
+    mc_conn_t* connection = client->connections + i;
+    if (connection->state == MC_CONN_CONNECTING && !uv_is_closing((uv_handle_t*) &connection->tcp))
+      uv_close((uv_handle_t*) &connection->tcp, on_conn_close);
+  }
 }
 
 // Free the memcached client
@@ -263,13 +393,17 @@ void memcache_free(mc_t** client_p) {
 
   mc_t* client = *client_p;
 
+  memcache_stop_reconnect(client);
+  if (!uv_is_closing((uv_handle_t*) &client->retry_timer))
+    uv_close((uv_handle_t*) &client->retry_timer, NULL);
+
   // Clean up any queued operations
-  mc_cleanup_queue(client);
+  mc_fail_queue(client);
 
   // Close connections (only if not already closing)
   // During shutdown, uv_walk may have already closed these handles
   for (unsigned int i = 0; i < client->size; i++) {
-    if (!uv_is_closing((uv_handle_t*) &client->connections[i].tcp)) {
+    if (client->connections[i].state != MC_CONN_CLOSED && !uv_is_closing((uv_handle_t*) &client->connections[i].tcp)) {
       uv_close((uv_handle_t*) &client->connections[i].tcp, on_conn_close);
     }
   }
@@ -317,8 +451,8 @@ static mc_conn_t* mc_get_connection(mc_t* client) {
   for (unsigned int i = 0; i < client->size; i++) {
     mc_conn_t* connection = client->connections + i;
 
-    // Skip connections that are in use or reconnecting
-    if (connection->in_use || connection->reconnecting) {
+    // Skip connections that are in use or not connected
+    if (connection->in_use || connection->state != MC_CONN_CONNECTED) {
       continue;
     }
 
@@ -334,6 +468,9 @@ static mc_conn_t* mc_get_connection(mc_t* client) {
 // Function to add an operation to the queue
 static int mc_queue_operation(mc_t* client, mc_queued_op_t* op) {
   if (!client || !op) return -1;
+
+  // Nothing would ever process the queue (already logged when the last connection was lost)
+  if (client->size > 0 && !mc_can_wait(client)) return -1;
 
   // Check if queue is full (safety limit to prevent memory exhaustion)
   if (client->queue_size >= client->max_queue_size) {
@@ -355,38 +492,36 @@ static int mc_queue_operation(mc_t* client, mc_queued_op_t* op) {
   return 0;
 }
 
-// Function to process the next operation from the queue
+/**
+ * Sends queued operations as long as connections are available.
+ *
+ * @param client memcached client
+ */
 static void mc_process_queue(mc_t* client) {
-  if (!client || !client->queue_head || client->available == 0) return;
+  // Every round either uses up a connection or drops a broken one, so this ends.
+  while (client && client->queue_head && client->available > 0) {
+    mc_queued_op_t* op = client->queue_head;
+    client->queue_head = op->next;
+    if (!client->queue_head) {
+      client->queue_tail = NULL;
+    }
+    client->queue_size--;
 
-  mc_queued_op_t* op = client->queue_head;
-  client->queue_head = op->next;
-  if (!client->queue_head) {
-    client->queue_tail = NULL;
-  }
-  client->queue_size--;
+    if (op->type == QUEUE_OP_GET) {
+      int result = memcache_get(client, op->op.get.key, op->op.get.keylen, op->op.get.data, op->op.get.cb);
+      safe_free(op->op.get.key);
+      // The original memcache_get() already returned 0 for this operation, so its caller relies on the callback.
+      if (result != 0) op->op.get.cb(op->op.get.data, NULL, 0);
+    }
+    else { // QUEUE_OP_SET
+      memcache_set(client, op->op.set.key, op->op.set.keylen,
+                   op->op.set.value, op->op.set.value_len,
+                   op->op.set.ttl);
+      safe_free(op->op.set.key);
+      safe_free(op->op.set.value);
+    }
 
-  int result = 0;
-  if (op->type == QUEUE_OP_GET) {
-    result = memcache_get(client, op->op.get.key, op->op.get.keylen, op->op.get.data, op->op.get.cb);
-    safe_free(op->op.get.key);
-    // The original memcache_get() already returned 0 for this operation, so its caller relies on the callback.
-    if (result != 0) op->op.get.cb(op->op.get.data, NULL, 0);
-  }
-  else { // QUEUE_OP_SET
-    result = memcache_set(client, op->op.set.key, op->op.set.keylen,
-                          op->op.set.value, op->op.set.value_len,
-                          op->op.set.ttl);
-    safe_free(op->op.set.key);
-    safe_free(op->op.set.value);
-  }
-
-  safe_free(op);
-
-  // If the operation processing freed up a connection and we have more operations,
-  // process the next one
-  if (result == 0 && client->queue_head && client->available > 0) {
-    mc_process_queue(client);
+    safe_free(op);
   }
 }
 
@@ -405,38 +540,21 @@ static void req_set_free(mc_set_req_t* req) {
 }
 
 static void on_set_write(uv_write_t* req, int status) {
-  if (!req) {
-    log_error("Error: on_set_write called with NULL request");
-    return;
-  }
-
-  mc_set_req_t* req_data = (mc_set_req_t*) req->data;
-  if (!req_data || req_data->has_been_freed) {
-    log_error("Error: Invalid or already freed request data in on_set_write");
-    safe_free(req);
-    return;
-  }
-
-  req_data->write_req = NULL;
-
-  mc_conn_t* connection = req_data->connection;
+  mc_set_req_t* req_data   = (mc_set_req_t*) req->data;
+  mc_conn_t*    connection = req_data->connection;
+  req_data->write_req      = NULL;
   safe_free(req);
-
-  if (!connection) {
-    log_error("Error: NULL connection in on_set_write");
-    req_set_free(req_data);
-    return;
-  }
+  req_set_free(req_data);
 
   if (status != 0) {
-    log_error("Error writing SET to memcached: %s", uv_strerror(status));
+    if (status != UV_ECANCELED) log_error("Error writing SET to memcached: %s", uv_strerror(status));
+    mc_drop_connection(connection);
     return;
   }
 
   // With "noreply" flag, memcached won't send a response.
   // Release the connection immediately -- no read phase needed.
   mc_release_connection(connection);
-  req_set_free(req_data);
 }
 
 // Set value in memcached
@@ -485,10 +603,7 @@ int memcache_set(mc_t* client, char* key, size_t keylen, char* value, size_t val
   // Use existing connection
   mc_set_req_t* req_data = (mc_set_req_t*) safe_calloc(1, sizeof(mc_set_req_t));
   if (!req_data) {
-    if (connection) {
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     return -1;
   }
 
@@ -506,10 +621,7 @@ int memcache_set(mc_t* client, char* key, size_t keylen, char* value, size_t val
   if (!req_data->msg[1].base) {       // Check allocation success for value dup
     safe_free(req_data->msg[0].base); // Free command buffer
     safe_free(req_data);              // Free req_data struct
-    if (connection) {
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     return -1;
   }
   req_data->msg[0].len  = command_buf.data.len;
@@ -525,12 +637,7 @@ int memcache_set(mc_t* client, char* key, size_t keylen, char* value, size_t val
   uv_write_t* req = (uv_write_t*) safe_calloc(1, sizeof(uv_write_t));
   if (!req) {
     req_set_free(req_data); // Free buffers inside req_data
-    if (connection) {
-      // req_data is already freed internally by req_set_free
-      connection->data   = NULL;  // Detach freed data
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     // req_data struct itself is freed by req_set_free
     return -1;
   }
@@ -541,10 +648,8 @@ int memcache_set(mc_t* client, char* key, size_t keylen, char* value, size_t val
   int r = uv_write(req, (uv_stream_t*) &connection->tcp, req_data->msg, 3, on_set_write);
   if (r != 0) {
     log_error("Error uv_write in memcache_set: %s", uv_strerror(r));
-    req_data->write_req = NULL; // Nullify pointer in req_data
-    safe_free(req);             // Free the uv_write_t struct
-    // DO NOT free req_data (on_conn_close handles it)
-    // DO NOT touch connection (assume it's bad)
+    req_set_free(req_data); // also frees req
+    mc_drop_connection(connection);
     return -1;
   }
 
@@ -587,29 +692,29 @@ static void on_get_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
   mc_get_req_t* req_data = (mc_get_req_t*) connection->data;
 
   // Check if request data is valid
-  if (!req_data /* Removed: || req_data->has_been_freed */) {
+  if (!req_data) {
     log_error("Error: Invalid request data in on_get_read");
     if (buf && buf->base) safe_free(buf->base);
     uv_read_stop(stream); // Stop reading if request is bad
-    // Don't release connection, let on_conn_close handle it if needed
-    // Release connection even if request data was bad? Maybe not safe. Log and return.
-    // mc_release_connection(connection); // Avoid releasing if state is unknown
     return;
   }
 
   bool    done   = false;
+  bool    broken = false; // the connection is lost or out of step with the protocol
   bytes_t result = NULL_BYTES;
 
   // Check for connection errors
   if (nread < 0 && nread != UV_EOF) {
     log_error("Connection error in get operation: %s", uv_strerror(nread));
-    done = true;
+    done   = true;
+    broken = true;
     uv_read_stop(stream); // Stop reading on error
   }
   else if (nread == UV_EOF) {
     // Consider EOF without proper END protocol message an error/incomplete response
     log_warn("EOF received during get operation before END");
-    done = true;
+    done   = true;
+    broken = true;
     uv_read_stop(stream); // Stop reading on EOF
   }
   else if (nread > 0 && buf && buf->base) {
@@ -686,8 +791,10 @@ static void on_get_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
         }
         else {
           log_warn("Failed to parse memcached VALUE header: '%s'", header);
-          // Treat as error? Or maybe just END not found yet? Let's treat as error for now.
-          done = true;
+          // E.g. the late error reply of a "noreply" set. The answer to this get is still to come and would be
+          // taken for the answer to the next one, so the connection cannot be used anymore.
+          done   = true;
+          broken = true;
           uv_read_stop(stream);
         }
         safe_free(header);
@@ -695,7 +802,8 @@ static void on_get_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
       else {
         // Failed to allocate header copy - treat as error
         log_error("Error: Failed to allocate memory for header parsing");
-        done = true;
+        done   = true;
+        broken = true;
         uv_read_stop(stream);
       }
     }
@@ -703,114 +811,47 @@ static void on_get_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf)
   }
 
   if (done) {
-    // Store callback and data locally BEFORE releasing connection/freeing req_data
-    memcache_cb cb      = req_data ? req_data->cb : NULL;
-    void*       cb_data = req_data ? req_data->data : NULL;
+    // Give the connection back before the callback, which may start new operations
+    if (broken)
+      mc_drop_connection(connection);
+    else
+      mc_release_connection(connection);
 
-    // Release the connection back to the pool
-    mc_release_connection(connection); // This sets connection->data = NULL
-
-    // Call the user callback (if valid)
-    if (cb) {
-      cb(cb_data, (char*) result.data, result.len);
-    }
-
-    // Now free the request data
-    if (req_data) { // Check if req_data was valid before freeing
-      req_get_free(req_data);
-    }
+    // result points into the buffer of req_data, so free it last
+    req_data->cb(req_data->data, (char*) result.data, result.len);
+    req_get_free(req_data);
   }
 }
 
+/**
+ * Ends a GET whose connection failed: drops the connection and reports NULL.
+ *
+ * @param req_data the request, freed here
+ */
+static void mc_get_failed(mc_get_req_t* req_data) {
+  memcache_cb cb      = req_data->cb;
+  void*       cb_data = req_data->data;
+  mc_drop_connection(req_data->connection);
+  req_get_free(req_data);
+  cb(cb_data, NULL, 0);
+}
+
 static void on_get_write(uv_write_t* req, int status) {
-  // Check if request is valid
-  if (!req) {
-    log_error("Error: on_get_write called with NULL request");
-    return;
-  }
-
-  mc_get_req_t* req_data = (mc_get_req_t*) req->data;
-  if (!req_data || req_data->has_been_freed) {
-    log_error("Error: Invalid or already freed request data in on_get_write");
-    safe_free(req); // Free the write request struct itself
-    return;
-  }
-
-  // Nullify the pointer in req_data before freeing req locally
-  req_data->write_req = NULL;
-
-  // Store connection reference for safety
-  mc_conn_t* connection = req_data->connection;
-  if (!connection) {
-    log_error("Error: NULL connection in on_get_write");
-
-    // Make a local copy of callback and data, req_data is freed before the callback runs
-    memcache_cb cb      = req_data->cb;
-    void*       cb_data = req_data->data;
-
-    // Mark as freed - REMOVED
-    // req_data->has_been_freed = true;
-
-    // Free resources
-    req_get_free(req_data);
-    safe_free(req); // Free the write request struct itself
-
-    // Call callback with error after cleanup
-    if (cb) {
-      cb(cb_data, NULL, 0);
-    }
-    return;
-  }
-
+  mc_get_req_t* req_data   = (mc_get_req_t*) req->data;
+  mc_conn_t*    connection = req_data->connection;
+  req_data->write_req      = NULL;
   safe_free(req); // Free the write request struct itself
 
   if (status != 0) {
-    log_error("Error writing GET request to memcached: %s", uv_strerror(status));
-
-    // Make a local copy of callback and data
-    memcache_cb cb      = req_data->cb;
-    void*       cb_data = req_data->data;
-
-    // Mark as freed - REMOVED
-    // req_data->has_been_freed = true;
-
-    // Set connection data to NULL before releasing/freeing - REMOVED
-    // connection->data = NULL;
-
-    // Release connection and free resources - ADJUSTED
-    // mc_release_connection(connection); // DO NOT release potentially bad connection
-    // req_get_free(req_data); // DO NOT free req_data, let on_conn_close handle it
-
-    // Call callback with error after cleanup
-    if (cb) {
-      cb(cb_data, NULL, 0);
-    }
-    // Return, don't start read
+    if (status != UV_ECANCELED) log_error("Error writing GET request to memcached: %s", uv_strerror(status));
+    mc_get_failed(req_data);
     return;
   }
 
   int r = uv_read_start((uv_stream_t*) &connection->tcp, on_alloc, on_get_read);
   if (r != 0) {
     log_error("Error starting read after GET request: %s", uv_strerror(r));
-
-    // Make a local copy of callback and data
-    memcache_cb cb      = req_data->cb;
-    void*       cb_data = req_data->data;
-
-    // Mark as freed - REMOVED
-    // req_data->has_been_freed = true;
-
-    // Set connection data to NULL before releasing/freeing - REMOVED
-    // connection->data = NULL;
-
-    // Release connection and free resources - ADJUSTED
-    // mc_release_connection(connection); // DO NOT release potentially bad connection
-    // req_get_free(req_data); // DO NOT free req_data, let on_conn_close handle it
-
-    // Call callback with error after cleanup
-    if (cb) {
-      cb(cb_data, NULL, 0);
-    }
+    mc_get_failed(req_data);
   }
 }
 
@@ -853,10 +894,7 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
   // Rest of the function remains unchanged - existing implementation for when a connection is available
   mc_get_req_t* req_data = (mc_get_req_t*) safe_calloc(1, sizeof(mc_get_req_t));
   if (!req_data) {
-    if (connection) {
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     return -1;
   }
 
@@ -867,10 +905,7 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
   req_data->key        = strndup(key, keylen);
   if (!req_data->key) { // Check allocation success for key dup
     safe_free(req_data);
-    if (connection) {
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     return -1;
   }
   req_data->keylen      = keylen;
@@ -886,12 +921,7 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
   uv_write_t* req = (uv_write_t*) safe_calloc(1, sizeof(uv_write_t));
   if (!req) {
     req_get_free(req_data); // Frees key
-    if (connection) {
-      // req_data is already freed internally by req_get_free
-      connection->data   = NULL;  // Detach freed data
-      connection->in_use = false; // Make connection available
-      mc_process_queue(client);   // Try to process queue
-    }
+    mc_release_connection(connection);
     return -1;
   }
   req_data->write_req = req; // Store pointer to write request
@@ -902,10 +932,8 @@ int memcache_get(mc_t* client, char* key, size_t keylen, void* data, memcache_cb
   int r = uv_write(req, (uv_stream_t*) &connection->tcp, req_data->msg, 3, on_get_write);
   if (r != 0) {
     log_error("Error uv_write in memcache_get: %s", uv_strerror(r));
-    req_data->write_req = NULL;
-    safe_free(req);
-    // DO NOT free req_data (on_conn_close handles it)
-    // DO NOT touch connection (assume it's bad)
+    req_get_free(req_data); // also frees req
+    mc_drop_connection(connection);
     return -1;
   }
 

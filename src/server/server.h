@@ -392,6 +392,9 @@ void c4_init_curl(uv_timer_t* timer);
 /** Tears down libcurl multi state (call on server shutdown). */
 void c4_cleanup_curl();
 
+/** Stops reopening memcached connections. Called before the server drains the event loop. */
+void c4_stop_memcached_reconnect(void);
+
 /**
  * Effective TLS options applied by `c4_curl_configure_ssl`.
  */

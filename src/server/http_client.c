@@ -1652,6 +1652,10 @@ void c4_free_server_list(server_list_t* list) {
   list->next_index = 0;
 }
 
+void c4_stop_memcached_reconnect(void) {
+  memcache_stop_reconnect(memcache_client);
+}
+
 void c4_cleanup_curl() {
   curl_alive = false;
   cancel_request_delays();

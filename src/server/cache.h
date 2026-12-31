@@ -27,6 +27,10 @@ typedef void (*memcache_cb)(void* data, char* value, size_t value_len);
 /**
  * Creates a libmemcached-backed client with a connection pool.
  *
+ * The connections are opened in the background. One that fails or is lost later is reopened
+ * once per second. The retry timer does not keep the loop alive by itself, so something else
+ * (in the server: the HTTP listener) has to.
+ *
  * @param pool_size number of connections in the pool
  * @param host memcached host name
  * @param port memcached port
@@ -42,16 +46,26 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port);
 void memcache_free(mc_t** client_p);
 
 /**
+ * Stops opening connections and cancels pending attempts, for good.
+ *
+ * Call it before running the loop until it is idle, so that an unreachable memcached does not
+ * keep the loop busy. Established connections finish their current operation.
+ *
+ * @param client memcached client, may be NULL
+ */
+void memcache_stop_reconnect(mc_t* client);
+
+/**
  * Asynchronously reads a key from memcached (invokes `cb` on the libuv loop thread).
  *
  * The return value decides who completes the operation:
  *
  * - `0`: the operation was accepted and `cb` reports its result exactly once. A miss and
  *   every later failure arrive as a NULL value. If no connection is free, the operation
- *   waits in a queue. `memcache_free` completes operations still in that queue, but drops
+ *   waits in a queue, which fails as a whole once no connection is left. `memcache_free` completes operations still in that queue, but drops
  *   those already waiting for a reply.
- * - non-zero: the operation was not accepted (invalid argument, full queue, or a failed
- *   allocation or write) and `cb` is never called. The caller must handle the failure itself.
+ * - non-zero: the operation was not accepted (invalid argument, full queue, memcached
+ *   unreachable, or a failed allocation or write) and `cb` is never called. The caller must handle the failure itself.
  *
  * @param client memcached client
  * @param key key bytes

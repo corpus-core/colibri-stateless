@@ -256,6 +256,9 @@ void c4_server_stop(server_instance_t* instance) {
   // Stop head poller to avoid lingering libuv handles
   c4_stop_rpc_head_poller();
 
+  // An unreachable memcached must not keep the loop below busy
+  c4_stop_memcached_reconnect();
+
   // Stop and close timers
   stop_close_timer_safe(&instance->prover_cleanup_timer);
   stop_close_timer_safe(&instance->loop_metrics_timer);
