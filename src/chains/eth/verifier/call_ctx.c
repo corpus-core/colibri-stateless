@@ -48,6 +48,7 @@ static bool eth_get_call_block_context_from_header_data(bytes_t el_header, eth_c
   out->timestamp       = eth_el_header_get_uint64(el_header, EL_TIMESTAMP);
   out->gas_limit       = eth_el_header_get_uint64(el_header, EL_GAS_LIMIT);
   out->excess_blob_gas = eth_el_header_get_uint64(el_header, EL_EXCESS_BLOB_GAS);
+  out->slot_number     = eth_el_header_get_uint64(el_header, EL_SLOT_NUMBER); // 0 if the header has no such field (before Gloas)
 
   bytes_t coinbase = eth_el_header_get(el_header, EL_FEE_RECIPIENT);
   if (coinbase.data && coinbase.len >= 20) memcpy(out->coinbase, coinbase.data, 20);
@@ -564,6 +565,7 @@ static void apply_block_header(evmone_context_t* out, bytes_t header) {
   out->block_number    = bctx.block_number;
   out->timestamp       = bctx.timestamp;
   out->block_gas_limit = bctx.gas_limit;
+  out->slot_number     = bctx.slot_number;
   memcpy(out->block_coinbase, bctx.coinbase, 20);
   memcpy(out->block_prev_randao, bctx.prev_randao, 32);
   memcpy(out->block_base_fee, bctx.base_fee_per_gas, 32);
