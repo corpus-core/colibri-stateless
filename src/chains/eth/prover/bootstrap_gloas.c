@@ -219,16 +219,17 @@ static c4_status_t build_gloas_bootstrap_from_block(prover_ctx_t* ctx,
   if (block->proof_type != C4_BLOCK_PROOF_TYPE_BEACON)
     THROW_ERROR("c4_create_gloas_bootstrap: requires beacon-proof block data");
 
-  // Fork gate: only Gloas is supported by this builder. Explicit identity
-  // check (not `>= C4_FORK_GLOAS`) so a future post-Gloas fork with a
-  // different SyncCommittee or LightClientBootstrap layout does not silently
-  // opt into this code path. Post-Gloas forks must add an explicit builder.
+  // Fork gate: only forks with the Gloas light-client layout (Gloas, Heze) are
+  // supported by this builder. The forks are listed explicitly (not
+  // `>= C4_FORK_GLOAS`) so a future fork with a different SyncCommittee or
+  // LightClientBootstrap layout does not silently opt into this code path.
+  // Such a fork must add an explicit builder.
   const chain_spec_t* chain = c4_eth_get_chain_spec(ctx->chain_id);
   if (!chain) THROW_ERROR("c4_create_gloas_bootstrap: unknown chain");
   uint64_t  epoch = epoch_for_slot(block->slot, chain);
   fork_id_t fork  = c4_chain_fork_id(ctx->chain_id, epoch);
-  if (fork != C4_FORK_GLOAS)
-    THROW_ERROR("c4_create_gloas_bootstrap: only Gloas fork is supported");
+  if (!c4_fork_has_gloas_light_client(fork))
+    THROW_ERROR("c4_create_gloas_bootstrap: only forks with the Gloas light client layout are supported");
 
   // The Gloas LightClientHeader carries `executionBlockHash` + a depth-11
   // branch proving it against `body_root`. `c4_beacon_get_block_for_eth`
@@ -388,8 +389,8 @@ static c4_status_t fetch_block_by_root_for_bootstrap(prover_ctx_t* ctx,
   const chain_spec_t* chain = c4_eth_get_chain_spec(ctx->chain_id);
   if (!chain) THROW_ERROR("c4_create_gloas_bootstrap_by_root: unknown chain");
   fork_id_t fork = c4_chain_fork_id(ctx->chain_id, epoch_for_slot(ssz_get_uint64(&data_block, "slot"), chain));
-  if (fork != C4_FORK_GLOAS)
-    THROW_ERROR("c4_create_gloas_bootstrap_by_root: block root does not resolve to a Gloas block");
+  if (!c4_fork_has_gloas_light_client(fork))
+    THROW_ERROR("c4_create_gloas_bootstrap_by_root: block root does not resolve to a Gloas or Heze block");
 
   // Anchor the returned block to the caller-provided header_root: if
   // hash_tree_root(header) differs, we would silently build a bootstrap for

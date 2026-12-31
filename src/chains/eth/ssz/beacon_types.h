@@ -129,6 +129,17 @@ const ssz_def_t* eth_ssz_type_for_fork(eth_ssz_type_t type, fork_id_t fork, chai
 const ssz_def_t* eth_ssz_type_for_denep(eth_ssz_type_t type, chain_id_t chain_id);
 const ssz_def_t* eth_ssz_type_for_electra(eth_ssz_type_t type, chain_id_t chain_id);
 const ssz_def_t* eth_ssz_type_for_gloas(eth_ssz_type_t type, chain_id_t chain_id);
+/**
+ * Returns the SSZ definition of a beacon type for the Heze fork.
+ *
+ * Heze changes `BeaconBlockBody` (EIP-8015) and `ExecutionRequests` (EIP-8483).
+ * All other types resolve to their Gloas definition.
+ *
+ * @param type the requested type
+ * @param chain_id the chain to resolve
+ * @return the SSZ definition, or NULL if the type is not fork-specific
+ */
+const ssz_def_t* eth_ssz_type_for_heze(eth_ssz_type_t type, chain_id_t chain_id);
 
 #ifdef PROVER
 /**
@@ -141,6 +152,19 @@ const ssz_def_t* eth_ssz_type_for_gloas(eth_ssz_type_t type, chain_id_t chain_id
  */
 const ssz_def_t* c4_eth_execution_payload_def(chain_id_t chain_id);
 #endif
+/**
+ * Checks whether a fork uses the light-client layout introduced with Gloas
+ * (header with `executionBlockHash`, same gindices and branch depths).
+ *
+ * Forks are listed explicitly, so a later fork with another light-client
+ * layout does not opt in silently.
+ *
+ * @param fork fork identifier
+ * @return `true` for Gloas and Heze
+ */
+static inline bool c4_fork_has_gloas_light_client(fork_id_t fork) {
+  return fork == C4_FORK_GLOAS || fork == C4_FORK_HEZE;
+}
 const ssz_def_t* eth_get_light_client_update(fork_id_t fork);
 const ssz_def_t* eth_get_light_client_bootstrap(fork_id_t fork);
 
@@ -155,10 +179,10 @@ const ssz_def_t* eth_get_light_client_bootstrap(fork_id_t fork);
  * Returns the SSZ container for a `LightClientFinalityUpdate`.
  *
  * Fulu keeps the Electra light-client header and a finality branch of length 7.
- * Gloas uses its own header and a branch of length 9. Earlier forks have no definition here.
+ * Gloas uses its own header and a branch of length 9, and Heze keeps that layout. Earlier forks have no definition here.
  *
  * @param fork fork identifier
- * @return container definition, or NULL when `fork` is not Fulu or Gloas
+ * @return container definition, or NULL when `fork` is not Fulu, Gloas or Heze
  */
 const ssz_def_t* eth_get_light_client_finality_update(fork_id_t fork);
 
@@ -166,6 +190,7 @@ const ssz_def_t* eth_get_light_client_finality_update(fork_id_t fork);
  * Classifies a raw `LightClientFinalityUpdate` body without the `Eth-Consensus-Version` header.
  *
  * A Gloas update is exactly `C4_GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_SIZE` bytes.
+ * Heze shares that layout and is reported as Gloas, since the bytes do not tell them apart.
  * A longer body whose first little-endian offset equals `C4_FULU_LIGHT_CLIENT_FINALITY_UPDATE_FIXED`
  * is Fulu (and Electra, which shares that layout). Anything else is unsupported.
  *

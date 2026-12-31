@@ -81,7 +81,7 @@ extern "C" {
  *   - `hash_tree_root(SyncCommittee) == captured_subroot`
  *   - `ssz_verify_single_merkle_proof(finality_branch, hash_tree_root(finalized_header.beacon), 735, attested.state_root)`
  *
- * Only supports the Gloas fork. All other forks fail with `C4_ERROR`.
+ * Only supports the Gloas light-client layout (Gloas and Heze). All other forks fail with `C4_ERROR`.
  *
  * The build is skipped (with `C4_ERROR`) when `attested_slot >> 13 !=
  * target_period` -- i.e. the head has already advanced beyond the requested

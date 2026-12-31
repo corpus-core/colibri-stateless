@@ -394,6 +394,95 @@ static const ssz_def_t GLOAS_SIGNED_BEACON_BLOCK_CONTAINER =
 // mainnet) and would need adjustment via a chain-specific preset once Gnosis
 // publishes its Gloas preset.
 
+// -----------------------------------------------------------------------------
+// Heze (specs/heze/beacon-chain.md)
+// -----------------------------------------------------------------------------
+//
+// Heze changes only three containers: `BeaconState` (not parsed here),
+// `BeaconBlockBody` and `ExecutionRequests`. Everything else, including the
+// light-client types and all generalized indices, stays as in Gloas, so the
+// definitions live here and reuse the Gloas child containers.
+
+// [New in Heze:EIP8483]
+static const ssz_def_t VALIDATOR_PQ_REGISTRATION_REQUEST[] = {
+    SSZ_ADDRESS("sourceAddress"),
+    SSZ_BYTE_VECTOR("validatorPubkey", 48),
+    SSZ_BYTE_VECTOR("pqData", 80),
+    SSZ_UINT16("sweepThreshold")};
+static const ssz_def_t HEZE_VALIDATOR_PQ_REGISTRATION_REQUEST_CONTAINER =
+    SSZ_CONTAINER("ValidatorPQRegistrationRequest", VALIDATOR_PQ_REGISTRATION_REQUEST);
+
+// [New in Heze:EIP8483]
+static const ssz_def_t BUILDER_PQ_REGISTRATION_REQUEST[] = {
+    SSZ_ADDRESS("sourceAddress"),
+    SSZ_BYTE_VECTOR("builderPubkey", 48),
+    SSZ_BYTE_VECTOR("pqData", 40)};
+static const ssz_def_t HEZE_BUILDER_PQ_REGISTRATION_REQUEST_CONTAINER =
+    SSZ_CONTAINER("BuilderPQRegistrationRequest", BUILDER_PQ_REGISTRATION_REQUEST);
+
+// ExecutionRequests (Heze): the 5 Gloas fields plus the two PQ registration lists
+#define HEZE_EXECUTION_REQUESTS_ACTIVE_FIELDS 0x7FULL // [1]*7
+static const ssz_def_t HEZE_EXECUTION_REQUESTS_BASE[] = {
+    SSZ_PROG_LIST("deposits", GLOAS_DEPOSIT_REQUEST_CONTAINER),
+    SSZ_PROG_LIST("withdrawals", GLOAS_WITHDRAWAL_REQUEST_CONTAINER),
+    SSZ_PROG_LIST("consolidations", GLOAS_CONSOLIDATION_REQUEST_CONTAINER),
+    SSZ_PROG_LIST("builderDeposits", GLOAS_BUILDER_DEPOSIT_REQUEST_CONTAINER),
+    SSZ_PROG_LIST("builderExits", GLOAS_BUILDER_EXIT_REQUEST_CONTAINER),
+    SSZ_PROG_LIST("validatorPqRegistrations", HEZE_VALIDATOR_PQ_REGISTRATION_REQUEST_CONTAINER), // [New in Heze:EIP8483]
+    SSZ_PROG_LIST("builderPqRegistrations", HEZE_BUILDER_PQ_REGISTRATION_REQUEST_CONTAINER)};    // [New in Heze:EIP8483]
+static const ssz_def_t HEZE_EXECUTION_REQUESTS_BASE_CONTAINER =
+    SSZ_CONTAINER("ExecutionRequestsBase", HEZE_EXECUTION_REQUESTS_BASE);
+
+// ExecutionPayloadEnvelope (Heze): only the type of `executionRequests` differs from Gloas
+static const ssz_def_t HEZE_EXECUTION_PAYLOAD_ENVELOPE_BASE[] = {
+    SSZ_PROG_CONTAINER("payload", GLOAS_EXECUTION_PAYLOAD_BASE_CONTAINER, 0x7FFFFULL),
+    SSZ_PROG_CONTAINER("executionRequests", HEZE_EXECUTION_REQUESTS_BASE_CONTAINER, HEZE_EXECUTION_REQUESTS_ACTIVE_FIELDS),
+    SSZ_UINT64("builderIndex"),
+    SSZ_BYTES32("beaconBlockRoot"),
+    SSZ_BYTES32("parentBeaconBlockRoot")};
+static const ssz_def_t HEZE_EXECUTION_PAYLOAD_ENVELOPE_BASE_CONTAINER =
+    SSZ_CONTAINER("ExecutionPayloadEnvelopeBase", HEZE_EXECUTION_PAYLOAD_ENVELOPE_BASE);
+static const ssz_def_t HEZE_SIGNED_EXECUTION_PAYLOAD_ENVELOPE[] = {
+    SSZ_PROG_CONTAINER("message", HEZE_EXECUTION_PAYLOAD_ENVELOPE_BASE_CONTAINER, 0x1FULL),
+    SSZ_BYTE_VECTOR("signature", 96)};
+static const ssz_def_t HEZE_SIGNED_EXECUTION_PAYLOAD_ENVELOPE_CONTAINER =
+    SSZ_CONTAINER("SignedExecutionPayloadEnvelope", HEZE_SIGNED_EXECUTION_PAYLOAD_ENVELOPE);
+
+// BeaconBlockBody (Heze): active_fields(width=13, gaps=(1, 6)). EIP-8015 removes
+// `eth1_data` and `deposits`; their positions stay reserved, so the gindices of
+// the remaining fields do not move.
+#define HEZE_BEACON_BLOCK_BODY_ACTIVE_FIELDS 0x1FBDULL
+static const ssz_def_t HEZE_BEACON_BLOCK_BODY_BASE[] = {
+    SSZ_BYTE_VECTOR("randaoReveal", 96),
+    SSZ_NONE, // inactive: eth1Data [Removed in Heze:EIP8015]
+    SSZ_BYTES32("graffiti"),
+    SSZ_PROG_LIST("proposerSlashings", GLOAS_PROPOSER_SLASHING_CONTAINER),
+    SSZ_PROG_LIST("attesterSlashings", GLOAS_ATTESTER_SLASHING_CONTAINER),
+    SSZ_PROG_LIST("attestations", GLOAS_ATTESTATION_CONTAINER),
+    SSZ_NONE, // inactive: deposits [Removed in Heze:EIP8015]
+    SSZ_PROG_LIST("voluntaryExits", GLOAS_SIGNED_VOLUNTARY_EXIT_CONTAINER),
+    SSZ_CONTAINER("syncAggregate", SYNC_AGGREGATE),
+    SSZ_PROG_LIST("blsToExecutionChanges", GLOAS_SIGNED_BLS_TO_EXECUTION_CHANGE_CONTAINER),
+    SSZ_CONTAINER("signedExecutionPayloadBid", GLOAS_SIGNED_EXECUTION_PAYLOAD_BID),
+    SSZ_PROG_LIST("payloadAttestations", GLOAS_PAYLOAD_ATTESTATION_CONTAINER),
+    SSZ_PROG_CONTAINER("parentExecutionRequests", HEZE_EXECUTION_REQUESTS_BASE_CONTAINER, HEZE_EXECUTION_REQUESTS_ACTIVE_FIELDS)};
+static const ssz_def_t HEZE_BEACON_BLOCK_BODY_BASE_CONTAINER =
+    SSZ_CONTAINER("BeaconBlockBodyBase", HEZE_BEACON_BLOCK_BODY_BASE);
+static const ssz_def_t HEZE_BEACON_BLOCK_BODY_CONTAINER =
+    SSZ_PROG_CONTAINER("beaconBlockBody", HEZE_BEACON_BLOCK_BODY_BASE_CONTAINER, HEZE_BEACON_BLOCK_BODY_ACTIVE_FIELDS);
+
+static const ssz_def_t HEZE_BEACON_BLOCK[] = {
+    SSZ_UINT64("slot"),
+    SSZ_UINT64("proposerIndex"),
+    SSZ_BYTES32("parentRoot"),
+    SSZ_BYTES32("stateRoot"),
+    SSZ_PROG_CONTAINER("body", HEZE_BEACON_BLOCK_BODY_BASE_CONTAINER, HEZE_BEACON_BLOCK_BODY_ACTIVE_FIELDS)};
+static const ssz_def_t HEZE_SIGNED_BEACON_BLOCK[] = {
+    SSZ_CONTAINER("message", HEZE_BEACON_BLOCK),
+    SSZ_BYTE_VECTOR("signature", 96)};
+static const ssz_def_t HEZE_SIGNED_BEACON_BLOCK_CONTAINER =
+    SSZ_CONTAINER("signedBeaconBlock", HEZE_SIGNED_BEACON_BLOCK);
+
 #endif // PROVER
 
 // -----------------------------------------------------------------------------
@@ -422,5 +511,21 @@ const ssz_def_t* eth_ssz_type_for_gloas(eth_ssz_type_t type, chain_id_t chain_id
     default:
       // Fall back to Electra for header-only and non-block types.
       return eth_ssz_type_for_electra(type, chain_id);
+  }
+}
+
+const ssz_def_t* eth_ssz_type_for_heze(eth_ssz_type_t type, chain_id_t chain_id) {
+  switch (type) {
+#ifdef PROVER
+    case ETH_SSZ_BEACON_BLOCK_BODY_CONTAINER:
+      return &HEZE_BEACON_BLOCK_BODY_CONTAINER;
+    case ETH_SSZ_SIGNED_BEACON_BLOCK_CONTAINER:
+      return &HEZE_SIGNED_BEACON_BLOCK_CONTAINER;
+    case ETH_SSZ_SIGNED_EXECUTION_PAYLOAD_ENVELOPE_CONTAINER:
+      return &HEZE_SIGNED_EXECUTION_PAYLOAD_ENVELOPE_CONTAINER;
+#endif
+    default:
+      // The execution payload, the header and all other types are unchanged since Gloas.
+      return eth_ssz_type_for_gloas(type, chain_id);
   }
 }
