@@ -24,9 +24,10 @@
 // title: Beacon Types
 // description: The SSZ types for the Beacon chain for the Gloas Fork (EIP-7688 + EIP-7732 ePBS).
 
-// Gloas SSZ types from `build/consensus-specs/specs/gloas/`. Mainnet / Sepolia /
-// Gnosis still have `fork_epochs[C4_FORK_GLOAS-1] == NOT_ASSIGNED_YET`; Platåberget
-// activates Gloas at epoch 1536, so these definitions are reachable there.
+// Gloas SSZ types from `build/consensus-specs/specs/gloas/`. Gnosis / Chiado
+// still have `fork_epochs[C4_FORK_GLOAS-1] == NOT_ASSIGNED_YET`. Mainnet activates
+// Gloas at epoch 505600, Sepolia at 353024 and Platåberget at 1536, so these
+// definitions are reachable there.
 // See `specs/gloas/beacon-chain.md` and `specs/gloas/light-client/sync-protocol.md`.
 
 #include "beacon_types.h"
