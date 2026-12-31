@@ -37,6 +37,7 @@ const ssz_def_t* eth_ssz_type_for_fork(eth_ssz_type_t type, fork_id_t fork, chai
     // (only the state gained `proposer_lookahead`, which we do not parse here).
     case C4_FORK_FULU: return eth_ssz_type_for_electra(type, chain_id);
     case C4_FORK_GLOAS: return eth_ssz_type_for_gloas(type, chain_id);
+    case C4_FORK_HEZE: return eth_ssz_type_for_heze(type, chain_id);
     default: return NULL;
   }
 }

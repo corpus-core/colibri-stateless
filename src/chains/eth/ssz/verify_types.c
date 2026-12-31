@@ -173,7 +173,7 @@ static const ssz_def_t C4_ETH_SYNCDATA_UPDATE = SSZ_UNION("updates", C4_ETH_SYNC
  * Returns the SSZ definition for a LightClient Update based on the fork ID.
  * Maps fork identifiers to the corresponding update type in the union array.
  *
- * @param fork Fork identifier (C4_FORK_DENEB, C4_FORK_ELECTRA, C4_FORK_FULU, C4_FORK_GLOAS)
+ * @param fork Fork identifier (C4_FORK_DENEB, C4_FORK_ELECTRA, C4_FORK_FULU, C4_FORK_GLOAS, C4_FORK_HEZE)
  * @return Pointer to the SSZ definition for the update type, or NULL for unsupported forks
  */
 const ssz_def_t* eth_get_light_client_update(fork_id_t fork) {
@@ -185,6 +185,8 @@ const ssz_def_t* eth_get_light_client_update(fork_id_t fork) {
       // Fulu keeps the Electra LightClientUpdate layout (branch depths unchanged).
       return C4_ETH_SYNCDATA_UPDATE_UNION + 1;
     case C4_FORK_GLOAS:
+    case C4_FORK_HEZE:
+      // Heze keeps the Gloas light-client layout and gindices, so it needs no union variant of its own.
       return C4_ETH_SYNCDATA_UPDATE_UNION + 2;
     default:
       return NULL;
@@ -205,6 +207,7 @@ const ssz_def_t* eth_get_light_client_finality_update(fork_id_t fork) {
     case C4_FORK_FULU:
       return &FULU_LIGHT_CLIENT_FINALITY_UPDATE_CONTAINER;
     case C4_FORK_GLOAS:
+    case C4_FORK_HEZE:
       return &GLOAS_LIGHT_CLIENT_FINALITY_UPDATE_CONTAINER;
     default:
       return NULL;
@@ -233,6 +236,7 @@ const ssz_def_t* eth_get_light_client_bootstrap(fork_id_t fork) {
     case C4_FORK_FULU:
       return C4_ETH_SYNCDATA_BOOTSTRAP_UNION + 2; // ElectraLightClientBootstrap
     case C4_FORK_GLOAS:
+    case C4_FORK_HEZE:
       return C4_ETH_SYNCDATA_BOOTSTRAP_UNION + 4; // GloasLightClientBootstrap
     default:
       return NULL;

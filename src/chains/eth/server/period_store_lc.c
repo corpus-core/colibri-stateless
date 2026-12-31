@@ -455,9 +455,13 @@ static void ps_build_lcu_cb(request_t* req) {
     case C4_SUCCESS: {
       // Wrap into the Beacon-API `light_client/updates` wire format so the
       // existing consumers can parse it without any special-case.
-      uint8_t fork_digest[4] = {0};
-      if (!c4_eth_compute_fork_digest(ctx->chain_id, C4_FORK_GLOAS, fork_digest)) {
-        log_warn("period_store: LCU self-build for period %l: cannot compute Gloas fork digest", period);
+      // The digest is the one of the attested header's fork; the LCU starts with
+      // that header, whose first field is the slot.
+      uint8_t             fork_digest[4] = {0};
+      const chain_spec_t* chain          = c4_eth_get_chain_spec(ctx->chain_id);
+      fork_id_t           fork           = chain ? c4_chain_fork_id(ctx->chain_id, epoch_for_slot(uint64_from_le(lcu_ssz.data), chain)) : C4_FORK_INVALID;
+      if (!c4_fork_has_gloas_light_client(fork) || !c4_eth_compute_fork_digest(ctx->chain_id, fork, fork_digest)) {
+        log_warn("period_store: LCU self-build for period %l: cannot compute the fork digest", period);
         safe_free(lcu_ssz.data);
         c4_prover_free(ctx);
         safe_free(req);
@@ -542,7 +546,7 @@ void c4_ps_build_lcu(uint64_t period) {
   uint64_t  slot_in_period = slot_for_period(period, chain);
   uint64_t  epoch          = epoch_for_slot(slot_in_period, chain);
   fork_id_t fork           = c4_chain_fork_id(http_server.chain_id, epoch);
-  if (fork != C4_FORK_GLOAS) return;
+  if (!c4_fork_has_gloas_light_client(fork)) return;
 
   request_t*    req = (request_t*) safe_calloc(1, sizeof(request_t));
   prover_ctx_t* ctx = (prover_ctx_t*) safe_calloc(1, sizeof(prover_ctx_t));

@@ -296,7 +296,7 @@ static void c4_precompute_finalized_bootstrap(prover_ctx_t* ctx, json_t checkpoi
   // `c4_chain_fork_id` is a pure lookup. Skipping the request on pre-Gloas
   // eras avoids a wasted Lodestar round-trip per finalization.
   fork_id_t fork = c4_chain_fork_id(http_server.chain_id, json_get_uint64(checkpoint, "epoch"));
-  if (fork != C4_FORK_GLOAS) return;
+  if (!c4_fork_has_gloas_light_client(fork)) return;
 
   // The precompute relies on Lodestar's unofficial CompactMultiProof
   // endpoint (see `c4_create_gloas_bootstrap`). Skip on non-Lodestar

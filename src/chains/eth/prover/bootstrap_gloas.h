@@ -68,8 +68,8 @@ extern "C" {
  * All three pieces are cross-validated against `stateRoot` before being
  * serialized into the fixed-size SSZ container.
  *
- * Only supports the Gloas fork: if the resolved slot maps to any other fork
- * the call fails with `C4_ERROR`.
+ * Only supports the Gloas light-client layout (Gloas and Heze): if the resolved
+ * slot maps to any other fork the call fails with `C4_ERROR`.
  *
  * Async: may return `C4_PENDING`; the caller must retry after fulfilling the
  * pending data requests via `c4_req_set_response`.

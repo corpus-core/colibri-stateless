@@ -221,14 +221,14 @@ c4_status_t c4_create_gloas_lcu(prover_ctx_t* ctx,
   uint64_t signature_slot = ssz_get_uint64(&sig_block, "slot");
   uint64_t attested_slot  = ssz_get_uint64(&data_block, "slot");
 
-  // Fork gate: only Gloas is supported. Explicit identity check so any future
-  // post-Gloas fork with a different LC layout is rejected instead of
-  // silently opting into this builder.
+  // Fork gate: only forks with the Gloas light-client layout (Gloas, Heze) are
+  // supported. They are listed explicitly so any future fork with a different
+  // LC layout is rejected instead of silently opting into this builder.
   const chain_spec_t* chain = c4_eth_get_chain_spec(ctx->chain_id);
   if (!chain) THROW_ERROR("c4_create_gloas_lcu: unknown chain");
   fork_id_t fork = c4_chain_fork_id(ctx->chain_id, epoch_for_slot(attested_slot, chain));
-  if (fork != C4_FORK_GLOAS)
-    THROW_ERROR("c4_create_gloas_lcu: only Gloas fork is supported");
+  if (!c4_fork_has_gloas_light_client(fork))
+    THROW_ERROR("c4_create_gloas_lcu: only forks with the Gloas light client layout are supported");
 
   // Spec `validate_light_client_update`: `signature_slot > attested_slot`.
   if (signature_slot <= attested_slot)
@@ -270,8 +270,8 @@ c4_status_t c4_create_gloas_lcu(prover_ctx_t* ctx,
   if (finalized.proof_type != C4_BLOCK_PROOF_TYPE_BEACON)
     THROW_ERROR("c4_create_gloas_lcu: finalized fetch did not yield a beacon block");
   fork_id_t fin_fork = c4_chain_fork_id(ctx->chain_id, epoch_for_slot(finalized.slot, chain));
-  if (fin_fork != C4_FORK_GLOAS)
-    THROW_ERROR("c4_create_gloas_lcu: finalized block is not Gloas");
+  if (!c4_fork_has_gloas_light_client(fin_fork))
+    THROW_ERROR("c4_create_gloas_lcu: finalized block is not Gloas or Heze");
   if (finalized.beacon.block_hash_branch.len != C4_GLOAS_LCU_NEXT_SC_BRANCH_SIZE)
     THROW_ERROR("c4_create_gloas_lcu: unexpected finalized executionBranch depth");
   if (finalized.slot > attested_slot)
