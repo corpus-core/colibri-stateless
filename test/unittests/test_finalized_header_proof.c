@@ -904,12 +904,63 @@ void test_safe_without_beacon_proof_is_rejected(void) {
   c4_prover_free(ctx);
 }
 
+#ifdef ETH_ZKPROOF
+#include "../../src/chains/eth/zk_verifier/zk_verifier_constants.h"
+
+/**
+ * Drives `c4_fetch_zk_proof_data` once and answers its pending period-store request.
+ *
+ * @param packed the bytes the period store returns for `zk_proof.ssz`
+ * @param error_out receives a copy of the state error (caller frees), or NULL
+ * @return status of the second call, after the response is set
+ */
+static c4_status_t fetch_zk_with_packed(bytes_t packed, char** error_out) {
+  prover_ctx_t*   ctx = c4_prover_create("eth_blockNumber", "[]", C4_CHAIN_MAINNET, C4_PROVER_FLAG_ZK_PROOF);
+  zk_proof_data_t zk  = {0};
+  TEST_ASSERT_EQUAL_INT(C4_PENDING, c4_fetch_zk_proof_data(ctx, &zk, 1940));
+  data_request_t* req = c4_state_get_pending_request(&ctx->state);
+  TEST_ASSERT_NOT_NULL(req);
+  TEST_ASSERT_NOT_NULL(strstr(req->url, "1940/zk_proof.ssz"));
+  req->response       = bytes_dup(packed);
+  c4_status_t status  = c4_fetch_zk_proof_data(ctx, &zk, 1940);
+  *error_out          = ctx->state.error ? strdup(ctx->state.error) : NULL;
+  if (status == C4_SUCCESS) safe_free(zk.signatures.data);
+  c4_prover_free(ctx);
+  return status;
+}
+
+// A zk_proof.ssz packed before a guest rotation (previous vk_hash) must never be
+// served: every client pinning the current guest would reject it.
+void test_zk_sync_data_of_another_guest_is_not_served(void) {
+  uint8_t packed[64] = {0};
+  char*   error      = NULL;
+
+  memcpy(packed, VK_PROGRAM_HASH, 32);
+  TEST_ASSERT_EQUAL_INT(C4_SUCCESS, fetch_zk_with_packed(bytes(packed, sizeof(packed)), &error));
+  safe_free(error);
+
+  const uint8_t previous[32] = {0x00, 0x3a, 0xe9, 0x2c, 0x18, 0x86, 0x64, 0x4d, 0x1d, 0xf6, 0x02, 0xb0, 0x4d, 0xac, 0x5e, 0xfe,
+                                0x65, 0x9a, 0x3d, 0xc1, 0x9b, 0xaa, 0x4a, 0x93, 0xd2, 0x68, 0x49, 0x43, 0x60, 0x6e, 0x47, 0xf6};
+  memcpy(packed, previous, 32);
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, fetch_zk_with_packed(bytes(packed, sizeof(packed)), &error));
+  TEST_ASSERT_NOT_NULL(error);
+  TEST_ASSERT_NOT_NULL(strstr(error, "another guest program"));
+  safe_free(error);
+
+  TEST_ASSERT_EQUAL_INT(C4_ERROR, fetch_zk_with_packed(bytes(packed, 16), &error));
+  safe_free(error);
+}
+#endif
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_signature_finalized_is_union_selector_4);
   RUN_TEST(test_version_gate_keeps_legacy_clients_on_signature_proof);
   RUN_TEST(test_version_gate_zk_sync_requires_rotated_guest);
   RUN_TEST(test_local_prover_uses_this_build_version);
+#ifdef ETH_ZKPROOF
+  RUN_TEST(test_zk_sync_data_of_another_guest_is_not_served);
+#endif
   RUN_TEST(test_finality_update_fork_from_body);
   RUN_TEST(test_gloas_finality_update_serializes_to_fixed_size);
   RUN_TEST(test_supermajority_threshold_is_two_thirds);

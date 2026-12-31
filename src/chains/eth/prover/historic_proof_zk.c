@@ -27,6 +27,9 @@
 #include "prover.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef ETH_ZKPROOF
+#include "../zk_verifier/zk_verifier_constants.h"
+#endif
 #define MAX_SIGNATURES   5
 #define SIGNATURE_LENGTH 65
 
@@ -44,6 +47,15 @@ c4_status_t c4_fetch_zk_proof_data(prover_ctx_t* ctx, zk_proof_data_t* zk_proof,
   if (proof_status == C4_ERROR)
     THROW_ERROR("no zk sync proof has been generated for this period yet");
   TRY_ADD_ASYNC(status, proof_status);
+#ifdef ETH_ZKPROOF
+  // A file packed before a guest rotation still carries the previous vk_hash. Every
+  // client pinning the current guest rejects it, so treat it like a missing proof
+  // instead of shipping it.
+  if (proof_status == C4_SUCCESS &&
+      (zk_proof->sync_proof.bytes.len < sizeof(VK_PROGRAM_HASH) ||
+       memcmp(zk_proof->sync_proof.bytes.data, VK_PROGRAM_HASH, sizeof(VK_PROGRAM_HASH)) != 0))
+    THROW_ERROR_WITH("the zk sync proof of period %l was built by another guest program", period);
+#endif
 
   if (ctx->witness_key.len && ctx->witness_key.len % 20 == 0) {
     for (uint32_t i = 0; i < ctx->witness_key.len; i += 20) {

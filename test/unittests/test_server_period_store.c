@@ -473,6 +473,177 @@ void test_period_store_lcu_cache_drops_zero_slot(void) {
   safe_free(wire.data);
 }
 
+#ifdef ETH_ZKPROOF
+#include "../../src/chains/eth/zk_verifier/zk_verifier_constants.h"
+
+/**
+ * Writes `data` to `{period_store}/{period}/{name}`, creating the period dir.
+ *
+ * @param period period directory to write into
+ * @param name file name inside the period directory
+ * @param data bytes to write
+ */
+static void write_ps_file(uint64_t period, const char* name, bytes_t data) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%llu", g_ps_path, (unsigned long long) period);
+  ensure_dir(path);
+  snprintf(path, sizeof(path), "%s/%llu/%s", g_ps_path, (unsigned long long) period, name);
+  FILE* f = fopen(path, "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fwrite(data.data, 1, data.len, f);
+  fclose(f);
+}
+
+/**
+ * Removes `{period_store}/{period}/{name}` if present.
+ *
+ * @param period period directory
+ * @param name file name inside the period directory
+ */
+static void remove_ps_file(uint64_t period, const char* name) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%llu/%s", g_ps_path, (unsigned long long) period, name);
+  remove(path);
+}
+
+/**
+ * Stops the test server thread, so the test thread is the only one driving the
+ * default loop (two threads in `uv_run` corrupt libuv's timer heap).
+ */
+static void pause_server_thread(void) {
+  server_should_stop = true;
+  pthread_join(server_thread, NULL);
+}
+
+/** Restarts the test server thread stopped by `pause_server_thread`. */
+static void resume_server_thread(void) {
+  server_should_stop = false;
+  pthread_create(&server_thread, NULL, server_thread_func, &server_instance);
+}
+
+/**
+ * Pumps the default loop for a fixed number of iterations (async work that has no
+ * completion callback, e.g. `c4_build_zk_sync_proof_data`).
+ *
+ * @param iterations number of `UV_RUN_NOWAIT` rounds, 1 ms apart
+ */
+static void pump_for(int iterations) {
+  for (int i = 0; i < iterations; i++) {
+    uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+#ifndef _WIN32
+    usleep(1000);
+#else
+    Sleep(1);
+#endif
+  }
+}
+
+/**
+ * Reads a file below `TESTDATA_DIR` (caller frees `data`).
+ *
+ * @param rel path relative to the test data directory
+ * @return file bytes, NULL_BYTES when missing
+ */
+static bytes_t read_fixture(const char* rel) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%s", TESTDATA_DIR, rel);
+  return bytes_read(path);
+}
+
+/**
+ * Reads `{period_store}/{period}/zk_proof.ssz` (caller frees `data`).
+ *
+ * @param period period directory
+ * @return file bytes, NULL_BYTES when missing
+ */
+static bytes_t read_packed(uint64_t period) {
+  char path[700];
+  snprintf(path, sizeof(path), "%s/%llu/zk_proof.ssz", g_ps_path, (unsigned long long) period);
+  return bytes_read(path);
+}
+
+// Packing after a guest rotation:
+// - an existing zk_proof.ssz of the current guest is left alone,
+// - one packed for the previous guest is rebuilt from the current proof,
+// - a proof whose public values do not commit the current program hash is never
+//   packed, because the packed file is stamped with VK_PROGRAM_HASH.
+void test_zk_proof_ssz_of_another_guest_is_repacked(void) {
+  const uint64_t period       = 1938; // fixture: mainnet baseline of the current guest
+  const uint64_t prev         = period - 1;
+  const uint8_t  previous[32] = {0x00, 0x3a, 0xe9, 0x2c, 0x18, 0x86, 0x64, 0x4d, 0x1d, 0xf6, 0x02, 0xb0, 0x4d, 0xac, 0x5e, 0xfe,
+                                 0x65, 0x9a, 0x3d, 0xc1, 0x9b, 0xaa, 0x4a, 0x93, 0xd2, 0x68, 0x49, 0x43, 0x60, 0x6e, 0x47, 0xf6};
+  uint8_t        stale[64]    = {0};
+  memcpy(stale, previous, 32);
+  pause_server_thread();
+
+  bytes_t g16  = read_fixture("zk_data/1938/zk_proof_g16.bin");
+  bytes_t pub  = read_fixture("zk_data/1938/zk_pub.bin");
+  bytes_t sync = read_fixture("zk_data/1938/sync.ssz");
+  TEST_ASSERT_NOT_NULL(g16.data);
+  TEST_ASSERT_NOT_NULL(pub.data);
+  TEST_ASSERT_NOT_NULL(sync.data);
+
+  // headers.ssz of the previous period: 8192 slots of 112 bytes. Only the attested
+  // header (slot of sync.ssz) and the next epoch-boundary checkpoint header are set.
+  const uint64_t slot       = 15870423; // attested slot of the 1938 fixture
+  const uint64_t checkpoint = slot - (slot % 32) + 32;
+  uint8_t*       headers    = safe_calloc(8192, 112);
+  memset(headers + (slot - (prev << 13)) * 112, 0x11, 112);
+  memset(headers + (checkpoint - (prev << 13)) * 112, 0x22, 112);
+  write_ps_file(prev, "headers.ssz", bytes(headers, 8192 * 112));
+  safe_free(headers);
+  write_ps_file(period, "zk_proof_g16.bin", g16);
+  write_ps_file(period, "sync.ssz", sync);
+
+  // 1. current zk_proof.ssz: untouched
+  uint8_t current[64] = {0};
+  memcpy(current, VK_PROGRAM_HASH, 32);
+  write_ps_file(period, "zk_pub.bin", pub);
+  write_ps_file(period, "zk_proof.ssz", bytes(current, sizeof(current)));
+  c4_build_zk_sync_proof_data(period);
+  pump_for(200);
+  bytes_t out = read_packed(period);
+  TEST_ASSERT_EQUAL_UINT32(sizeof(current), out.len);
+  safe_free(out.data);
+
+  // 2. stale zk_proof.ssz, but the proof is not one of the current guest: not packed
+  write_ps_file(period, "zk_pub.bin", bytes(pub.data, 136)); // legacy layout, no program hash
+  write_ps_file(period, "zk_proof.ssz", bytes(stale, sizeof(stale)));
+  c4_build_zk_sync_proof_data(period);
+  pump_for(200);
+  out = read_packed(period);
+  TEST_ASSERT_EQUAL_UINT32(sizeof(stale), out.len);
+  TEST_ASSERT_EQUAL_MEMORY(previous, out.data, 32);
+  safe_free(out.data);
+
+  // 3. stale zk_proof.ssz and a proof of the current guest: repacked
+  write_ps_file(period, "zk_pub.bin", pub);
+  c4_build_zk_sync_proof_data(period);
+  for (int i = 0; i < 400; i++) {
+    pump_for(5);
+    out = read_packed(period);
+    bool done = out.len > sizeof(stale);
+    safe_free(out.data);
+    if (done) break;
+  }
+  out = read_packed(period);
+  TEST_ASSERT_GREATER_THAN_UINT32(25000, out.len);
+  TEST_ASSERT_EQUAL_MEMORY(VK_PROGRAM_HASH, out.data, 32);
+  TEST_ASSERT_EQUAL_MEMORY(g16.data, out.data + 32, 356);
+  safe_free(out.data);
+
+  remove_ps_file(period, "zk_proof.ssz");
+  remove_ps_file(period, "zk_proof_g16.bin");
+  remove_ps_file(period, "zk_pub.bin");
+  remove_ps_file(period, "sync.ssz");
+  remove_ps_file(prev, "headers.ssz");
+  safe_free(g16.data);
+  safe_free(pub.data);
+  safe_free(sync.data);
+  resume_server_thread();
+}
+#endif
+
 int main(void) {
   UNITY_BEGIN();
 #ifdef _MSC_VER
@@ -482,6 +653,9 @@ int main(void) {
   RUN_TEST(test_lcu_wire_rejects_without_finality);
   RUN_TEST(test_period_store_lcu_cache_read);
   RUN_TEST(test_period_store_lcu_cache_drops_zero_slot);
+#ifdef ETH_ZKPROOF
+  RUN_TEST(test_zk_proof_ssz_of_another_guest_is_repacked);
+#endif
 #endif
   return UNITY_END();
 }
