@@ -53,8 +53,7 @@ int main(int argc, char* argv[]) {
   uv_loop_close(instance.loop);
   //  if (close_rc != 0) {
   //    fprintf(stderr, "Warning: uv_loop_close failed (code: %d) - some handles may still be open\n", close_rc);
-  // DO NOT run uv_run again here - memcache has already been freed by c4_cleanup_curl()
-  // Running the loop again would cause use-after-free errors
+  // DO NOT run uv_run again here - c4_server_stop already ran the close callbacks, and curl is cleaned up
   // If this happens, it indicates a bug in the shutdown sequence
   //  }
 

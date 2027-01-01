@@ -256,6 +256,9 @@ void c4_server_stop(server_instance_t* instance) {
   // Stop head poller to avoid lingering libuv handles
   c4_stop_rpc_head_poller();
 
+  // An unreachable memcached must not keep the loop below busy
+  c4_stop_memcached_reconnect();
+
   // Stop and close timers
   stop_close_timer_safe(&instance->prover_cleanup_timer);
   stop_close_timer_safe(&instance->loop_metrics_timer);
@@ -287,12 +290,16 @@ void c4_server_stop(server_instance_t* instance) {
 
   // Run loop until ALL handles are closed (blocking until complete)
   // This ensures memcache handles are fully closed before cleanup
-  uv_run(instance->loop, UV_RUN_DEFAULT);
+  int still_active = uv_run(instance->loop, UV_RUN_DEFAULT);
 
   // Cleanup CURL after all libuv handles are closed
   // IMPORTANT: Must be AFTER uv_run(DEFAULT) to avoid use-after-free
   // (curl cleanup frees memcache which contains libuv handles)
   c4_cleanup_curl();
+
+  // The memcached client is freed by the close callbacks of its handles. Skip this if the run above was
+  // interrupted, because the remaining callbacks could still use curl.
+  if (!still_active) uv_run(instance->loop, UV_RUN_NOWAIT);
 
   log_info("C4 Server stopped.");
 }

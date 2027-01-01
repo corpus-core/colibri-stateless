@@ -1412,7 +1412,7 @@ static void trigger_cached_curl_requests(request_t* req) {
     safe_free(key);
     if (ret) {
       log_error("CACHE-Error : %d %s %s", ret, r->req->url, r->req->payload.data ? (char*) r->req->payload.data : "");
-      trigger_uncached_curl_request(r, NULL, 0);
+      trigger_uncached_curl_request(r, NULL, 0); // memcache_get() did not run the callback, so start it here
     }
   }
 }
@@ -1650,6 +1650,10 @@ void c4_free_server_list(server_list_t* list) {
   }
   list->count      = 0;
   list->next_index = 0;
+}
+
+void c4_stop_memcached_reconnect(void) {
+  memcache_stop_reconnect(memcache_client);
 }
 
 void c4_cleanup_curl() {
