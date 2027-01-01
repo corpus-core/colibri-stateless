@@ -41,6 +41,8 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port);
 /**
  * Frees a memcached client and clears `*client_p`.
  *
+ * The memory is released when libuv has closed all connections, so the loop must run once more afterwards.
+ *
  * @param client_p pointer to client pointer (set to NULL on success)
  */
 void memcache_free(mc_t** client_p);

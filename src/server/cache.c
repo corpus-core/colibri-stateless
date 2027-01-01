@@ -97,8 +97,10 @@ typedef struct mc_s {
   unsigned int       connected; // connections in state MC_CONN_CONNECTED
   unsigned int       available; // connected and not in_use
   uv_timer_t         retry_timer;
-  bool               stopped;     // no new connections are opened anymore
-  bool               down_logged; // the current outage was already logged
+  unsigned int       open_handles; // libuv handles that were not reported as closed yet
+  bool               freed;        // memcache_free was called, the last closed handle frees the client
+  bool               stopped;      // no new connections are opened anymore
+  bool               down_logged;  // the current outage was already logged
   struct sockaddr_in server_addr;
   mc_queued_op_t*    queue_head;     // Operation queue head
   mc_queued_op_t*    queue_tail;     // Operation queue tail
@@ -139,15 +141,41 @@ static void mc_process_queue(mc_t* client);
 static void mc_fail_queue(mc_t* client);
 
 /**
- * uv_close callback for memcached connections. The retry timer may reuse the handle from here on.
+ * Frees the client once `memcache_free` was called and libuv released its last handle.
  *
- * The connection struct is not freed here, see `memcache_free`.
+ * The handles are part of the client, so the memory must stay valid until then.
+ *
+ * @param client memcached client
+ */
+static void mc_handle_closed(mc_t* client) {
+  client->open_handles--;
+  if (!client->freed || client->open_handles > 0) return;
+  safe_free(client->connections);
+  safe_free(client);
+}
+
+/**
+ * uv_close callback for memcached connections. The retry timer may reuse the handle from here on.
  *
  * @param handle closed TCP handle
  */
 static void on_conn_close(uv_handle_t* handle) {
   mc_conn_t* connection = (mc_conn_t*) handle->data;
   connection->state     = MC_CONN_CLOSED;
+  // Failed requests were detached before. What is left is a GET that memcache_free() dropped while it waited for its
+  // reply, because pending writes end with UV_ECANCELED before this callback.
+  if (connection->data) req_get_free((mc_get_req_t*) connection->data);
+  connection->data = NULL;
+  mc_handle_closed(connection->client);
+}
+
+/**
+ * uv_close callback for the retry timer.
+ *
+ * @param handle closed timer handle
+ */
+static void on_timer_close(uv_handle_t* handle) {
+  mc_handle_closed((mc_t*) handle->data);
 }
 
 /**
@@ -276,6 +304,7 @@ static void on_connection(uv_connect_t* req, int status) {
 static void mc_connect(mc_conn_t* connection) {
   mc_t* client = connection->client;
   UV_TRY(uv_tcp_init(client->loop, &connection->tcp), "error initializing tcp", return);
+  client->open_handles++;
   connection->tcp.data      = connection;
   connection->state         = MC_CONN_CONNECTING;
   connection->connect_start = uv_now(client->loop);
@@ -293,6 +322,8 @@ static void mc_connect(mc_conn_t* connection) {
 
 // Create a new memcached client
 mc_t* memcache_new(unsigned int pool_size, const char* host, int port) {
+  // On Windows, creating the loop initializes Winsock, which getaddrinfo needs
+  uv_loop_t*      loop  = uv_default_loop();
   struct addrinfo hints = {0};
   hints.ai_family       = AF_INET;     // IPv4
   hints.ai_socktype     = SOCK_STREAM; // TCP
@@ -313,7 +344,7 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port) {
   mc_t* client = (mc_t*) safe_calloc(1, sizeof(mc_t));
   if (!client) return NULL;
 
-  client->loop           = uv_default_loop();
+  client->loop           = loop;
   client->size           = pool_size;
   client->server_addr    = addr;
   client->connections    = (mc_conn_t*) safe_calloc(pool_size, sizeof(mc_conn_t));
@@ -329,6 +360,7 @@ mc_t* memcache_new(unsigned int pool_size, const char* host, int port) {
 
   uv_timer_init(client->loop, &client->retry_timer);
   client->retry_timer.data = client;
+  client->open_handles     = 1;
   // The server stops by running the loop until nothing is active, so the timer must not count.
   uv_unref((uv_handle_t*) &client->retry_timer);
   if (pool_size > 0)
@@ -394,8 +426,8 @@ void memcache_free(mc_t** client_p) {
   mc_t* client = *client_p;
 
   memcache_stop_reconnect(client);
-  if (!uv_is_closing((uv_handle_t*) &client->retry_timer))
-    uv_close((uv_handle_t*) &client->retry_timer, NULL);
+  client->freed = true;
+  uv_close((uv_handle_t*) &client->retry_timer, on_timer_close);
 
   // Clean up any queued operations
   mc_fail_queue(client);
@@ -408,14 +440,8 @@ void memcache_free(mc_t** client_p) {
     }
   }
 
-  // IMPORTANT: Do NOT free client->connections or client here!
-  // libuv still has internal references to these handles in the loop's handle queue.
-  // Freeing them now would cause use-after-free when uv_loop_close() iterates the queue.
-  // This is a controlled "leak" - the OS will reclaim memory when the process exits anyway.
-  // A proper fix would require refcounting or async cleanup, but that's overkill for shutdown.
-
-  // safe_free(client->connections);  // UNSAFE - libuv still has references
-  // safe_free(client);                // UNSAFE - would invalidate all connection->client pointers
+  // Do not free the client here: libuv references the handles inside of it until their close callbacks ran.
+  // The last of these callbacks frees it, see mc_handle_closed().
   *client_p = NULL; // Clear the pointer to prevent double-free attempts
 }
 

@@ -360,6 +360,22 @@ void test_no_connection_left_fails_queued_operations(void) {
   TEST_ASSERT_EQUAL_INT(0, late.calls);
 }
 
+/** Freeing the client while a GET waits for its reply drops the GET without running the callback. */
+void test_free_drops_get_waiting_for_reply(void) {
+  cb_counter_t counter = {0};
+  mc_t*        client  = memcache_new(1, "127.0.0.1", fake_memcached_start(0, false));
+  TEST_ASSERT_NOT_NULL(client);
+  int ret = memcache_get(client, "key", 3, &counter, count_cb);
+  run_loop_until(&fake_received, 2000);
+  memcache_free(&client);
+  run_loop_until(NULL, 5);
+  fake_memcached_stop();
+
+  TEST_ASSERT_TRUE(fake_received);
+  TEST_ASSERT_EQUAL_INT(0, ret);
+  TEST_ASSERT_EQUAL_INT(0, counter.calls);
+}
+
 /** A reply that is not understood must not leave its remainder to the next GET on that connection. */
 void test_broken_reply_does_not_leak_into_next_get(void) {
   cb_counter_t broken = {0};
@@ -492,6 +508,7 @@ int main(void) {
   RUN_TEST(test_unreachable_at_start_then_recovers);
   RUN_TEST(test_pool_recovers_after_connection_loss);
   RUN_TEST(test_no_connection_left_fails_queued_operations);
+  RUN_TEST(test_free_drops_get_waiting_for_reply);
   RUN_TEST(test_broken_reply_does_not_leak_into_next_get);
   RUN_TEST(test_request_is_dispatched_once_without_memcached);
   RUN_TEST(test_server_stops_while_memcached_is_unreachable);
